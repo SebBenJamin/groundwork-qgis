@@ -469,6 +469,8 @@ def _write_text(label, text: str) -> bool:
 
 
 TEMPLATE_LEGEND_TITLE = "Boreholes"        # the templates' own text over the borehole legend
+#: on an item the plugin hid because it had nothing to list (a legend the user hid stays so)
+HIDDEN_EMPTY = "wb_hidden_empty"
 
 
 def _update_legend_title(label, legend, rows=None) -> None:
@@ -758,8 +760,14 @@ def _build_plate(project, store, provider, plate) -> QgsPrintLayout:
         title = layout.itemById("wb_legend_boreholes_title")
         _update_legend_title(title, bl, rows)
         for item in (bl, title):                # nothing to list: no empty block printed
-            if item is not None:
-                item.setVisibility(bool(rows))
+            if item is None:
+                continue
+            if not rows and item.isVisible():
+                item.setVisibility(False)
+                item.setCustomProperty(HIDDEN_EMPTY, True)
+            elif rows and item.customProperty(HIDDEN_EMPTY):
+                item.setVisibility(True)        # shown again only when the plugin hid it
+                item.removeCustomProperty(HIDDEN_EMPTY)
     stale = []
     notes = layout.itemById("wb_field_notes")
     if isinstance(notes, QgsLayoutItemLabel):

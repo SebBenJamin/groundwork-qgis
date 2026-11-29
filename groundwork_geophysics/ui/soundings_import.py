@@ -574,8 +574,7 @@ def _new_setting(points, table, method: str, distance: float) -> SoundingSetting
 
 
 # -- style ------------------------------------------------------------------------------------
-#: the upper bound of the open last class: above any resistivity
-OPEN_TOP = 1e9
+OPEN_TOP = sounding_core.OPEN_TOP      # the upper bound of the open last class
 
 
 def _default_key(table_id: str) -> str:

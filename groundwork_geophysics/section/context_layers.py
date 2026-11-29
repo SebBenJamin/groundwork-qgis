@@ -262,6 +262,7 @@ class ContextGatherer:
         self._logged: set[tuple[str, str]] = set()
         #: ids of the layers the last gather skipped (warned in the message log)
         self.skipped: set[str] = set()
+        self._recording = False             # True while items_for gathers
         self._watched: dict[str, QgsMapLayer] = {}
         self._drop_slots: dict[str, Callable[[], None]] = {}
         self._watch_key: tuple = ()
@@ -282,6 +283,15 @@ class ContextGatherer:
 
     # -- public ---------------------------------------------------------------------------
     def items_for(self, profile: Profile) -> ContextItems:
+        """The profile's gathered context; ``skipped`` then names the layers this gather
+        skipped (the light paths ``borehole_keys``/``sounding_keys`` never add to it)."""
+        self._recording = True
+        try:
+            return self._items_for(profile)
+        finally:
+            self._recording = False
+
+    def _items_for(self, profile: Profile) -> ContextItems:
         settings = read_settings(self._project)
         active = active_line_settings(self._project, settings, self._exclude())
         self._last_settings = settings
@@ -535,7 +545,8 @@ class ContextGatherer:
             self._warn(layer_id, f"{what} skipped: {exc}")
         except Exception as exc:
             self._warn(layer_id, f"{what} skipped: {type(exc).__name__}: {exc}")
-        self.skipped.add(layer_id)
+        if self._recording:
+            self.skipped.add(layer_id)
         return None
 
     def _vector(self, layer_id: str, geometry: str | None, fields: tuple = ()):

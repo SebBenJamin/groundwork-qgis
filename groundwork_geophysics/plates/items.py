@@ -365,7 +365,7 @@ def class_label(lo: float, hi: float) -> str:
     """A resistivity class as the legend prints it: "18–32"; an open end as the import's
     default style has them (from 0, or up to ``OPEN_TOP``): "below 18", "above 32"."""
     from ..core.numbers import fmt_digits
-    from ..ui.soundings_import import OPEN_TOP
+    from ..core.soundings import OPEN_TOP
     if lo <= 0 < hi < OPEN_TOP:
         return f"below {fmt_digits(hi)}"
     if hi >= OPEN_TOP and lo > 0:

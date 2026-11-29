@@ -1109,3 +1109,15 @@ def test_a_framed_sounding_stays_in_view_over_a_refresh(fake_dock, qgis_app):
         fake_dock.stretch = None
         v.close()
         v.deleteLater()
+
+
+def test_the_style_button_on_soundings_alone_speaks_of_soundings(fake_dock, qgis_app):
+    pid = _with_soundings(fake_dock, n=3)
+    v = _fresh(fake_dock, qgis_app, pid=pid)
+    try:
+        v._style_entries = lambda: []
+        v._style_menu()
+        assert v.status.text().startswith("No soundings entry has a layer table")
+    finally:
+        v.close()
+        v.deleteLater()

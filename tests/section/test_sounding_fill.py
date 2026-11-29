@@ -541,3 +541,18 @@ def test_zoom_full_shows_a_short_deep_soundings_section_whole(qgis_app, store_wi
     assert z1 - z0 >= 60.0
     assert d.lower() <= 10.0 and d.upper() >= 90.0
     assert e.lower() <= z0 and e.upper() >= z1 + 2.0          # columns whole, room above
+
+
+def test_the_light_paths_do_not_mark_layers_skipped(project):
+    from groundwork_geophysics.core.context_settings import ContextSettings, SoundingSetting
+    from groundwork_geophysics.core.model import Profile
+    from test_context_layers import _layer
+    points = _layer(project, "Point", "Soundings", "id:string")
+    g = _gatherer(project, ContextSettings(soundings=[
+        SoundingSetting(points.id(), id_field="renamed", log_layer_id="x")]))
+    try:
+        profile = Profile("p1", "P1", np.array([[0.0, 0.0], [100.0, 0.0]]), AUTH)
+        g.sounding_keys([profile])
+        assert g.skipped == set()
+    finally:
+        g.close()

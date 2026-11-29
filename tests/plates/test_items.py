@@ -292,3 +292,17 @@ def test_a_ticked_sounding_curve_does_not_make_the_plate_one_of_boreholes(plate_
     plate = PlateSpec("pl4", "4", "Curve", "A4_landscape", [FrameSpec("f1", p.id, FrameLook())])
     layout = create_or_update_plate(prj, st, prov, plate)
     assert layout.itemById("wb_legend_boreholes_title").text() == "Soundings"
+
+
+def test_a_column_legend_the_user_hid_stays_hidden(plate_env):
+    from groundwork_geophysics.core.plates import FrameLook, FrameSpec, PlateSpec
+    from groundwork_geophysics.core.soundings import OPEN_TOP
+    from groundwork_geophysics.plates.build import create_or_update_plate
+    assert OPEN_TOP == 1e9
+    st, p, prov, prj = plate_env
+    plate = PlateSpec("pl3", "3", "Hidden", "A4_landscape", [FrameSpec("f1", p.id, FrameLook())])
+    layout = create_or_update_plate(prj, st, prov, plate)
+    legend = layout.itemById("wb_legend_boreholes")
+    legend.setVisibility(False)                                  # the user's choice
+    layout = create_or_update_plate(prj, st, prov, plate)
+    assert not layout.itemById("wb_legend_boreholes").isVisible()

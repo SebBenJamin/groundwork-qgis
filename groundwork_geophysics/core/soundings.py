@@ -15,6 +15,8 @@ from .names import longest_prefix, name_index, plain_name
 from .section_mesh import SectionMesh
 
 METHODS = (("TEM", "tem"), ("VES", "ves"))
+#: the upper bound of the open last class of the default style: above any resistivity
+OPEN_TOP = 1e9
 DOUBLE_TOL = 0.01       # metres: columns closer than this along the line stand at one place
 #: a fill layer's top and bottom bands: this share of its thickness, at most this many metres
 BAND_SHARE = 0.1

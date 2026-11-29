@@ -64,7 +64,7 @@ NONE_IN_VIEW = ("None of the {total} soundings on this profile lies in view of t
                 "Pan or zoom the section to them.")
 NO_HEIGHTS_TIP = ("This profile has no heights yet: its soundings are drawn in depth (choose "
                   "a DEM or a reference height for elevations)")
-OVERLAP_NOTE ="Columns overlap at true distance: choose Spacing › Even."
+OVERLAP_NOTE = "Columns overlap at true distance: choose Spacing › Even."
 HIDDEN_OPACITY = 0.35       # a borehole hidden in the section, still shown here
 BACKGROUND_RGB = (255, 255, 255)
 HIDDEN_MARK = "hidden in section"
@@ -1082,7 +1082,11 @@ class BoreholeViewer(QWidget):
     def _style_menu(self) -> None:
         entries = self._style_entries()
         if not entries:
-            self.status.setText("No borehole entry has an interval table (Context Layers…).")
+            boreholes, soundings = self._kinds()
+            self.status.setText(
+                "No soundings entry has a layer table (Context Layers… → Soundings)."
+                if soundings and not boreholes else
+                "No borehole entry has an interval table (Context Layers…).")
             return
         if len(entries) == 1:
             self.open_style(*entries[0])
