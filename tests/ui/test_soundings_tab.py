@@ -307,6 +307,9 @@ def test_the_entry_never_scrolls_sideways(project, tmp_path, fake_iface, width):
         assert dlg.soundings.form_scroll.horizontalScrollBar().maximum() == 0
         style = group.style_button
         assert style.width() >= style.sizeHint().width()  # its whole text
+        draw = group.draw_combo                           # "Depth of investigation" whole
+        assert draw.width() >= draw.sizeHint().width()
+        assert draw.fontMetrics().horizontalAdvance("Depth of investigation") < draw.width()
         dlg.reject()
     finally:
         QApplication.setFont(old)
@@ -344,5 +347,37 @@ def test_a_failed_import_leaves_the_dialog_open_with_its_choices(project, tmp_pa
         assert warned == ["The disk is full."]
         assert len(shown) == 2 and shown[0][0] is shown[1][0]       # the same dialog again
         assert shown[1][1] == "NMR"                                  # with its choices
+    finally:
+        dlg.reject()
+
+
+def test_a_failure_after_the_soundings_were_written_does_not_offer_a_retry(project, tmp_path,
+                                                                            monkeypatch,
+                                                                            fake_iface):
+    # a retry would write a second pair of tables: the message, and the dialog closes
+    from qgis.PyQt.QtWidgets import QDialog, QFileDialog, QMessageBox
+
+    from groundwork_geophysics.ui.context_dialog import ContextDialog
+    from groundwork_geophysics.ui.project_actions import new_store
+    from groundwork_geophysics.ui.soundings_import import WrittenError
+    from groundwork_geophysics.ui.soundings_import_dialog import SoundingsImportDialog
+    st = new_store(tmp_path / "w.gpkg", "EPSG:25832", project)
+    path = workbench_xyz(tmp_path / "s.xyz", n_soundings=2)
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames",
+                        staticmethod(lambda *a, **k: ([str(path)], "")))
+    shown, warned = [], []
+    monkeypatch.setattr(SoundingsImportDialog, "exec",
+                        lambda self: shown.append(1) or QDialog.DialogCode.Accepted)
+    monkeypatch.setattr(QMessageBox, "warning",
+                        staticmethod(lambda *a, **k: warned.append(a[2])))
+
+    def fail(*_a, **_k):
+        raise WrittenError("The soundings were saved, but the layers could not be added.")
+    monkeypatch.setattr("groundwork_geophysics.ui.soundings_import.run_import", fail)
+    dlg = ContextDialog(fake_iface, project, store=lambda: st)
+    try:
+        assert dlg.soundings.import_soundings() is None
+        assert shown == [1] and warned == [
+            "The soundings were saved, but the layers could not be added."]
     finally:
         dlg.reject()

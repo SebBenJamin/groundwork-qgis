@@ -40,6 +40,11 @@ _NAMED_UP_TO = 3                    # a reason left out this often or less names
 UNIT = "Ω·m"
 
 
+class WrittenError(ValueError):
+    """The import failed after the soundings were written into the Groundwork project: a
+    retry would write them twice."""
+
+
 @dataclass
 class ImportPlan:
     """What the import dialog's user chose."""
@@ -56,6 +61,8 @@ class ImportPlan:
     elevation: str = "file"                   # "file" | "layer" | "none"
     append_to: int | None = None              # index of an existing entry
     profiles_per_line: bool = False
+    leave_out_stored: bool = True             # repeats of soundings already in the project
+    leave_out_twice: bool = True              # repeats within these files
 
 
 @dataclass
@@ -333,6 +340,51 @@ def profile_offsets(store, xy) -> np.ndarray | None:
     return np.min([np.abs(p.chainage.project(pts)[1]) for p in profiles], axis=0)
 
 
+def profile_reach(store, xy) -> np.ndarray | None:
+    """Each position's distance (in the store's CRS, as ``xy``) to the nearest profile it
+    lies beside, counted as the section counts (``core.context.project_points``: one beyond
+    a profile's end is not beside it), inf beside none; None when the project has no
+    profile."""
+    from ..core.context import project_points
+    profiles = [p for p in store.profiles() if len(p.xy) >= 2]
+    pts = np.asarray(xy, dtype=float).reshape(-1, 2)
+    if not profiles or not len(pts):
+        return None
+    out = np.full(len(pts), np.inf)
+    for p in profiles:
+        for i, _s, off in project_points(p.chainage.xy, pts, np.inf):
+            out[i] = min(out[i], abs(off))
+    return out
+
+
+#: the end of the import's message when the soundings give profiles their ground line
+GROUND_WORDS = ("Profiles without an elevation model or station heights take their ground "
+                "line from these soundings.")
+
+
+def gives_ground(store, xy, heights, distance: float, dem: bool) -> bool:
+    """Whether a sounding with an elevation (``heights``, aligned with ``xy`` in the store's
+    CRS) lies within ``distance`` beside a profile that has no other ground: no station
+    heights, no model with elevations, and no elevation model in the project (``dem``)."""
+    from ..core.context import project_points
+    from ..core.dataset_types import READINGS_KINDS
+    from ..section.topography import station_line
+    pts = np.asarray([q for q, h in zip(xy, heights) if h is not None and math.isfinite(h)],
+                     dtype=float).reshape(-1, 2)
+    if dem or not len(pts):
+        return False
+    for p in store.profiles():
+        if len(p.xy) < 2 or station_line(store.station_sets(p.id)) is not None:
+            continue
+        if any(d.kind not in READINGS_KINDS
+               and (d.reader_options or {}).get("z_kind") == "elevation"
+               for d in store.datasets(p.id)):
+            continue
+        if project_points(p.chainage.xy, pts, distance):
+            return True
+    return False
+
+
 def distance_words(km: float) -> str:
     """'These soundings lie about 5 000 km from the profiles of this project.'"""
     return f"These soundings lie about {fmt_count(km)} km from the profiles of this project."
@@ -426,24 +478,44 @@ def _stored_places(setting: SoundingSetting, project) -> tuple[_Places, object] 
     return places, points.crs()
 
 
-def leave_out_doubles(kept, xy, heights, entries, source, project) -> tuple:
-    """(kept, xy, heights, left out) without the soundings that equal an earlier one of the
-    same import (``TWICE``) or one stored in an entry of the project (``STORED``): the same
-    place to 1 cm and the same layers."""
+#: how "the same sounding" is decided, for the import dialog's tick boxes
+SAME_WORDS = "the same position within 1 cm and the same layers"
+
+
+def repeats(kept, xy, entries, source, project) -> list[str | None]:
+    """Per sounding: ``STORED`` when it equals one stored in an entry of the project,
+    ``TWICE`` when it equals an earlier one of the same import (``SAME_WORDS``), else None.
+    ``xy`` in ``source``."""
     stored = [s for s in (_stored_places(e, project) for e in entries) if s is not None]
     moved = [_moved(xy, source, crs, project) if crs.isValid() else None for _p, crs in stored]
     seen = _Places()
-    out_kept, out_xy, out_heights, left = [], [], [], []
-    for i, (s, (x, y), h) in enumerate(zip(kept, xy, heights)):
+    out: list[str | None] = []
+    for i, (s, (x, y)) in enumerate(zip(kept, xy)):
         key = _layers_key(s)
         if any(m is not None and places.has(*m[i], key) for (places, _c), m in zip(stored, moved)):
-            left.append((s.name, STORED))
+            out.append(STORED)
         elif seen.has(x, y, key):
-            left.append((s.name, TWICE))
+            out.append(TWICE)
         else:
-            seen.add(x, y, key)
+            out.append(None)
+        seen.add(x, y, key)
+    return out
+
+
+def leave_out_doubles(kept, xy, heights, entries, source, project, stored: bool = True,
+                      twice: bool = True) -> tuple:
+    """(kept, xy, heights, left out) without the soundings that equal one stored in an entry
+    of the project (``STORED``, when ``stored``) or an earlier one of the same import
+    (``TWICE``, when ``twice``): the same place to 1 cm and the same layers (``repeats``).
+    Unticked, a repeat is imported like any other sounding."""
+    wanted = {STORED: stored, TWICE: twice}
+    out_kept, out_xy, out_heights, left = [], [], [], []
+    for s, q, h, why in zip(kept, xy, heights, repeats(kept, xy, entries, source, project)):
+        if why is not None and wanted[why]:
+            left.append((s.name, why))
+        else:
             out_kept.append(s)
-            out_xy.append((x, y))
+            out_xy.append(q)
             out_heights.append(h)
     return out_kept, out_xy, out_heights, left
 
@@ -785,7 +857,8 @@ def run_import(plan: ImportPlan, store, project, settings: ContextSettings) -> I
         target = project.mapLayer(entry.layer_id).crs()
     moved = _moved(xy, source, target, project)
     kept, moved, heights, doubles = leave_out_doubles(kept, moved, heights, settings.soundings,
-                                                      target, project)
+                                                      target, project, plan.leave_out_stored,
+                                                      plan.leave_out_twice)
     left_out += doubles
     refused = [n for n, _m in got.refused]
     if not kept:
@@ -802,7 +875,7 @@ def run_import(plan: ImportPlan, store, project, settings: ContextSettings) -> I
             table = _add_layer(project, f"{store.path}|layername={layer_table}",
                                f"{label} sounding layers")
         except RuntimeError as exc:
-            raise ValueError(f"The soundings were saved in the Groundwork project (tables "
+            raise WrittenError(f"The soundings were saved in the Groundwork project (tables "
                              f"{point_table} and {layer_table}), but {exc}: add them to the "
                              "project and set up an entry for them; do not import the files "
                              "again.") from None
@@ -835,8 +908,10 @@ def run_import(plan: ImportPlan, store, project, settings: ContextSettings) -> I
                             "profile.")
     lines = len({(s.line or "").strip() for s in kept} - {""})
     message = import_message(len(ids), lines, left_out, refused, len(made), got.notes)
-    reach = reach_words(profile_offsets(store, on_store), entry.distance)
-    message = " ".join([message] + problems + ([reach] if reach else []))
+    reach = reach_words(profile_reach(store, on_store), entry.distance)
+    ground = gives_ground(store, on_store, heights, entry.distance, bool(settings.dem_layer_id))
+    message = " ".join([message] + problems + ([reach] if reach else [])
+                       + ([GROUND_WORDS] if ground else []))
     return ImportResult(entry, index, len(ids), left_out, made, message)
 
 

@@ -411,7 +411,7 @@ def test_the_result_says_how_many_reach_a_profile(project_store, tmp_path):
                                           np.array([[500000.0, 6199992.0], [500005.0, 6199992.0]])))
     result = run_import(_plan([workbench_xyz(tmp_path / "s.xyz", n_soundings=3)]), st, prj,
                         _settings(buffer=10.0))
-    assert result.message.endswith("1 of 3 lie within 10 m of a profile.")
+    assert "1 of 3 lie within 10 m of a profile." in result.message
     assert reach_words(np.array([8.0, 9.0]), 5.0) == (
         "None of them lies within 5 m of a profile: raise “Search distance for these "
         "soundings” in Context Layers › Soundings.")
@@ -791,8 +791,10 @@ def test_the_only_point_layer_is_proposed_and_profiles_are_counted(project_store
     one.write_text(one.read_text(encoding="ascii").replace("\n100  ", "\n7  "), encoding="ascii")
     dlg2 = make_dialog(prj, st, [path, one])
     dlg2.lines_check.setChecked(True)
-    assert dlg2.summary.text() == ("4 of 4 soundings have a position and will be imported. "
-                                   "1 profile will be made (1 line has a single sounding).")
+    # one.xyz repeats the first sounding of s.xyz: said, and left out while ticked (Task 11 g)
+    assert dlg2.summary.text() == ("4 of 4 soundings have a position; 3 will be imported, 1 "
+                                   "left out as repeats. 1 profile will be made (1 line has a "
+                                   "single sounding).")
 
 
 def test_the_method_can_be_typed_and_help_is_offered(project_store, tmp_path, make_dialog):
@@ -836,3 +838,174 @@ def test_add_data_points_several_sounding_files_to_the_import(qgis_app, fake_ifa
     finally:
         dlg.close()
         dlg.deleteLater()
+
+
+def test_a_sounding_beyond_a_profiles_end_does_not_reach_it(project_store, tmp_path):
+    # the section drops a sounding beyond the line's end: the count says so too
+    from groundwork_geophysics.core.model import profile_from_polyline
+    from groundwork_geophysics.ui.soundings_import import profile_reach, run_import
+    st, prj = project_store
+    st.save_profile(profile_from_polyline("ERT01", "EPSG:25832",
+                                          np.array([[500000.0, 6199995.0], [500005.0, 6199995.0]])))
+    # S1 5 m beside the line, S2 11 m past its end, S3 farther
+    reach = profile_reach(st, [(500000.0, 6200000.0), (500010.0, 6200005.0)])
+    assert reach[0] == pytest.approx(5.0) and np.isinf(reach[1])
+    result = run_import(_plan([workbench_xyz(tmp_path / "s.xyz", n_soundings=3)]), st, prj,
+                        _settings(buffer=12.0))
+    assert "1 of 3 lie within 12 m of a profile." in result.message
+
+
+GROUND = ("Profiles without an elevation model or station heights take their ground line "
+          "from these soundings.")
+
+
+def test_the_result_says_when_the_soundings_give_profiles_their_ground(project_store, tmp_path):
+    from groundwork_geophysics.core.model import profile_from_polyline
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    st.save_profile(profile_from_polyline("Drawn", "EPSG:25832",
+                                          np.array([[499990.0, 6200000.0], [500030.0, 6200010.0]])))
+    plain = run_import(_plan([workbench_xyz(tmp_path / "a.xyz", n_soundings=3)],
+                             elevation="none"), st, prj, _settings())
+    assert GROUND not in plain.message                   # no elevations: no ground line
+    given = run_import(_plan([workbench_xyz(tmp_path / "b.xyz", n_soundings=3, x0=500001.0)]),
+                       st, prj, _settings())
+    assert given.message.endswith(GROUND)
+
+
+def test_no_ground_sentence_where_profiles_have_heights_or_a_dem(project_store, tmp_path):
+    from groundwork_geophysics.core.context_settings import ContextSettings
+    from groundwork_geophysics.core.model import profile_from_stations
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    p, s = profile_from_stations("Surveyed", "EPSG:25832", np.array(
+        [[499990.0, 6200000.0, 70.0], [500030.0, 6200010.0, 72.0]]))
+    st.save_profile(p)
+    st.save_station_set(s)
+    result = run_import(_plan([workbench_xyz(tmp_path / "a.xyz", n_soundings=3)]), st, prj,
+                        _settings())
+    assert GROUND not in result.message
+    st.delete_profile(p.id)
+    from groundwork_geophysics.core.model import profile_from_polyline
+    st.save_profile(profile_from_polyline("Drawn", "EPSG:25832", np.array(
+        [[499990.0, 6200000.0], [500030.0, 6200010.0]])))
+    with_dem = run_import(_plan([workbench_xyz(tmp_path / "b.xyz", n_soundings=3, x0=500001.0)]),
+                          st, prj, ContextSettings(buffer=40.0, dem_layer_id="dem"))
+    assert GROUND not in with_dem.message
+
+
+def test_a_towed_line_with_a_turn_keeps_the_files_order():
+    # a turn under one line number zigzagged when ordered along one axis
+    from groundwork_geophysics.core.soundings import Sounding
+    from groundwork_geophysics.ui.soundings_import import profiles_for_lines
+    tops, values = np.array([0.0, 2.0]), np.array([10.0, 20.0])
+    xy = [(float(x), 0.0) for x in range(0, 101, 20)] + \
+        [(float(x), 30.0) for x in range(100, -1, -20)]
+    soundings = [Sounding(f"S{i}", tops, values, line="7") for i in range(len(xy))]
+    ((profile, sset),) = profiles_for_lines(soundings, xy, [None] * len(xy), "tem",
+                                            "EPSG:25832")
+    assert sset.names == [s.name for s in soundings]                 # the track's order
+    assert profile.chainage.length == pytest.approx(100.0 + 30.0 + 100.0, abs=1.0)
+
+
+def test_adding_a_file_with_positions_keeps_the_points_matched_from_a_layer(project_store,
+                                                                            tmp_path,
+                                                                            make_dialog):
+    st, prj = project_store
+    layer = _points(prj, [("A", 1000.0, 2000.0, 50.0), ("B", 1010.0, 2000.0, 51.0)])
+    dlg = make_dialog(prj, st, _ves_files(tmp_path, ["A", "B"]))
+    dlg.layer_combo.setLayer(layer)
+    dlg.name_combo.setField("site")
+    assert dlg.from_layer.isChecked() and dlg.match_status(0) == "Matched"
+    dlg.files.append(workbench_xyz(tmp_path / "s.xyz", n_soundings=2))   # with positions
+    dlg._reread()
+    assert dlg.from_files.isEnabled() and dlg.from_layer.isChecked()     # the user's choice
+
+
+def _table_names(prj, layer_id):
+    return [(f["name"], f["name_in_file"]) for f in prj.mapLayer(layer_id).getFeatures()]
+
+
+def test_one_sounding_files_keep_the_name_in_the_file_beside_the_shown_one(project_store,
+                                                                         tmp_path):
+    from groundwork_geophysics.ui.soundings_import import read_all, run_import
+    st, prj = project_store
+    files = _ves_files(tmp_path, ["SEV1", "SEV2"])
+    got = read_all(files)
+    assert [(s.name, s.name_in_file) for s in got.soundings] == [("SEV1", "acueducto_"),
+                                                                 ("SEV2", "acueducto_")]
+    layer = _points(prj, [("SEV1", 1000.0, 2000.0, 50.0), ("SEV2", 1010.0, 2000.0, 51.0)])
+    ids = {f["site"]: f.id() for f in layer.getFeatures()}
+    result = run_import(_plan(files, method="ves", positions="layer",
+                              position_layer_id=layer.id(), position_name_field="site",
+                              matches={"SEV1": ids["SEV1"], "SEV2": ids["SEV2"]},
+                              elevation="none"), st, prj, _settings())
+    assert _table_names(prj, result.setting.layer_id) == [("SEV1", "acueducto_"),
+                                                          ("SEV2", "acueducto_")]
+
+
+def test_a_file_of_several_soundings_stores_its_names_twice(project_store, tmp_path):
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    result = run_import(_plan([workbench_xyz(tmp_path / "s.xyz", n_soundings=2,
+                                             names=["V1", "V2"])]), st, prj, _settings())
+    assert _table_names(prj, result.setting.layer_id) == [("V1", "V1"), ("V2", "V2")]
+
+
+def _twins(tmp_path):
+    """Two one-sounding files named alike in two folders: the same sounding twice."""
+    out = []
+    for folder in ("one", "two"):
+        (tmp_path / folder).mkdir()
+        out.append(workbench_xyz(tmp_path / folder / "X.xyz", n_soundings=1))
+    return out
+
+
+def test_repeats_are_a_tick_box_shown_only_when_there_are_some(project_store, tmp_path,
+                                                               make_dialog):
+    from groundwork_geophysics.ui.soundings_import import SAME_WORDS, run_import
+    st, prj = project_store
+    plain = make_dialog(prj, st, [workbench_xyz(tmp_path / "s.xyz", n_soundings=2)])
+    assert not plain.stored_check.isVisibleTo(plain)
+    assert not plain.twice_check.isVisibleTo(plain)
+    twins = _twins(tmp_path)
+    dlg = make_dialog(prj, st, twins)
+    assert dlg.twice_check.isVisibleTo(dlg) and dlg.twice_check.isChecked()
+    assert dlg.twice_check.text() == "Leave out 1 sounding that comes twice in these files"
+    assert "X" in dlg.twice_check.toolTip() and SAME_WORDS in dlg.twice_check.toolTip()
+    assert not dlg.stored_check.isVisibleTo(dlg)
+    settings = _settings()
+    first = run_import(dlg.plan(), st, prj, settings)                # ticked: as today
+    assert first.imported == 1 and first.message.endswith(
+        "1 left out: the same sounding twice (X).")
+    again = make_dialog(prj, st, twins, settings.soundings)
+    assert again.stored_check.isVisibleTo(again)
+    assert again.stored_check.text() == "Leave out 2 soundings that are already in the project"
+    assert not again.twice_check.isVisibleTo(again)                  # stored wins
+    assert again.summary.text().endswith("0 will be imported, 2 left out as repeats.")
+    again.stored_check.setChecked(False)
+    assert again.summary.text().endswith("have a position and will be imported.")
+
+
+def test_unticked_repeats_are_imported_with_ids_made_unique(project_store, tmp_path,
+                                                            make_dialog):
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    dlg = make_dialog(prj, st, _twins(tmp_path))
+    dlg.twice_check.setChecked(False)
+    plan = dlg.plan()
+    assert plan.leave_out_twice is False and plan.leave_out_stored is True
+    result = run_import(plan, st, prj, _settings())
+    assert result.imported == 2 and result.left_out == []
+    ids = sorted(f["id"] for f in prj.mapLayer(result.setting.layer_id).getFeatures())
+    assert ids == ["X", "X (2)"]
+
+
+@pytest.mark.parametrize("width, height", [(1366, 768), (1280, 690)])
+def test_the_dialog_with_repeats_fits_a_laptop(project_store, tmp_path, make_dialog, width,
+                                               height):
+    from qgis.PyQt.QtCore import QRect
+    st, prj = project_store
+    dlg = make_dialog(prj, st, _twins(tmp_path))
+    dlg.fit_screen(QRect(0, 0, width, height - 40))
+    assert dlg.height() <= 580

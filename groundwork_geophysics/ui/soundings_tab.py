@@ -156,8 +156,9 @@ class SoundingGroup(QGroupBox):
         self.depth_spin.setDecimals(2)
         self.depth_spin.setSuffix(" m")
         self.draw_combo.currentIndexChanged.connect(lambda _i: self._sync_depth())
-        for combo in (self.colour_combo, self.draw_combo):
-            _narrow(combo)
+        _narrow(self.colour_combo)
+        # three short fixed texts: the whole of each shows (the row wraps when narrow)
+        self.draw_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         form = QFormLayout(box)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.addRow("Column width", self.column_spin)
@@ -404,7 +405,7 @@ class SoundingsTab(QWidget):
         show the entry; ``on_imported(result)`` is told. The ImportResult, or None."""
         from qgis.PyQt.QtWidgets import QDialog, QFileDialog
 
-        from .soundings_import import run_import
+        from .soundings_import import WrittenError, run_import
         from .soundings_import_dialog import SoundingsImportDialog
         store = self.store()
         if store is None:
@@ -422,6 +423,9 @@ class SoundingsTab(QWidget):
                 try:
                     result = run_import(dialog.plan(), store, self.project, settings)
                     break
+                except WrittenError as exc:     # written already: a retry would write twice
+                    QMessageBox.warning(dialog, "Import Soundings", str(exc))
+                    return None
                 except (ValueError, OSError, RuntimeError) as exc:
                     QMessageBox.warning(dialog, "Import Soundings", str(exc))
         finally:

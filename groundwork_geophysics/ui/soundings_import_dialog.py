@@ -53,6 +53,23 @@ COLUMN_WORDS = {"id": "Sounding", "name": "Sounding", "value": "Resistivity",
                 "doi": "Depth of investigation (DOI)", "first_value": "First resistivity",
                 "first_thickness": "First thickness", "first_top": "First top depth"}
 NOT_USED = "(none)"
+#: the repeats' tick boxes: (several, one)
+REPEAT_STORED = ("Leave out {n} soundings that are already in the project",
+                 "Leave out 1 sounding that is already in the project")
+REPEAT_TWICE = ("Leave out {n} soundings that come twice in these files",
+                "Leave out 1 sounding that comes twice in these files")
+_REPEATS_NAMED = 3
+
+
+def repeat_tip(names: list[str]) -> str:
+    """"V1, V2, V3 and 2 more: the same position within 1 cm and the same layers as another
+    sounding. Untick to import them as well.\""""
+    shown = ", ".join(names[:_REPEATS_NAMED])
+    more = len(names) - _REPEATS_NAMED
+    if more > 0:
+        shown += f" and {fmt_count(more)} more"
+    return (f"{shown}: {imp.SAME_WORDS} as another sounding. Untick to import "
+            f"{'it' if len(names) == 1 else 'them'} as well.")
 
 
 def point_text(name: str, place) -> str:
@@ -185,7 +202,8 @@ class SoundingsImportDialog(QDialog):
         self._ambiguous: set[str] = set()
         self._places: dict = {}
         self._far_key, self._far = None, None
-        self._busy = True                       # no state updates while building
+        self._repeat_key, self._repeat = None, []
+        self._busy = True                      # no state updates while building
 
         page = QWidget()
         columns = QHBoxLayout(page)
@@ -258,6 +276,12 @@ class SoundingsImportDialog(QDialog):
         self.lines_check = QCheckBox("Make a profile for each line in the files")
         self.lines_check.setToolTip("One straight profile along each line's soundings, with "
                                     "their elevations as its heights")
+        # repeats are the user's choice: shown only when the files hold some
+        self.stored_check = QCheckBox()
+        self.twice_check = QCheckBox()
+        for check in (self.stored_check, self.twice_check):
+            check.setChecked(True)
+            check.setVisible(False)
         form = QFormLayout()
         form.addRow("Method", self.method_combo)
         form.addRow("Ground elevation", self.elevation_combo)
@@ -270,12 +294,16 @@ class SoundingsImportDialog(QDialog):
         left.addWidget(files_box, 1)
         left.addLayout(form)
         left.addWidget(self.lines_check)
+        left.addWidget(self.stored_check)
+        left.addWidget(self.twice_check)
         left.addWidget(self.notes)
         self.method_combo.currentIndexChanged.connect(lambda _i: self._method_changed())
         self.method_combo.editTextChanged.connect(lambda _t: self._method_changed())
         self.elevation_combo.currentIndexChanged.connect(lambda _i: self._sync())
         self.add_to_combo.currentIndexChanged.connect(lambda _i: self._sync())
         self.lines_check.toggled.connect(lambda _on: self._sync())
+        self.stored_check.toggled.connect(lambda _on: self._sync())
+        self.twice_check.toggled.connect(lambda _on: self._sync())
         return left
 
     def _positions_box(self) -> QGroupBox:
@@ -425,8 +453,8 @@ class SoundingsImportDialog(QDialog):
             self.from_files.setToolTip("" if has_xy else NO_XY_TIP)
             if not has_xy:
                 self.from_layer.setChecked(True)
-            elif first or not had_xy:              # e.g. once a table's columns give them
-                self.from_files.setChecked(True)
+            elif first or (not had_xy and not self._layer_matched()):
+                self.from_files.setChecked(True)   # e.g. once a table's columns give them
             named = got.crs if got is not None else ""
             if named:
                 crs = QgsCoordinateReferenceSystem(named)
@@ -527,6 +555,12 @@ class SoundingsImportDialog(QDialog):
 
     def match_status(self, row: int) -> str:
         return self.match_table.item(row, self._STATUS).text()
+
+    def _layer_matched(self) -> bool:
+        """Whether positions come from a layer and a sounding is matched to one of its
+        points: the user's choice, kept when a file with positions is added."""
+        return self.from_layer.isChecked() and any(
+            fid is not None for fid in self._matches().values())
 
     def _matches(self) -> dict:
         return {self._names[r]: self.match_table.cellWidget(r, self._POINT).currentData()
@@ -633,14 +667,53 @@ class SoundingsImportDialog(QDialog):
             ok, tip = True, ""
         self.ok_button.setEnabled(ok)
         self.ok_button.setToolTip(tip)
-        self.summary.setText(self._summary(n, kept, xy) if self.read is not None else "")
+        left = self._show_repeats(kept, xy, crs)
+        self.summary.setText(self._summary(n, kept, xy, left) if self.read is not None else "")
 
-    def _summary(self, n: int, kept: list, xy: list) -> str:
-        """"9 of 9 soundings have a position and will be imported." and, when a profile per
-        line is asked for, how many will be made."""
+    def _repeats(self, kept: list, xy: list, crs) -> list:
+        """``imp.repeats`` of the soundings about to be imported, in the CRS they are written
+        in (cached: the entries' tables are read)."""
+        if not kept or crs is None:
+            return []
+        index = self.add_to_combo.currentData()
+        target = QgsCoordinateReferenceSystem(self.store.crs_authid)
+        if index is not None:
+            layer = self.project.mapLayer(self.entries[index].layer_id)
+            target = layer.crs() if layer is not None else target
+        key = (_crs_text(crs), _crs_text(target), tuple(xy), tuple(id(s) for s in kept))
+        if key != self._repeat_key:
+            self._repeat_key = key
+            try:
+                moved = imp._moved(xy, crs, target, self.project)
+                self._repeat = imp.repeats(kept, moved, self.entries, target, self.project)
+            except Exception:                   # noqa: BLE001 - the import says why
+                self._repeat = []
+        return self._repeat
+
+    def _show_repeats(self, kept: list, xy: list, crs) -> int:
+        """One tick box per kind of repeat the files hold, ticked by default; how many will
+        be left out."""
+        found = self._repeats(kept, xy, crs)
+        left = 0
+        for check, reason, words in ((self.stored_check, imp.STORED, REPEAT_STORED),
+                                     (self.twice_check, imp.TWICE, REPEAT_TWICE)):
+            names = [s.name for s, why in zip(kept, found) if why == reason]
+            check.setVisible(bool(names))
+            if names:
+                check.setText(words[len(names) == 1].format(n=fmt_count(len(names))))
+                check.setToolTip(repeat_tip(names))
+                left += len(names) if check.isChecked() else 0
+        return left
+
+    def _summary(self, n: int, kept: list, xy: list, left: int = 0) -> str:
+        """"9 of 9 soundings have a position and will be imported." (with ``left`` repeats
+        ticked to be left out: "…have a position; 3 will be imported, 6 left out as
+        repeats.") and, when a profile per line is asked for, how many will be made."""
         total = len(self.read.soundings)
         text = (f"{fmt_count(n)} of {fmt_count(total)} sounding{'' if total == 1 else 's'} "
-                "have a position and will be imported.")
+                "have a position")
+        text += (f"; {fmt_count(n - left)} will be imported, {fmt_count(left)} left out as "
+                 "repeats." if left else " and will be imported.")
         if self.lines_check.isVisibleTo(self) and self.lines_check.isChecked():
             made = len(imp.lines_of(kept)) - imp.lines_without_profile(kept, xy)
             single = imp.lines_without_profile(kept, xy)
@@ -675,4 +748,6 @@ class SoundingsImportDialog(QDialog):
             matches=self._matches() if on_layer else {},
             elevation=self.elevation_combo.currentData(),
             append_to=self.add_to_combo.currentData(),
-            profiles_per_line=self.lines_check.isVisibleTo(self) and self.lines_check.isChecked())
+            profiles_per_line=self.lines_check.isVisibleTo(self) and self.lines_check.isChecked(),
+            leave_out_stored=self.stored_check.isChecked(),
+            leave_out_twice=self.twice_check.isChecked())
