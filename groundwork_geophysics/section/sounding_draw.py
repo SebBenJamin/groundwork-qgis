@@ -2,10 +2,11 @@
 
 A column at screen position ``x_px``: one box per layer down to the sounding's ``bottom``,
 coloured by its resistivity (``sounding_colours``), paler below the depth of investigation
-with a tick on both sides there; an outline unless its neighbours limit its width, depth ticks, the curve track and layer text through
-the helpers ``draw_borehole`` uses. Widths are screen pixels; ``y_of_depth`` maps depth below
-the top to pixel y. Boxes are drawn on whole pixels without antialiasing, so columns of a
-dense line meet but never share a pixel column."""
+with a tick on both sides there; an outline unless its neighbours limit its width; depth
+ticks, the curve track and layer text through the helpers ``draw_borehole`` uses.
+Widths are screen pixels; ``y_of_depth`` maps depth below the top to pixel y. Boxes are
+drawn on whole pixels without antialiasing, so columns of a dense line meet but never share
+a pixel column."""
 from __future__ import annotations
 
 import math
