@@ -109,8 +109,8 @@ def test_follow_moves_each_vertex_by_the_change_at_its_own_distance(drawn):
     assert z == pytest.approx([207.0, 205.75, 204.5])
 
 
-@pytest.mark.parametrize("index, z", [(0, 213.01), (1, 220.0)])
-def test_a_change_of_a_centimetre_or_beyond_the_pieces_says_nothing(drawn, index, z):
+@pytest.mark.parametrize("index, z", [(0, 213.05), (1, 220.0)])
+def test_a_change_of_5_cm_or_beyond_the_pieces_says_nothing(drawn, index, z):
     st, p, dock, source, _told = drawn
     source.points.append(_sounding(95.0, 213.0))
     dock.provider.notify_changed()

@@ -221,18 +221,46 @@ def waits_to_settle(metadata: dict) -> bool:
     """Whether pieces of the profile drawn without heights wait for real heights."""
     meta = metadata or {}
     return bool(meta.get("local_pieces") or meta.get(LOCAL_PIECE_IDS) or meta.get(KEPT_LOCAL))
-#: metres: a ground that differs from the remembered one by more than this has changed
-GROUND_CHANGE_M = 0.01
+#: metres: a ground that differs from the remembered one by more than this has changed (the
+#: plugin keeps positions to the centimetre; 5 cm stays clear of rounding on steep ground)
+GROUND_CHANGE_M = 0.05
+#: metres: the remembered line keeps every point that matters to this, measured vertically
+GROUND_THIN_M = 0.01
 
 
 def ground_record(line) -> dict:
     """``line`` (s, z) as stored with the profile: to the centimetre, thinned to the points
-    that matter (Douglas-Peucker within 4 mm, the ends kept)."""
-    from ..core.lines import simplified
-    s, z = (np.asarray(a, dtype=float) for a in line)
-    pts = np.round(np.column_stack([s, z]), 2)
-    pts = simplified(pts, 0.004) if len(pts) > 2 else pts
-    return {"s": [float(v) for v in pts[:, 0]], "z": [float(v) for v in pts[:, 1]]}
+    that matter (``thinned_vertically`` within ``GROUND_THIN_M``, the ends kept)."""
+    s, z = (np.round(np.asarray(a, dtype=float), 2) for a in line)
+    keep = thinned_vertically(s, z, GROUND_THIN_M)
+    return {"s": [float(v) for v in s[keep]], "z": [float(v) for v in z[keep]]}
+
+
+def thinned_vertically(s: np.ndarray, z: np.ndarray, tolerance: float) -> np.ndarray:
+    """Indices of the points of the line (s ascending) to keep so that the line straight
+    between them stays within ``tolerance`` VERTICALLY of every point (Douglas-Peucker on
+    the vertical distance; on steep ground a perpendicular tolerance lets the height drift).
+    The ends are kept."""
+    n = len(s)
+    if n <= 2:
+        return np.arange(n)
+    keep = np.zeros(n, dtype=bool)
+    keep[0] = keep[-1] = True
+    stack = [(0, n - 1)]
+    while stack:
+        a, b = stack.pop()
+        if b - a < 2:
+            continue
+        inner = np.arange(a + 1, b)
+        ds = s[b] - s[a]
+        chord = z[a] + (z[b] - z[a]) * ((s[inner] - s[a]) / ds if ds > 0 else 0.0)
+        dev = np.abs(z[inner] - chord)
+        i = int(np.argmax(dev))
+        if dev[i] > tolerance:
+            k = int(inner[i])
+            keep[k] = True
+            stack += [(a, k), (k, b)]
+    return np.nonzero(keep)[0]
 
 
 def remembered_ground(metadata: dict) -> tuple[np.ndarray, np.ndarray] | None:

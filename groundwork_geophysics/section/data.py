@@ -1341,7 +1341,7 @@ class SectionDataProvider:
         """By how much (metres) the profile's current ground differs from the remembered
         real one, at most, over the stretch the editable version's pieces hung on it cover
         (not those drawn without heights since, which settle onto it); None when it does
-        not differ by more than 1 cm, nothing is remembered or drawn, pieces still wait to
+        not differ by more than 5 cm, nothing is remembered or drawn, pieces still wait to
         settle, or the user kept the elevations while the profile has no heights."""
         profile = self._profile(profile_id)
         version = self._current_version()
@@ -1359,7 +1359,7 @@ class SectionDataProvider:
         if not s:
             return None
         change = largest_change(old, surface.line, float(min(s)), float(max(s)))
-        return change if change > GROUND_CHANGE_M else None
+        return change if change > GROUND_CHANGE_M + 1e-9 else None    # not on rounding
 
     def coverage(self, profile_id: str) -> tuple[float, float] | None:
         """(min, max) station chainage over the profile's station sets; beyond it a
