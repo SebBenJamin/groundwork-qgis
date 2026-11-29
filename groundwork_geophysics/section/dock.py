@@ -86,8 +86,14 @@ APPLIED_ALL = ("Style applied to {n} other {what}(s) of the project. Ctrl+Z in t
 NO_ID_TIP = "This borehole has no id in its layer, so it cannot be hidden on its own."
 
 
-def show_hidden_text(count: int) -> str:
-    return f"Show Hidden Boreholes ({count})"
+def hidden_words(boreholes: bool = True, soundings: bool = False) -> str:
+    """What is hidden: "Boreholes", "Soundings" or "Boreholes and Soundings"."""
+    words = [w for w, on in (("Boreholes", boreholes), ("Soundings", soundings)) if on]
+    return " and ".join(words) or "Boreholes"
+
+
+def show_hidden_text(count: int, boreholes: bool = True, soundings: bool = False) -> str:
+    return f"Show Hidden {hidden_words(boreholes, soundings)} ({count})"
 
 
 def _registered_source_for(provider):
@@ -843,8 +849,8 @@ class SectionDock(QDockWidget):
                                        event.globalPosition().toPoint())
 
     def handle_right_click(self, s: float, z: float, global_point) -> bool:
-        """A Pan-mode right-click at (s, z): on a borehole column, a menu to hide it in this
-        profile's section (and its plates). True when the menu was shown."""
+        """A Pan-mode right-click at (s, z): on a borehole or sounding column, a menu to hide
+        it in this profile's section (and its plates). True when the menu was shown."""
         from qgis.PyQt.QtGui import QCursor
 
         from ..core.context import borehole_key
@@ -856,41 +862,57 @@ class SectionDock(QDockWidget):
         menu = QMenu()                          # parentless (round-1 lifetime rule)
         menu.setToolTipsVisible(True)
         action = menu.addAction(HIDE_IN_SECTION)
+        sounding = point.kind == "sounding"
         if key is None:
             action.setEnabled(False)
-            action.setToolTip(NO_ID_TIP)
+            action.setToolTip(NO_ID_TIP.replace("borehole", "sounding") if sounding
+                              else NO_ID_TIP)
         else:
-            action.setToolTip("Leave this borehole out of this profile's section and plates; "
+            action.setToolTip("Leave this sounding out of this profile's section and plates"
+                              if sounding else
+                              "Leave this borehole out of this profile's section and plates; "
                               "the borehole viewer still shows it")
-            action.triggered.connect(partial(self._hide_borehole, key, point.label))
+            action.triggered.connect(partial(self._hide_borehole, key, point.label,
+                                             sounding))
         menu.exec(global_point if global_point is not None else QCursor.pos())
         return True
 
     def _show_hidden_menu(self, global_point) -> bool:
-        """Off the columns: when boreholes are hidden in this profile, offer them back
-        (the only way back when every borehole is hidden). True when the menu was shown."""
+        """Off the columns: when boreholes or soundings are hidden in this profile, offer
+        them back (the only way back when all are hidden). True when the menu was shown."""
         from qgis.PyQt.QtGui import QCursor
         profile_id = self.current_profile_id()
         hidden = self.provider.hidden_keys(profile_id) if profile_id else set()
         if not hidden:
             return False
+        items = self.provider.context(profile_id, include_hidden=True)
+        sounding_layers = {v.layer_id for v in items.sounding_views.values()} \
+            if items is not None else set()
+        soundings = sum(1 for layer_id, _bid in hidden if layer_id in sounding_layers)
+        boreholes = len(hidden) - soundings
         menu = QMenu()
-        action = menu.addAction(show_hidden_text(len(hidden)))
+        action = menu.addAction(show_hidden_text(len(hidden), boreholes > 0, soundings > 0))
+        what = " and ".join(w for w, n in (("borehole(s)", boreholes), ("sounding(s)", soundings))
+                            if n)
         action.triggered.connect(partial(self._set_hidden, sorted(hidden), False,
-                                         f"{len(hidden)} borehole(s) shown again"))
+                                         f"{len(hidden)} {what} shown again",
+                                         hidden_words(boreholes > 0, soundings > 0).lower()))
         menu.exec(global_point if global_point is not None else QCursor.pos())
         return True
 
-    def _hide_borehole(self, key, label: str, *_args) -> None:
+    def _hide_borehole(self, key, label: str, sounding: bool = False, *_args) -> None:
         self._set_hidden([key], True, f"{label} hidden in this section – right-click the "
-                                      "section to show it again")
+                                      "section to show it again",
+                         "sounding" if sounding else "borehole")
 
-    def _set_hidden(self, keys, hidden: bool, message: str, *_args) -> None:
-        """Hide or show boreholes in this profile, on the panel's undo stack."""
+    def _set_hidden(self, keys, hidden: bool, message: str, what: str = "", *_args) -> None:
+        """Hide or show boreholes or soundings in this profile, on the panel's undo stack;
+        ``what`` names them in the undo text."""
         profile_id = self.current_profile_id()
         if profile_id is None or self.provider is None:
             return
-        text = "Hide borehole" if hidden else "Show boreholes"
+        what = what or ("borehole" if hidden else "boreholes")
+        text = f"Hide {what}" if hidden else f"Show {what}"
         self.interp.undo.push_with(self._apply_hidden, text,
                                    (profile_id, list(keys), not hidden),
                                    (profile_id, list(keys), hidden))

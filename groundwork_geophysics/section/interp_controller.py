@@ -184,8 +184,8 @@ class InterpController(QObject):
 
     def snap_targets(self, exclude: str | None = None):
         """Vertices of the open profile's current pieces (all features, but not the piece
-        ``exclude`` being edited), the layer boundaries of the boreholes drawn (none in a
-        local section), and the ground line."""
+        ``exclude`` being edited), the layer boundaries of the boreholes (none in a local
+        section) and soundings drawn, and the ground line."""
         from ..core.interp_snap import SnapTargets
         if self._targets is not None and self._targets[0] == exclude:
             return self._targets[1]
@@ -197,7 +197,7 @@ class InterpController(QObject):
             ctx = None
         surface = self.surface()
         for p in (ctx.points if ctx is not None else []):
-            if p.kind != "borehole":
+            if p.kind not in ("borehole", "sounding"):
                 continue
             top = p.z_top
             if top is None and surface is not None and len(surface[0]):
@@ -206,6 +206,8 @@ class InterpController(QObject):
                 continue
             for iv in p.log:
                 bounds += [(p.s, top - iv.top), (p.s, top - iv.bottom)]
+            if p.kind == "sounding" and p.tops is not None:     # its layer tops; the drawn
+                bounds += [(p.s, top - float(d)) for d in p.tops]   # bottom is no boundary
         targets = SnapTargets(verts, sorted(set(bounds)), surface,
                               lines=self._coverage_edges(surface))
         self._targets = (exclude, targets)

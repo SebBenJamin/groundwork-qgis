@@ -1,0 +1,325 @@
+"""Soundings drawn as resistivity columns on the section: their colours, the fade below the
+depth of investigation, and dense lines."""
+import numpy as np
+import pytest
+
+from test_context_render import _close, _img, _results, _x, _y
+from test_interp_tools import dock  # noqa: F401
+
+
+def _scale(vmin=1.0, vmax=1000.0):
+    from groundwork_geophysics.core.colors import ColorScale
+    return ColorScale("Spectral_r", vmin, vmax, True)
+
+
+def _layer(scale, quantity="resistivity", visible=True, kind="ert_model", options=None):
+    from groundwork_geophysics.core.model import Dataset
+    from groundwork_geophysics.core.section_mesh import SectionMesh
+    from groundwork_geophysics.section.data import LayerStyle, SectionLayer
+    d = Dataset("h", "p1", "s1", kind, "x", 0, "", "r2_res_dat", dict(options or {}), {},
+                quantity=quantity)
+    mesh = SectionMesh(np.array([[0.0, 0], [4, 0], [0, -4]]), np.array([[0, 1, 2, -1]]),
+                       np.array([7.0]), quantity=quantity)
+    return SectionLayer(d, mesh, LayerStyle(visible=visible, scale=scale), None)
+
+
+def _setting(**kw):
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    kw.setdefault("value_field", "rho")
+    return SoundingSetting("pts", **kw)
+
+
+def _rgb(colour):
+    return colour.red(), colour.green(), colour.blue(), colour.alpha()
+
+
+def _scale_rgb(scale, value):
+    return tuple(int(c) for c in scale.rgba([value])[0])
+
+
+def _graduated(field="rho"):
+    from qgis.core import QgsFillSymbol, QgsGraduatedSymbolRenderer, QgsRendererRange
+    from qgis.PyQt.QtGui import QColor
+    ranges = []
+    for lo, hi, rgb in ((0.0, 50.0, (10, 20, 200)), (50.0, 5000.0, (200, 30, 10))):
+        sym = QgsFillSymbol.createSimple({})
+        sym.setColor(QColor(*rgb))
+        ranges.append(QgsRendererRange(lo, hi, sym, f"{lo}-{hi}"))
+    return QgsGraduatedSymbolRenderer(field, ranges)
+
+
+# -- colours --------------------------------------------------------------------------------
+def test_colours_follow_a_visible_resistivity_layer_and_change_with_it(qgis_app):
+    from groundwork_geophysics.section.sounding_draw import sounding_colours
+    layer = _layer(_scale())
+    hidden = _layer(_scale(100.0, 200.0), visible=False)
+    velocity = _layer(_scale(500.0, 4000.0), quantity="p_velocity")
+    colour_of = sounding_colours(_setting(), [hidden, velocity, layer], _graduated())
+    for value in (3.0, 35.0, 700.0):
+        assert _rgb(colour_of(value)) == _scale_rgb(_scale(), value)
+    layer.style.scale = _scale(10.0, 100.0)
+    again = sounding_colours(_setting(), [layer], None)
+    assert _rgb(again(35.0)) == _scale_rgb(_scale(10.0, 100.0), 35.0) != _rgb(colour_of(35.0))
+
+
+def test_the_fill_of_this_entry_lends_its_scale_first(qgis_app):
+    from groundwork_geophysics.core.dataset_types import FILL_KIND
+    from groundwork_geophysics.section.sounding_draw import sounding_colours
+    model = _layer(_scale())
+    other_fill = _layer(_scale(2.0, 20.0), kind=FILL_KIND, options={"layer_id": "else"})
+    fill = _layer(_scale(5.0, 50.0), kind=FILL_KIND, options={"layer_id": "pts"})
+    colour_of = sounding_colours(_setting(), [model, other_fill, fill], None)
+    assert _rgb(colour_of(20.0)) == _scale_rgb(_scale(5.0, 50.0), 20.0)
+
+
+def test_without_a_resistivity_layer_a_graduated_layer_table_style_colours(qgis_app):
+    from groundwork_geophysics.section.sounding_draw import sounding_colours
+    colour_of = sounding_colours(_setting(), [_layer(_scale(), quantity="p_velocity")],
+                                 _graduated())
+    assert _rgb(colour_of(35.0)) == (10, 20, 200, 255)
+    assert _rgb(colour_of(800.0)) == (200, 30, 10, 255)
+    assert colour_of(9000.0).alpha() == 0                   # in no class: not drawn, as QGIS
+
+
+def test_qgis_style_ignores_the_section_scale(qgis_app):
+    from groundwork_geophysics.section.sounding_draw import sounding_colours
+    colour_of = sounding_colours(_setting(colour="style"), [_layer(_scale())], _graduated())
+    assert _rgb(colour_of(35.0)) == (10, 20, 200, 255)
+
+
+def test_other_renderers_give_their_first_symbols_colour(qgis_app):
+    from qgis.core import QgsFillSymbol, QgsSingleSymbolRenderer
+    from qgis.PyQt.QtGui import QColor
+    from groundwork_geophysics.section.sounding_draw import sounding_colours
+    sym = QgsFillSymbol.createSimple({})
+    sym.setColor(QColor(1, 150, 2))
+    colour_of = sounding_colours(_setting(colour="style"), [], QgsSingleSymbolRenderer(sym))
+    assert _rgb(colour_of(35.0)) == _rgb(colour_of(3000.0)) == (1, 150, 2, 255)
+    # a graduated style on another field says nothing about resistivity: its first colour
+    other = sounding_colours(_setting(colour="style"), [], _graduated("thickness"))
+    assert _rgb(other(800.0)) == (10, 20, 200, 255)
+
+
+def test_no_usable_style_gives_the_default_resistivity_scale_over_the_values(qgis_app):
+    from groundwork_geophysics.core.colors import ColorScale
+    from groundwork_geophysics.section.sounding_draw import sounding_colours
+    colour_of = sounding_colours(_setting(colour="style"), [], None, values=[4.0, 40.0, 400.0])
+    auto = ColorScale.auto([4.0, 400.0], log=True, percentiles=(0, 100))
+    assert _rgb(colour_of(4.0)) == _scale_rgb(auto, 4.0)
+    assert _rgb(colour_of(40.0)) == _scale_rgb(auto, 40.0)
+    assert _rgb(colour_of(400.0)) == _scale_rgb(auto, 400.0)
+
+
+def test_fmt_digits():
+    from groundwork_geophysics.core.numbers import fmt_digits
+    assert [fmt_digits(v) for v in (35.0, 120.4, 1234.0, 0.01234, 8.123, 0.0)] == [
+        "35", "120", "1230", "0.0123", "8.12", "0"]
+
+
+# -- one column -------------------------------------------------------------------------------
+def _sounding(s=50.0, tops=(0.0, 10.0, 20.0), values=(10.0, 100.0, 1000.0), bottom=40.0,
+              doi=25.0, **kw):
+    from groundwork_geophysics.core.context import ProjectedPoint
+    kw.setdefault("bid", f"S{s:g}")
+    return ProjectedPoint(s, 0.0, kw.pop("label", f"S{s:g}"), "sounding", kw.pop("z_top", 0.0),
+                          entry=kw.pop("entry", 0), total_depth=bottom, layer_id="pts",
+                          tops=np.asarray(tops, float), values=np.asarray(values, float),
+                          bottom=bottom, doi=doi, method="tem", **kw)
+
+
+def _draw(p, opts, colour_of, max_width_px=None, y_of_depth=lambda d: 20.0 + 5.0 * d):
+    from qgis.core import QgsRenderContext
+    from qgis.PyQt.QtGui import QImage, QPainter
+    from groundwork_geophysics.section.sounding_draw import draw_sounding
+    img = QImage(400, 300, QImage.Format.Format_ARGB32)
+    img.fill(0xFFFFFFFF)
+    painter = QPainter(img)
+    try:
+        rc = QgsRenderContext.fromQPainter(painter)
+        rect = draw_sounding(painter, rc, 100.0, y_of_depth, p, opts, colour_of, {}, {},
+                             max_width_px)
+    finally:
+        painter.end()
+    return img, rect
+
+
+def _blend(rgb, alpha):
+    return tuple(alpha * c + (1 - alpha) * 255 for c in rgb[:3])
+
+
+def test_one_column_has_the_scales_colours_fades_below_the_doi_and_ends_at_the_bottom(
+        qgis_app):
+    from groundwork_geophysics.section.borehole_draw import ColumnOptions
+    from groundwork_geophysics.section.sounding_draw import FADE, scale_colours
+    scale = _scale()
+    img, rect = _draw(_sounding(), ColumnOptions(width_px=16), scale_colours(scale))
+    y = lambda d: int(20 + 5 * d)                                       # noqa: E731
+    assert _close(img.pixel(100, y(5)), _scale_rgb(scale, 10.0), tol=2)
+    assert _close(img.pixel(100, y(15)), _scale_rgb(scale, 100.0), tol=2)
+    assert _close(img.pixel(100, y(22)), _scale_rgb(scale, 1000.0), tol=2)    # above the DOI
+    assert _close(img.pixel(100, y(32)), _blend(_scale_rgb(scale, 1000.0), FADE), tol=3)
+    assert img.pixel(100, y(40) + 3) == 0xFFFFFFFF                     # ends at the bottom
+    assert round(rect.top()) == y(0) and round(rect.bottom()) == y(40)
+    assert round(rect.width()) == 16 + 2 * 4                         # with the DOI tick
+    # the DOI tick on both sides of the column
+    assert _close(img.pixel(90, y(25)), (0, 0, 0), tol=60)
+    assert _close(img.pixel(110, y(25)), (0, 0, 0), tol=60)
+    assert img.pixel(90, y(22)) == img.pixel(110, y(22)) == 0xFFFFFFFF
+
+
+def test_no_doi_no_fade_and_no_tick(qgis_app):
+    from groundwork_geophysics.section.borehole_draw import ColumnOptions
+    from groundwork_geophysics.section.sounding_draw import scale_colours
+    scale = _scale()
+    img, _ = _draw(_sounding(doi=None), ColumnOptions(width_px=16), scale_colours(scale))
+    assert _close(img.pixel(100, int(20 + 5 * 32)), _scale_rgb(scale, 1000.0), tol=2)
+    assert all(img.pixel(x, y) == 0xFFFFFFFF for x in (90, 110) for y in range(20, 225))
+
+
+def test_width_is_limited_never_below_one_pixel_and_narrow_columns_have_no_outline(qgis_app):
+    from groundwork_geophysics.section.borehole_draw import ColumnOptions
+    from groundwork_geophysics.section.sounding_draw import scale_colours
+    colours = scale_colours(_scale())
+    p = _sounding(doi=None)
+    _, wide = _draw(p, ColumnOptions(width_px=16), colours, max_width_px=40.0)
+    _, narrow = _draw(p, ColumnOptions(width_px=16), colours, max_width_px=6.0)
+    _, thin = _draw(p, ColumnOptions(width_px=16), colours, max_width_px=0.2)
+    assert round(wide.width()) == 16 and round(narrow.width()) == 6
+    assert round(thin.width()) == 1
+    img, _ = _draw(_sounding(doi=None, values=(10.0, 10.0, 10.0)), ColumnOptions(width_px=16),
+                   colours, max_width_px=3.0)
+    row = [img.pixel(x, 100) for x in range(95, 106)]
+    fill = _scale_rgb(_scale(), 10.0)
+    painted = [p for p in row if p != 0xFFFFFFFF]
+    assert len(painted) == 3 and all(_close(p, fill, tol=2) for p in painted)   # no outline
+
+
+def test_layer_text_names_the_resistivity(qgis_app):
+    from groundwork_geophysics.section.borehole_draw import ColumnOptions
+    from groundwork_geophysics.section.sounding_draw import layer_texts, scale_colours
+    p = _sounding(values=(35.0, 120.4, 1234.0))
+    assert [iv.text for iv in layer_texts(p)] == ["35 Ω·m", "120 Ω·m", "1230 Ω·m"]
+    _, plain = _draw(p, ColumnOptions(width_px=16), scale_colours(_scale()))
+    _, texted = _draw(p, ColumnOptions(width_px=16, layer_text=True), scale_colours(_scale()))
+    assert texted.right() > plain.right() + 20
+
+
+# -- on the section ---------------------------------------------------------------------------
+def _section(points, **view):
+    from groundwork_geophysics.core.context import ContextItems
+    return ContextItems(points=points, sounding_views={0: _setting(**view)})
+
+
+def test_section_draws_sounding_columns_in_the_models_scale(qgis_app):
+    p = _sounding(60.0, tops=(0.0, 1.0), values=(10.0, 500.0), bottom=2.5, doi=None)
+    scale = _scale()
+    img = _img(_results(_section([p], column_px=20), layers=[_layer(scale)]))
+    assert _close(img.pixel(_x(60.0), _y(-0.5)), _scale_rgb(scale, 10.0), tol=3)
+    assert _close(img.pixel(_x(60.0), _y(-1.5)), _scale_rgb(scale, 500.0), tol=3)
+    assert _close(img.pixel(_x(60.0) + 7, _y(-1.5)), _scale_rgb(scale, 500.0), tol=3)
+    assert img.pixel(_x(60.0) + 13, _y(-1.5)) == 0xFFFFFFFF
+    assert img.pixel(_x(60.0), _y(-2.7)) == 0xFFFFFFFF                 # ends at its bottom
+
+
+def _painted_columns(img, y):
+    return {x for x in range(img.width()) if img.pixel(x, y) != 0xFFFFFFFF}
+
+
+def test_dense_line_columns_are_narrow_and_never_share_a_pixel_column(qgis_app):
+    """200 soundings on 400 px: each column at most 2 px wide; no pixel column is painted by
+    two soundings (every second one drawn alone paints none the others paint)."""
+    ss = 40.0 + 0.2 * np.arange(200)                   # 2 px apart (10 px per metre)
+    points = [_sounding(float(s), tops=(0.0, 1.0), values=(10.0, 500.0), bottom=2.0,
+                        doi=None) for s in ss]
+    from qgis.core import QgsRenderContext
+    from qgis.PyQt.QtGui import QImage, QPainter
+    from groundwork_geophysics.section.borehole_draw import ColumnOptions
+    from groundwork_geophysics.section.sounding_draw import (draw_sounding, scale_colours,
+                                                            spacing_m)
+    scale = _scale()
+    row = _y(-0.5)
+    full = _painted_columns(_img(_results(_section(points), layers=[_layer(scale)])), row)
+    gaps = spacing_m(points)
+    assert gaps[id(points[100])] == pytest.approx(0.2)
+
+    def alone(pts):
+        """``pts`` drawn as in the whole line (same widths), without the others."""
+        img = QImage(400, 200, QImage.Format.Format_ARGB32)
+        img.fill(0xFFFFFFFF)
+        painter = QPainter(img)
+        try:
+            rc = QgsRenderContext.fromQPainter(painter)
+            for p in pts:
+                draw_sounding(painter, rc, 10.0 * p.s - 400.0, lambda d: 50.0 + 50.0 * d, p,
+                              ColumnOptions(width_px=16), scale_colours(scale), {}, {},
+                              gaps[id(p)] * 10.0)
+        finally:
+            painter.end()
+        return _painted_columns(img, row)
+
+    evens, odds = alone(points[0::2]), alone(points[1::2])
+    assert evens and odds and not evens & odds
+    assert full == evens | odds
+    widths = [len(alone([p])) for p in points]
+    assert max(widths) <= 2 and min(widths) >= 1
+    lone = _painted_columns(_img(_results(_section([points[100]]), layers=[_layer(scale)])),
+                            row)
+    assert len(lone) > 10                               # alone it has its full width
+
+
+def test_another_entrys_soundings_do_not_narrow_a_column(qgis_app):
+    from groundwork_geophysics.core.context import ContextItems
+    a = _sounding(60.0, tops=(0.0,), values=(10.0,), bottom=2.0, doi=None)
+    b = _sounding(60.4, tops=(0.0,), values=(10.0,), bottom=2.0, doi=None, entry=1)
+    items = ContextItems(points=[a, b], sounding_views={0: _setting(column_px=16),
+                                                       1: _setting(column_px=2)})
+    cols = _painted_columns(_img(_results(items, layers=[_layer(_scale())])), _y(-1.0))
+    assert len([x for x in cols if x < _x(60.2)]) >= 8   # a keeps its 16 px (its half)
+
+
+def test_sounding_labels_are_placed_last(qgis_app):
+    from groundwork_geophysics.core.context import LogInterval, ProjectedPoint
+    from groundwork_geophysics.section.context_render import _label_priority
+    p = _sounding(60.0)
+    bh = ProjectedPoint(60.0, 1.0, "B1", "borehole", 0.0, [LogInterval(0.0, 1.0, "Sand")])
+    plain = ProjectedPoint(60.0, 1.0, "P", "point")
+    assert _label_priority(p) > _label_priority(plain) > _label_priority(bh)
+
+
+def test_z_range_reaches_a_soundings_bottom(qgis_app):
+    from groundwork_geophysics.section.context_render import context_z_values
+    p = _sounding(60.0, bottom=40.0, z_top=100.0)
+    assert context_z_values(_section([p]), None) == [pytest.approx(60.0)]
+
+
+def test_snap_targets_include_sounding_layer_tops(qgis_app, dock):
+    from groundwork_geophysics.core.context import ContextItems
+    p = _sounding(12.0, tops=(0.0, 2.5, 6.0), values=(10.0, 20.0, 30.0), bottom=9.0,
+                  z_top=100.0)
+    dock.provider.context_source = lambda profile: ContextItems(points=[p])
+    bounds = set(dock.interp.snap_targets().boundaries)
+    assert {(12.0, 100.0), (12.0, 97.5), (12.0, 94.0)} <= bounds
+    assert (12.0, 91.0) not in bounds                   # the drawn bottom is no boundary
+
+
+def _plan(items):
+    from qgis.core import QgsRenderContext
+    from qgis.PyQt.QtGui import QImage, QPainter, QTransform
+    from groundwork_geophysics.section.context_render import plan_labels
+    img = QImage(400, 200, QImage.Format.Format_ARGB32)
+    painter = QPainter(img)
+    try:
+        rc = QgsRenderContext.fromQPainter(painter)
+        surface = (np.array([40.0, 80.0]), np.array([-1.5, -1.5]))
+        return plan_labels(painter, rc, QTransform(10.0, 0.0, 0.0, -50.0, -400.0, 50.0),
+                           items, surface)
+    finally:
+        painter.end()
+
+
+def test_labels_of_columns_denser_than_their_labels_are_left_out(qgis_app):
+    sparse = [_sounding(s) for s in (45.0, 60.0, 75.0)]          # 150 px apart
+    dense = [_sounding(50.0 + 0.3 * i, label=f"TEM {i}") for i in range(20)]   # 3 px
+    plan = _plan(_section(sparse))
+    assert sorted(lab.text for lab in plan.values()) == ["S45", "S60", "S75"]
+    assert _plan(_section(dense)) == {}

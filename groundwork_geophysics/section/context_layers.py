@@ -311,6 +311,8 @@ class ContextGatherer:
             items.points += self._try(b.layer_id, "borehole layer", lambda: self._boreholes(
                 b, xy, box, settings.buffer, dem_layer, index, settings.dem_tolerance)) or []
         items.sounding_views = dict(enumerate(settings.soundings))
+        items.sounding_styles = {i: self._sounding_style(sd)
+                                 for i, sd in enumerate(settings.soundings)}
         for index, sd in enumerate(settings.soundings):
             items.points += self._try(sd.layer_id, "sounding layer", lambda: self._soundings(
                 sd, xy, index, dem_layer, settings.dem_tolerance)) or []
@@ -382,6 +384,7 @@ class ContextGatherer:
                 wanted[layer_id] = layer
         sounding_ids = {i for sd in settings.soundings for i in (sd.layer_id, sd.log_layer_id)
                         if i}
+        sounding_tables = {sd.log_layer_id for sd in settings.soundings if sd.log_layer_id}
         key = (frozenset(line_ids), frozenset(selected), frozenset(sounding_ids))
         if (key == self._watch_key and set(wanted) == set(self._watched)
                 and all(wanted[k] is self._watched[k] for k in wanted)):
@@ -393,7 +396,8 @@ class ContextGatherer:
             self._drop_slots[layer.id()] = slot
             names = list(_SIGNALS)
             band_ids = {b.layer_id for b in settings.shown_bands()}
-            if layer.id() in line_ids or layer.id() in band_ids:     # colours come from styles
+            if layer.id() in line_ids or layer.id() in band_ids \
+                    or layer.id() in sounding_tables:           # colours come from styles
                 names += _STYLE_SIGNALS
             if layer.id() in selected:
                 names.append("selectionChanged")
@@ -738,6 +742,24 @@ class ContextGatherer:
             del self._soundings_kept[next(iter(self._soundings_kept))]
         self._soundings_kept[key] = out
         return list(out)
+
+    def _sounding_style(self, setting: SoundingSetting):
+        """The entry's layer table style as plain colours: the one saved for the table
+        (Soundings Style), else the table layer's own QGIS renderer."""
+        from .borehole_style import load_renderer
+        from .sounding_draw import RendererColours, renderer_colours
+        if not setting.log_layer_id:
+            return RendererColours()
+        try:
+            renderer = load_renderer(self._project, setting.log_layer_id)
+            if renderer is None:
+                layer = self._project.mapLayer(setting.log_layer_id)
+                renderer = layer.renderer() if hasattr(layer, "renderer") else None
+            return renderer_colours(renderer, setting.value_field)
+        except Exception as exc:                    # a broken style: the default colours
+            self._warn(setting.log_layer_id, f"sounding style skipped: "
+                                             f"{type(exc).__name__}: {exc}")
+            return RendererColours()
 
     def _sounding_points(self, layer, xy, distance: float, names) -> list[tuple]:
         """(id, name, elevation, DOI, residual, x, y, s, offset) of the points within

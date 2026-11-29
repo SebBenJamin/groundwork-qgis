@@ -1,0 +1,330 @@
+"""One sounding drawn as a resistivity column, for the section (and the viewer, 3D, plates).
+
+A column at screen position ``x_px``: one box per layer down to the sounding's ``bottom``,
+coloured by its resistivity (``sounding_colours``), paler below the depth of investigation
+with a tick on both sides there; outline, depth ticks, the curve track and layer text through
+the helpers ``draw_borehole`` uses. Widths are screen pixels; ``y_of_depth`` maps depth below
+the top to pixel y. Boxes are drawn on whole pixels without antialiasing, so columns of a
+dense line meet but never share a pixel column."""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Callable
+
+import numpy as np
+from qgis.PyQt.QtCore import QPointF, QRectF, Qt
+from qgis.PyQt.QtGui import QColor, QPainter, QPen
+
+from ..core.borehole_curves import CurveStyle
+from ..core.colors import ColorScale
+from ..core.context import LogInterval
+from ..core.dataset_types import FILL_KIND, READINGS_KINDS
+from ..core.numbers import fmt_digits
+from ..core.soundings import DOUBLE_TOL
+from .borehole_draw import (HIGHLIGHT_RGB, OUTLINE_MM, OUTLINE_RGB, TEXT_GAP_PX, TICK_PX,
+                            TRACK_GAP_PX, ColumnOptions, _pen, _texts, _ticks, _track,
+                            shown_curve_keys)
+
+FADE = 0.35                 # of the column's opacity, below the depth of investigation
+MIN_OUTLINE_PX = 4.0        # narrower columns get no outline
+UNIT = "Ω·m"
+_CLEAR = QColor(0, 0, 0, 0)
+
+
+# -- colours ----------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class RendererColours:
+    """A layer table's QGIS renderer as plain colours (safe for worker threads): the classes
+    ``(lower, upper, (r, g, b, a))`` of a graduated renderer on the resistivity, or the one
+    colour of any other renderer; neither when there is no usable renderer."""
+    ranges: tuple = ()
+    colour: tuple | None = None
+
+
+def _rgba(colour) -> tuple:
+    return colour.red(), colour.green(), colour.blue(), colour.alpha()
+
+
+def _same_field(attribute: str, field: str) -> bool:
+    name = (attribute or "").strip().strip('"')
+    return not field or name.casefold() == field.casefold()
+
+
+def renderer_colours(renderer, value_field: str = "") -> RendererColours:
+    """``renderer`` (a ``QgsFeatureRenderer`` or None) as ``RendererColours``: a graduated
+    renderer on ``value_field`` by its classes (switched-off classes left out), any other its
+    first symbol's colour. Main thread."""
+    if renderer is None:
+        return RendererColours()
+    from qgis.core import QgsGraduatedSymbolRenderer, QgsRenderContext
+    if isinstance(renderer, QgsGraduatedSymbolRenderer) and \
+            _same_field(renderer.classAttribute(), value_field):
+        ranges = tuple((float(r.lowerValue()), float(r.upperValue()), _rgba(r.symbol().color()))
+                       for r in renderer.ranges() if r.renderState() and r.symbol() is not None)
+        if ranges:
+            return RendererColours(ranges=ranges)
+    try:
+        symbols = renderer.symbols(QgsRenderContext())
+    except Exception:                               # a broken renderer: no colour from it
+        symbols = []
+    return RendererColours(colour=_rgba(symbols[0].color())) if symbols else RendererColours()
+
+
+def scale_colours(scale: ColorScale) -> Callable[[float], QColor]:
+    """``scale`` as a colour per value, exactly as ``ColorScale.rgba`` colours a model (a
+    value it cannot place is clear); one table lookup per value."""
+    if scale.lut:
+        table = np.asarray(scale.lut, dtype=np.uint8).reshape(-1, 4)
+        n = len(table)
+
+        def index(t: float) -> int:
+            return int(np.rint(t * (n - 1)))
+    else:
+        from matplotlib import colormaps
+        cmap = colormaps[scale.cmap]
+        n = cmap.N
+        table = np.rint(cmap(np.arange(n)) * 255).astype(np.uint8)
+
+        def index(t: float) -> int:                 # as matplotlib maps a float in [0, 1]
+            return min(int(t * n), n - 1)
+    colours: list = [None] * n
+    lo, hi, log = float(scale.vmin), float(scale.vmax), bool(scale.log)
+    if log:
+        lo, hi = math.log10(lo), math.log10(hi)
+
+    def colour_of(value: float) -> QColor:
+        v = float(value)
+        if not math.isfinite(v) or (log and v <= 0):
+            return _CLEAR
+        t = ((math.log10(v) if log else v) - lo) / (hi - lo)
+        i = index(min(1.0, max(0.0, t)))
+        if colours[i] is None:
+            colours[i] = QColor(*(int(c) for c in table[i]))
+        return colours[i]
+    return colour_of
+
+
+def _graduated(ranges: tuple) -> Callable[[float], QColor]:
+    classes = [(lo, hi, QColor(*rgba)) for lo, hi, rgba in ranges]
+
+    def colour_of(value: float) -> QColor:
+        v = float(value)
+        return next((c for lo, hi, c in classes if lo <= v <= hi), _CLEAR)   # as QGIS
+    return colour_of
+
+
+def _layer_scale(layer) -> ColorScale | None:
+    if layer.style.scale is not None:
+        return layer.style.scale
+    try:
+        return ColorScale.auto(layer.mesh.values, log=True)
+    except ValueError:
+        return None
+
+
+def section_scale(setting, layers) -> ColorScale | None:
+    """The section scale a sounding entry's columns take: its own visible fill's, else the
+    first visible resistivity model's (measured data never lend theirs); None without."""
+    shown = [la for la in (layers or ()) if la.style.visible and la.mesh is not None]
+    fills = [la for la in shown if la.dataset.kind == FILL_KIND
+             and (la.dataset.reader_options or {}).get("layer_id") == setting.layer_id]
+    models = [la for la in shown if getattr(la.mesh, "quantity", "") == "resistivity"
+              and la.dataset.kind not in READINGS_KINDS]
+    for la in fills + models:
+        scale = _layer_scale(la)
+        if scale is not None:
+            return scale
+    return None
+
+
+def default_scale(values) -> ColorScale:
+    """The section's default resistivity scale over the range of ``values``."""
+    v = np.asarray(list(values), dtype=float)
+    v = v[np.isfinite(v) & (v > 0)]
+    if not v.size:
+        return ColorScale()
+    return ColorScale.auto(v, log=True, percentiles=(0, 100))
+
+
+def sounding_colours(setting, layers, renderer, values=()) -> Callable[[float], QColor]:
+    """The colour of a resistivity in a sounding entry's columns. "section": the scale of
+    the entry's visible fill, else of the first visible resistivity layer; without one, and
+    for "style", the layer table's renderer (a ``QgsFeatureRenderer`` or its
+    ``RendererColours``): a graduated one by value, any other its first symbol's colour;
+    without a usable renderer the default resistivity scale over ``values`` (the gathered
+    resistivities)."""
+    if setting.colour != "style":
+        scale = section_scale(setting, layers)
+        if scale is not None:
+            return scale_colours(scale)
+    looks = renderer if isinstance(renderer, RendererColours) else \
+        renderer_colours(renderer, setting.value_field)
+    if looks.ranges:
+        return _graduated(looks.ranges)
+    if looks.colour is not None:
+        fixed = QColor(*looks.colour)
+        return lambda _value: fixed
+    return scale_colours(default_scale(values))
+
+
+# -- spacing ----------------------------------------------------------------------------------
+def spacing_m(points) -> dict:
+    """``id(point)`` -> metres along the line to the nearest other sounding of the same
+    entry (soundings within ``DOUBLE_TOL`` stand at one place and are not counted), None
+    when it has no such neighbour. Only soundings are listed."""
+    by_entry: dict[int, list] = {}
+    for p in points:
+        if p.kind == "sounding":
+            by_entry.setdefault(p.entry, []).append(p)
+    out: dict = {}
+    for group in by_entry.values():
+        ordered = sorted(group, key=lambda q: q.s)
+        s = np.array([q.s for q in ordered], dtype=float)
+        uniq = np.unique(np.round(s / DOUBLE_TOL))                 # places along the line
+        place = uniq * DOUBLE_TOL
+        gaps = np.diff(place)
+        near = np.full(len(place), np.inf)
+        if len(gaps):
+            near[:-1] = np.minimum(near[:-1], gaps)
+            near[1:] = np.minimum(near[1:], gaps)
+        where = np.searchsorted(uniq, np.round(s / DOUBLE_TOL))
+        for q, i in zip(ordered, where):
+            out[id(q)] = float(near[i]) if np.isfinite(near[i]) else None
+    return out
+
+
+def column_width_px(width_px: float, max_width_px: float | None) -> float:
+    """A column's drawn width: ``width_px``, at most ``max_width_px``, never below 1 px."""
+    w = float(width_px) if max_width_px is None else min(float(width_px), float(max_width_px))
+    return max(1.0, w)
+
+
+def column_span(x_px: float, width_px: float, max_width_px: float | None) -> tuple[int, int]:
+    """The whole pixel columns ``[left, right)`` a column at ``x_px`` is painted on."""
+    w = column_width_px(width_px, max_width_px)
+    left = _px(x_px - w / 2)
+    return left, max(left + 1, _px(x_px + w / 2))
+
+
+# -- drawing ----------------------------------------------------------------------------------
+def resistivity_text(value: float) -> str:
+    """"35 Ω·m": three significant digits."""
+    return f"{fmt_digits(value)} {UNIT}"
+
+
+def _layers(p) -> list[tuple[float, float, float]]:
+    """(top, bottom, resistivity) per layer down to ``p.bottom``."""
+    tops = np.asarray(p.tops if p.tops is not None else [], dtype=float)
+    values = np.asarray(p.values if p.values is not None else [], dtype=float)
+    bottom = float(p.bottom if p.bottom is not None else (p.total_depth or 0.0))
+    out = []
+    for i, top in enumerate(tops):
+        below = float(tops[i + 1]) if i + 1 < len(tops) else bottom
+        below = min(below, bottom)
+        if below > top:
+            out.append((float(top), below, float(values[i])))
+    return out
+
+
+def layer_texts(p) -> list[LogInterval]:
+    """The layers of ``p`` as intervals with their resistivity as text (layer text)."""
+    return [LogInterval(a, b, resistivity_text(v)) for a, b, v in _layers(p)]
+
+
+class _Texted:
+    """What ``borehole_draw._texts`` reads of a borehole: its intervals."""
+
+    def __init__(self, log):
+        self.log = log
+
+
+def _px(v: float) -> int:
+    """The nearest whole pixel, halves always up (``round`` rounds halves to even, which
+    would make columns of one width differ by a pixel)."""
+    return math.floor(v + 0.5)
+
+
+def _doi(p, bottom: float) -> float | None:
+    d = p.doi
+    if d is None or not math.isfinite(d) or d < 0 or d > bottom:
+        return None
+    return float(d)
+
+
+def draw_sounding(painter, rc, x_px: float, y_of_depth: Callable[[float], float], p,
+                  opts: ColumnOptions, colour_of: Callable[[float], QColor], styles: dict,
+                  ranges: dict, max_width_px: float | None = None) -> QRectF:
+    """Draw sounding ``p``; returns the drawn area (column, tick, track, text) for hit
+    tests. ``max_width_px`` limits the width (the distance to the next sounding)."""
+    layers = _layers(p)
+    bottom = layers[-1][1] if layers else float(p.bottom or 0.0)
+    w = column_width_px(opts.width_px, max_width_px)
+    left, right = column_span(x_px, opts.width_px, max_width_px)
+    y_top, y_bottom = _px(y_of_depth(0.0)), _px(y_of_depth(bottom))
+    col = QRectF(QPointF(left, min(y_top, y_bottom)), QPointF(right, max(y_top, y_bottom)))
+    area = QRectF(col)
+    doi = _doi(p, bottom)
+    y_doi = None if doi is None else _px(y_of_depth(doi))
+    base = max(0.0, min(1.0, opts.opacity))
+    # each boundary's pixel row once: the layer tops, then the bottom
+    rows = [_px(y_of_depth(top)) for top, _b, _v in layers] + [y_bottom]
+    painter.save()
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        for i, (top, below, value) in enumerate(layers):
+            colour = colour_of(value)
+            if colour.alpha() == 0:
+                continue
+            y_a, y_b = rows[i], rows[i + 1]
+            if doi is None or doi >= below:
+                parts = [(y_a, y_b, base)]
+            elif doi > top:                         # the DOI lies in this layer
+                parts = [(y_a, y_doi, base), (y_doi, y_b, base * FADE)]
+            else:
+                parts = [(y_a, y_b, base * FADE)]
+            for ya, yb, opacity in parts:
+                if ya == yb:
+                    continue
+                painter.setOpacity(opacity)
+                painter.fillRect(QRectF(left, min(ya, yb), right - left, abs(yb - ya)), colour)
+        painter.setOpacity(base)
+        pen = _pen(rc, OUTLINE_RGB, OUTLINE_MM)
+        if w >= MIN_OUTLINE_PX:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(pen)
+            painter.drawRect(col)
+        if y_doi is not None:
+            # as long as the room beside the column allows (none on a dense line)
+            tick = TICK_PX if max_width_px is None else min(TICK_PX, (max_width_px - w) / 2)
+            if tick >= 1.0:
+                y = y_doi
+                painter.setPen(pen)
+                painter.drawLine(QPointF(left - tick, y), QPointF(left, y))
+                painter.drawLine(QPointF(right, y), QPointF(right + tick, y))
+                area = area.united(QRectF(left - tick, y - 1, right - left + 2 * tick, 2))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if opts.ticks:
+            _ticks(painter, rc, col, y_of_depth, bottom)
+        edge = col.right()
+        for key in shown_curve_keys(p, opts.curve_keys):
+            track = QRectF(edge + TRACK_GAP_PX, col.top(), float(opts.track_px), col.height())
+            curve = next((c for c in p.curves if c.key == key), None)
+            if opts.track_backdrop is not None:
+                painter.fillRect(track, QColor(*opts.track_backdrop))
+            _track(painter, rc, track, y_of_depth, curve, styles.get(key) or CurveStyle(),
+                   ranges.get(key))
+            edge = track.right()
+            area = area.united(track)
+        if opts.layer_text:
+            area = area.united(_texts(painter, rc, edge + TEXT_GAP_PX, col, y_of_depth,
+                                      _Texted(layer_texts(p))))
+    finally:
+        painter.restore()
+    if opts.highlight:
+        painter.save()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(*HIGHLIGHT_RGB), 2))
+        painter.drawRect(col.adjusted(-1, -1, 1, 1))
+        painter.restore()
+    return area

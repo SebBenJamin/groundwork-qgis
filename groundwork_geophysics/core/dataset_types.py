@@ -29,6 +29,8 @@ TYPES: dict[str, DatasetType] = {t.code: t for t in (
 
 #: kinds of readings files (measured data, misfit): never a model, always ERT so far
 READINGS_KINDS = ("ert_measured", "ert_misfit")
+#: the fill between a sounding entry's columns, made from the soundings (no file)
+FILL_KIND = "sounding_fill"
 #: kinds read as a trace section (traces x samples), not as a cell model
 TRACE_KINDS = ("refl_section", "gpr_section")
 #: trace kinds that are radargrams: times in nanoseconds, hung with a time zero

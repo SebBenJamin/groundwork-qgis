@@ -165,6 +165,9 @@ class ContextItems:
     curve_styles: dict = field(default_factory=dict)
     #: sounding entry (``ProjectedPoint.entry`` of a sounding) -> its ``SoundingSetting``
     sounding_views: dict = field(default_factory=dict)
+    #: sounding entry -> its layer table's QGIS style as plain colours
+    #: (``section.sounding_draw.RendererColours``), resolved on the main thread
+    sounding_styles: dict = field(default_factory=dict)
     #: the profile's field notes that are shown (``core.field_notes.FieldNote``)
     field_notes: list = field(default_factory=list)
     #: note id -> its look from the field-note layers' QGIS styles (``NoteLook``)
@@ -189,6 +192,7 @@ class ContextItems:
             dem=dem, dem_tolerance=self.dem_tolerance,
             borehole_views=dict(self.borehole_views), curve_styles=dict(self.curve_styles),
             sounding_views=dict(self.sounding_views),
+            sounding_styles=dict(self.sounding_styles),
             field_notes=sorted((_mirrored_note(n, length) for n in self.field_notes),
                                key=lambda n: n.s_from),
             note_looks=dict(self.note_looks))

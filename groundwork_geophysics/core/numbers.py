@@ -53,6 +53,17 @@ def fmt_sig(value: float, digits: int = 3, locale=None) -> str:
     return _locale(locale).toString(float(value), "g", digits)
 
 
+def fmt_digits(value: float, digits: int = 3, locale=None) -> str:
+    """``value`` rounded to ``digits`` significant digits, in QGIS's locale, without an
+    exponent or trailing zeros: 35 -> "35", 120.4 -> "120", 1234 -> "1230", 0.01234 ->
+    "0.0123"."""
+    v = float(value)
+    if v == 0 or not math.isfinite(v):
+        return fmt(v, 0, locale) if v == 0 else str(v)
+    places = digits - 1 - math.floor(math.log10(abs(v)))
+    return fmt_trim(round(v, places), max(0, places), locale)
+
+
 def parse(text: str) -> float:
     """A number typed with "," or "." as the decimal separator (raises ValueError)."""
     t = str(text).strip().replace(" ", "").replace(MINUS, "-")

@@ -38,21 +38,34 @@ def right_extents(ctx, per_px: float):
 
 
 def half_widths(ctx, per_px: float, per_mm: float):
-    """A borehole column's half-width in metres of chainage, per point (as drawn)."""
+    """A borehole or sounding column's half-width in metres of chainage, per point (as
+    drawn: a sounding of a dense line narrower, ``sounding_draw.column_width_px``)."""
+    from .sounding_draw import column_width_px, spacing_m
+    gaps = spacing_m(ctx.points) if any(p.kind == "sounding" for p in ctx.points) else {}
+
     def half(p):
+        if p.kind == "sounding":
+            setting = ctx.sounding_views.get(p.entry)
+            gap = gaps.get(id(p))
+            width = column_width_px(setting.column_px if setting is not None
+                                    else COLUMN_MM * per_mm / per_px,
+                                    None if gap is None else gap / per_px)
+            return width / 2 * per_px
         view = ctx.borehole_views.get(p.entry)
         return view.column_px / 2 * per_px if view is not None else COLUMN_MM / 2 * per_mm
     return half
 
 
 def borehole_hit(dock, s: float, z: float):
-    """(entry, label) of the borehole column under (s, z) of the open profile, or ``None``."""
+    """(entry, label) of the borehole column under (s, z) of the open profile, or ``None``
+    (also on a sounding: the borehole viewer does not show soundings yet)."""
     p = borehole_point(dock, s, z)
-    return None if p is None else (p.entry, p.label)
+    return None if p is None or p.kind != "borehole" else (p.entry, p.label)
 
 
 def borehole_point(dock, s: float, z: float):
-    """The borehole (``ProjectedPoint``) whose column is under (s, z), or ``None``."""
+    """The borehole or sounding (``ProjectedPoint``) whose column is under (s, z), or
+    ``None``."""
     from .context_readout import borehole_at
     rng, area = dock.canvas.visibleDistanceRange(), dock.canvas.plotArea()
     if area.width() <= 0 or rng.upper() <= rng.lower():

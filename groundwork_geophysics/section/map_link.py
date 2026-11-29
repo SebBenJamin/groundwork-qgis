@@ -85,7 +85,7 @@ class ProfilePickTool(QgsMapTool):
             return None
         best = None
         for p in (items.points if items is not None else []):
-            if p.kind != "borehole":
+            if p.kind != "borehole":        # a sounding: the viewer does not show it yet
                 continue
             dist = math.hypot(float(s[0]) - p.s, float(offset[0]) - p.offset)
             if dist <= tol and (best is None or dist < best[0]):
