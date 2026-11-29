@@ -14,7 +14,7 @@ def test_settings_json_roundtrip():
         bands=[BandSetting("g", "unit")], dem_layer_id="dem",
         buffer=40.0, near_miss=12.5, dem_tolerance=2.5)
     text = s.to_json()
-    assert json.loads(text)["version"] == 4
+    assert json.loads(text)["version"] == 5
     assert ContextSettings.from_json(text) == s
 
 
@@ -36,7 +36,7 @@ def test_line_setting_v2_round_trip():
     s = ContextSettings(line_layers=[LineLayerSetting("a", "name", "#12ab34", True, False),
                                      LineLayerSetting("b")])
     text = s.to_json()
-    assert json.loads(text)["version"] == 4
+    assert json.loads(text)["version"] == 5
     assert ContextSettings.from_json(text) == s
 
 
@@ -91,7 +91,7 @@ def test_v3_round_trip_with_curves_and_section_options():
 def test_v3_also_writes_first_entry_as_legacy_borehole_key():
     s = ContextSettings(boreholes=[BoreholeSetting("pts", "id"), BoreholeSetting("b", "id")])
     data = json.loads(s.to_json())
-    assert data["version"] == 4 and data["borehole"]["layer_id"] == "pts"
+    assert data["version"] == 5 and data["borehole"]["layer_id"] == "pts"
     assert json.loads(ContextSettings().to_json())["borehole"] is None
 
 
@@ -124,8 +124,56 @@ def test_strips_round_trip():
 
 def test_older_plugin_still_finds_one_band():
     data = json.loads(ContextSettings(bands=[BandSetting("a", "x", shown=False), BandSetting("b", "y")]).to_json())
-    assert data["band"]["layer_id"] == "b" and data["version"] == 4
+    assert data["band"]["layer_id"] == "b" and data["version"] == 5
 
 
 def test_rows_without_a_layer_are_dropped():
     assert ContextSettings.from_json('{"version": 4, "bands": [{"label_field": "x"}, 5]}').bands == []
+
+
+def test_sounding_entry_round_trip_with_every_field():
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    t = SoundingSetting("pts", "id", "name", "elevation", "doi", "residual", "lay", "id", "top",
+                        "bottom", "resistivity", method="ves", distance=40.5, column_px=24,
+                        opacity=0.5, layer_text=True, colour="style", draw_to="depth",
+                        draw_depth=120.0, curve=True)
+    s = ContextSettings(boreholes=[BoreholeSetting("b", "bid")],
+                        soundings=[t, SoundingSetting("pts2")])
+    text = s.to_json()
+    assert json.loads(text)["version"] == 5
+    back = ContextSettings.from_json(text)
+    assert back.soundings == [t, SoundingSetting("pts2")] and back == s
+
+
+def test_version_4_json_has_no_soundings():
+    v4 = json.dumps({"version": 4, "boreholes": [{"layer_id": "b", "id_field": "bid"}]})
+    s = ContextSettings.from_json(v4)
+    assert s.soundings == [] and s.boreholes == [BoreholeSetting("b", "bid")]
+
+
+def test_bad_sounding_options_fall_back_to_defaults():
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    data = {"version": 5,
+            "boreholes": [{"layer_id": "b", "id_field": "bid", "column_px": 30}],
+            "soundings": [{"layer_id": "s", "distance": -1, "colour": "pink", "draw_to": 7,
+                           "draw_depth": -3, "curve": "yes", "method": 5},
+                          {"layer_id": "t", "distance": 1e9, "colour": "#ff0000",
+                           "draw_to": "auto", "draw_depth": 12},
+                          {"layer_id": ""}, "junk"]}
+    s = ContextSettings.from_json(json.dumps(data))
+    assert s.soundings == [SoundingSetting("s"),
+                           SoundingSetting("t", draw_to="auto", draw_depth=12.0)]
+    assert s.boreholes == [BoreholeSetting("b", "bid", column_px=30)]
+
+
+def test_sounding_entries_leave_the_legacy_borehole_keys_alone():
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    data = json.loads(ContextSettings(soundings=[SoundingSetting("s")]).to_json())
+    assert data["borehole"] is None and data["band"] is None
+    assert data["soundings"][0]["layer_id"] == "s"
+
+
+def test_sounding_curve_key():
+    from groundwork_geophysics.core.context_settings import SoundingSetting, sounding_curve_key
+    t = SoundingSetting("pts", log_layer_id="lay", value_field="resistivity")
+    assert sounding_curve_key(t) == curve_key("lay", "resistivity") == "lay:resistivity"
