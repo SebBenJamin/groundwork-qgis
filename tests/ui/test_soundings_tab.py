@@ -80,7 +80,7 @@ def test_a_new_entry_from_the_users_layers(project):
     (got,) = tab.entries()
     assert got.layer_id == points.id() and got.log_layer_id == table.id()
     assert (got.id_field, got.top_field, got.value_field) == ("id", "top", "resistivity")
-    assert got.method == "tem" and tab.list.item(0).text() == "My soundings"
+    assert got.method == "tem" and tab.list.item(0).text() == "TEM · My soundings"
     assert group.elevation_combo.itemText(0) == ("None (elevation model, or the section's "
                                                  "ground line)")
 
@@ -276,3 +276,37 @@ def test_adding_to_an_entry_saves_nothing_new(project, tmp_path, monkeypatch, fa
 def _with_append(plan, index):
     plan.append_to = index
     return plan
+
+
+def test_a_hand_added_entry_starts_without_a_method_and_hides_the_bottom_field(project):
+    tab = _tab(project)
+    group = tab.add_entry()
+    assert group.method_combo.currentText() == "" and tab.list.item(0).text() == "(new entry)"
+    assert group.bottom_combo.isHidden() or not group.bottom_combo.isVisibleTo(group)
+    group.method_combo.setEditText("VES")
+    assert tab.list.item(0).text() == "VES · (new entry)"
+
+
+@pytest.mark.parametrize("width", [640, 720])
+def test_the_entry_never_scrolls_sideways(project, tmp_path, fake_iface, width):
+    from qgis.PyQt.QtGui import QFont
+    from qgis.PyQt.QtWidgets import QApplication
+
+    from groundwork_geophysics.ui.context_dialog import ContextDialog
+    points, table = _layers(project)
+    old = QApplication.font()
+    QApplication.setFont(QFont("Segoe UI", 9))          # as on Windows
+    try:
+        dlg = ContextDialog(fake_iface, project)
+        group = dlg.soundings.add_entry()
+        group.layer_combo.setCurrentIndex(group.layer_combo.findData(points.id()))
+        dlg.tabs.setCurrentIndex(3)
+        dlg.resize(width, 580)
+        dlg.show()
+        QApplication.processEvents()
+        assert dlg.soundings.form_scroll.horizontalScrollBar().maximum() == 0
+        style = group.style_button
+        assert style.width() >= style.sizeHint().width()  # its whole text
+        dlg.reject()
+    finally:
+        QApplication.setFont(old)

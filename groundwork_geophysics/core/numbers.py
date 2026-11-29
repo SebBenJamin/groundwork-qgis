@@ -7,6 +7,8 @@ from __future__ import annotations
 import math
 
 MINUS = "−"
+#: what a formatter shows for a value that is not a number (nan, inf)
+NO_NUMBER = "–"
 
 
 def _locale(locale=None):
@@ -56,10 +58,12 @@ def fmt_sig(value: float, digits: int = 3, locale=None) -> str:
 def fmt_digits(value: float, digits: int = 3, locale=None) -> str:
     """``value`` rounded to ``digits`` significant digits, in QGIS's locale, without an
     exponent or trailing zeros: 35 -> "35", 120.4 -> "120", 1234 -> "1230", 0.01234 ->
-    "0.0123"."""
+    "0.0123"; a value that is not a number shows as ``NO_NUMBER``."""
     v = float(value)
-    if v == 0 or not math.isfinite(v):
-        return fmt(v, 0, locale) if v == 0 else str(v)
+    if not math.isfinite(v):
+        return NO_NUMBER
+    if v == 0:
+        return fmt(v, 0, locale)
     places = digits - 1 - math.floor(math.log10(abs(v)))
     return fmt_trim(round(v, places), max(0, places), locale)
 

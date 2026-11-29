@@ -134,6 +134,21 @@ READINGS_METHOD_TIP = "Measured ERT data: the method is ERT"
 ERROR_STYLE = "color: #b00020;"
 
 
+def _holds_soundings(path) -> bool:
+    """A file no model reader takes but a sounding reader does."""
+    return not readers.detect(str(path)) and bool(detect_soundings(str(path)))
+
+
+def soundings_hint(names: list[str], several: bool) -> str:
+    """Where the sounding files go: ``SOUNDINGS_HINT`` for one file, else naming them."""
+    if not several:
+        return SOUNDINGS_HINT
+    which = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+    verb, them = ("holds", "it") if len(names) == 1 else ("hold", "them")
+    return (f"{which} {verb} soundings. Import {them} under Groundwork › Context Layers… › "
+            "Soundings › Import Soundings…")
+
+
 def size_decimals(step: float) -> int:
     """Decimals that show a multiple of the spacing ``step`` (0.25 -> 2, 0.1 -> 1), at most 2:
     in field geophysics nothing is placed finer than a centimetre."""
@@ -329,6 +344,7 @@ class AddDataDialog(QDialog):
         self._auto_name = ""
         self._file = ""                             # the file set_file last showed
         self._soundings_file = False                # it holds soundings: imported elsewhere
+        self._sounding_files: list[str] = []        # of several files, those with soundings
         self._table = self._table_key = None        # the first rows of a text table
         self._more = False                          # the file has more rows than the sample
         self._sets_for, self._sets = None, []       # station sets of the chosen profile
@@ -666,6 +682,7 @@ class AddDataDialog(QDialog):
         row per file saying which profile it goes to."""
         paths = list(dict.fromkeys(radar_file(str(p)) for p in paths))   # a pair is one line
         self._files = paths if len(paths) > 1 else []
+        self._sounding_files = [p for p in self._files if _holds_soundings(p)]
         if self._files:
             self._file_blocks = {}
             on_map = False                          # known once the first file is read
@@ -695,7 +712,7 @@ class AddDataDialog(QDialog):
         self._soundings_file = False
         if path:
             found = readers.detect(path)
-            self._soundings_file = not found and bool(detect_soundings(path))
+            self._soundings_file = not found and _holds_soundings(path)
             self.format_combo.blockSignals(True)
             self.format_combo.setCurrentIndex(
                 self.format_combo.findData(found[0] if found else readers.FALLBACK))
@@ -833,12 +850,17 @@ class AddDataDialog(QDialog):
         self.fit_label.setStyleSheet("")
         self._confirm = []
         problems = []
-        if self._soundings_file and table and not self._files and self._path() == self._file:
+        soundings = self._sounding_files if self._files else \
+            [self._file] if self._soundings_file and table and self._path() == self._file else []
+        for w in (self.format_combo, self.method_combo):    # ERT or a text table: not here
+            self._form.setRowVisible(w, not soundings)
+        if soundings:
             for w in (self.table_options, self.columns_group, self._preview_group,
                       self.placement):
                 w.setVisible(False)
-            self._set_addable(False, SOUNDINGS_HINT)
-            self.summary_label.setText(SOUNDINGS_HINT)
+            hint = soundings_hint([Path(p).name for p in soundings], bool(self._files))
+            self._set_addable(False, hint)
+            self.summary_label.setText(hint)
             return
         if table and self._path():
             tab = self._preview()

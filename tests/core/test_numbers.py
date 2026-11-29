@@ -64,3 +64,9 @@ def test_counts_are_grouped_in_threes_the_same_in_every_locale(qgis_app):
     assert fmt_count(2057769) == f"2{thin}057{thin}769"
     assert fmt_count(999) == "999" and fmt_count(1000) == f"1{thin}000"
     assert fmt_count(0) == "0" and fmt_count(12.0) == "12"
+
+
+def test_fmt_digits_shows_a_dash_for_what_is_not_a_number():
+    from groundwork_geophysics.core.numbers import NO_NUMBER, fmt_digits
+    assert NO_NUMBER == "–"
+    assert [fmt_digits(v) for v in (float("nan"), float("inf"), -float("inf"))] == ["–"] * 3

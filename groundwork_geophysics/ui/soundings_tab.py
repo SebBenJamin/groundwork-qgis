@@ -43,6 +43,12 @@ _PROPOSED = {"id_field": "id", "name_field": "name", "elevation_field": "elevati
              "bottom_field": "bottom", "value_field": "resistivity"}
 
 
+def _narrow(combo: QComboBox) -> None:
+    """A combo as narrow as its shortest useful text: long names never widen the entry."""
+    combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(8)
+
+
 def _is_point(layer) -> bool:
     return layer.geometryType() == QgsWkbTypes.GeometryType.PointGeometry
 
@@ -77,13 +83,19 @@ class SoundingGroup(QGroupBox):
         for label, code in sounding_core.METHODS:
             self.method_combo.addItem(label, code)
         self.method_combo.setToolTip("TEM, VES or a method of your own")
+        self.method_combo.lineEdit().setPlaceholderText("Choose or type…")
+        self.method_combo.setCurrentIndex(-1)           # a new entry says no method
         self.distance_spin = QgsDoubleSpinBox()
         self.distance_spin.setRange(0.0, MAX_DISTANCE)
         self.distance_spin.setDecimals(2)
         self.distance_spin.setSuffix(" m")
         self.distance_spin.setClearValue(25.0)
         self.distance_spin.setToolTip(DISTANCE_TIP)
+        for key in combos:
+            _narrow(getattr(self, f"{key}_combo"))
+        _narrow(self.method_combo)
         form = QFormLayout(self)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)   # never wider than the tab
         form.addRow("Soundings layer", self.layer_combo)
         form.addRow("Sounding id field", self.id_combo)
         form.addRow("Sounding name field", self.name_combo)
@@ -93,6 +105,8 @@ class SoundingGroup(QGroupBox):
         form.addRow("Layers: sounding id field", self.log_id_combo)
         form.addRow("Layers: top depth field", self.top_combo)
         form.addRow("Layers: bottom depth field", self.bottom_combo)
+        # bottoms come from the next layer's top: the field is kept, never asked for
+        form.setRowVisible(self.bottom_combo, False)
         form.addRow("Layers: resistivity field", self.value_combo)
         form.addRow("Method", self.method_combo)
         form.addRow(DISTANCE_LABEL, self.distance_spin)
@@ -101,6 +115,7 @@ class SoundingGroup(QGroupBox):
         self.log_combo.currentIndexChanged.connect(lambda _i: self._refill_log())
         if on_layer_changed is not None:
             self.layer_combo.currentIndexChanged.connect(lambda _i: on_layer_changed(self))
+            self.method_combo.editTextChanged.connect(lambda _t: on_layer_changed(self))
         self._refill_points()
         self._refill_log()
         self._sync_depth()
@@ -141,7 +156,10 @@ class SoundingGroup(QGroupBox):
         self.depth_spin.setDecimals(2)
         self.depth_spin.setSuffix(" m")
         self.draw_combo.currentIndexChanged.connect(lambda _i: self._sync_depth())
+        for combo in (self.colour_combo, self.draw_combo):
+            _narrow(combo)
         form = QFormLayout(box)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.addRow("Column width", self.column_spin)
         form.addRow("Opacity", self.opacity_spin)
         checks = QHBoxLayout()
@@ -326,8 +344,14 @@ class SoundingsTab(QWidget):
         self.import_button.setToolTip(IMPORT_TIP if ok else IMPORT_NO_STORE)
 
     def _label(self, group: SoundingGroup) -> str:
-        return group.layer_combo.currentText() if group.layer_combo.currentData() \
+        """The entry's title: "TEM · My soundings" (the method only when the layer's name
+        does not start with it)."""
+        name = group.layer_combo.currentText() if group.layer_combo.currentData() \
             else "(new entry)"
+        method = group.method_combo.currentText().strip()
+        if method and not name.casefold().startswith(method.casefold()):
+            return f"{method} · {name}"
+        return name
 
     def _relabel(self, group: SoundingGroup) -> None:
         if group in self.groups:

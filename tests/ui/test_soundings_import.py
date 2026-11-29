@@ -808,3 +808,24 @@ def test_the_imported_tables_are_the_plugins_own_layers(project_store, tmp_path)
     ids = sounding_table_ids(st, prj)
     assert ids == {result.setting.layer_id, result.setting.log_layer_id}
     assert mine.id() not in ids and sounding_table_ids(None, prj) == set()
+
+
+def test_add_data_points_several_sounding_files_to_the_import(qgis_app, fake_iface,
+                                                              project_store, tmp_path):
+    from groundwork_geophysics.ui.add_data_dialog import SOUNDINGS_HINT, AddDataDialog
+    st, prj = project_store
+    dlg = AddDataDialog(fake_iface, st, None, project=prj)
+    try:
+        dlg.set_files([workbench_xyz(tmp_path / "s.xyz"), _ves_files(tmp_path, ["A"])[0]])
+        assert dlg.summary_label.text() == (
+            "s.xyz, A.res hold soundings. Import them under Groundwork › Context Layers… › "
+            "Soundings › Import Soundings…")
+        assert not dlg.add_button.isEnabled()
+        assert not dlg._form.isRowVisible(dlg.format_combo)       # no "text table" or "ERT"
+        assert not dlg._form.isRowVisible(dlg.method_combo)
+        dlg.set_files([workbench_xyz(tmp_path / "t.xyz")])
+        assert dlg.summary_label.text() == SOUNDINGS_HINT
+        assert not dlg._form.isRowVisible(dlg.format_combo)
+    finally:
+        dlg.close()
+        dlg.deleteLater()

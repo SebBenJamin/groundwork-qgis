@@ -54,14 +54,13 @@ def _detected(d) -> str:
     return " · ".join(parts) or "nothing detected"
 
 
-def _fill_text(d, provider) -> str:
+def _fill_text(d, provider, project) -> str:
     """A soundings fill's lines: its set and method, how many soundings feed it, the gap."""
     from ..section.data import FILL_GONE
     facts = provider.fill_facts(d) if provider is not None else None
     if facts is None:
         return FILL_GONE
-    from qgis.core import QgsProject
-    layer = QgsProject.instance().mapLayer(facts.layer_id)
+    layer = project.mapLayer(facts.layer_id)
     return "\n".join(fill_lines(layer.name() if layer is not None else "", facts))
 
 
@@ -114,8 +113,12 @@ def _stored_radar_info(d):
 
 
 class DatasetInfoDialog(QDialog):
-    def __init__(self, store, dataset_id: str, parent=None, provider=None):
+    def __init__(self, store, dataset_id: str, parent=None, provider=None, project=None):
+        """``project``: the QGIS project whose layers a soundings fill names (default: the
+        current one)."""
         super().__init__(parent)
+        from qgis.core import QgsProject
+        self.project = project if project is not None else QgsProject.instance()
         self.store = store
         self.provider = provider
         self.dataset = next(d for p in store.profiles() for d in store.datasets(p.id)
@@ -131,7 +134,7 @@ class DatasetInfoDialog(QDialog):
         fill = is_fill_kind(self.dataset.kind)
         page = QWidget() if trace else self         # a section's rows scroll
         form = QFormLayout(page)
-        self.detected = QLabel(_fill_text(self.dataset, provider) if fill else
+        self.detected = QLabel(_fill_text(self.dataset, provider, self.project) if fill else
                                _detected(self.dataset))
         self.detected.setWordWrap(True)
         form.addRow("Soundings" if fill else "Detected", self.detected)
