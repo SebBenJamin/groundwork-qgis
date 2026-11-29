@@ -18,6 +18,7 @@ from qgis.PyQt.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog,
                                  QWidget)
 
 from ..core import soundings as sounding_core
+from ..core.numbers import fmt, fmt_count
 from . import soundings_import as imp
 from .dialog_size import MAX_HEIGHT
 
@@ -45,6 +46,14 @@ COLUMN_WORDS = {"id": "Sounding", "name": "Sounding", "value": "Resistivity",
                 "doi": "Depth of investigation (DOI)", "first_value": "First resistivity",
                 "first_thickness": "First thickness", "first_top": "First top depth"}
 NOT_USED = "(none)"
+
+
+def point_text(name: str, place) -> str:
+    """A point of a repeated name told apart by its coordinates, to the metre:
+    "SEV 4 – 640185 / 5650035"."""
+    if place is None:
+        return f"{name} – no position"
+    return f"{name} – {fmt(place[0], 0)} / {fmt(place[1], 0)}"
 
 
 def _crs_text(crs: QgsCoordinateReferenceSystem) -> str:
@@ -391,24 +400,24 @@ class SoundingsImportDialog(QDialog):
     def _fill_matches(self) -> None:
         layer = self.layer_combo.currentLayer()
         name_field = self.name_combo.currentField()
-        points = imp.point_names(layer, name_field) if layer is not None and name_field else []
-        proposal = imp.propose_matches(self._names, layer, name_field)
+        points = imp.point_places(layer, name_field) if layer is not None and name_field else []
+        fits = sounding_core.fitting_names(self._names, [n for _fid, n, _p in points])
+        self._ambiguous = {n for n, hits in zip(self._names, fits) if len(hits) > 1}
         counts: dict[str, int] = {}
-        for _fid, n in points:
+        for _fid, n, _p in points:
             counts[sounding_core.plain_name(n)] = counts.get(sounding_core.plain_name(n), 0) + 1
-        self._ambiguous = {n for n in self._names
-                           if counts.get(sounding_core.plain_name(n), 0) > 1}
         repeated = {n for n in counts if counts[n] > 1}
         self.match_table.setRowCount(0)                 # no widget of the last fill stays
         self.match_table.setRowCount(len(self._names))
-        for row, name in enumerate(self._names):
+        for row, (name, hits) in enumerate(zip(self._names, fits)):
             self.match_table.setItem(row, self._NAME, QTableWidgetItem(name))
             combo = QComboBox()
             combo.addItem(CHOOSE_POINT, None)
-            for fid, n in points:
-                combo.addItem(f"{n} (#{fid})" if sounding_core.plain_name(n) in repeated
+            for fid, n, place in points:
+                combo.addItem(point_text(n, place) if sounding_core.plain_name(n) in repeated
                               else n, fid)
-            combo.setCurrentIndex(max(0, combo.findData(proposal.get(name))))
+            proposed = points[hits[0]][0] if len(hits) == 1 else None
+            combo.setCurrentIndex(max(0, combo.findData(proposed)))
             combo.currentIndexChanged.connect(lambda _i: self._sync())
             self.match_table.setCellWidget(row, self._POINT, combo)
             self.match_table.setItem(row, self._STATUS, QTableWidgetItem(""))

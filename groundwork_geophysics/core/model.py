@@ -209,6 +209,21 @@ def profile_from_positions(name: str, crs_authid: str, positions: Positions,
                                        names=names)
 
 
+def profile_along(name: str, crs_authid: str, xyz: np.ndarray, names: list[str],
+                  method: str, tolerance: float = 1.0) -> tuple[Profile, StationSet]:
+    """Profile along places measured on a line in any order (soundings): the places ordered
+    along their main direction, the line through them simplified so that each lies within
+    ``tolerance`` of it, and a station set on them (numbered in that order) with their
+    heights."""
+    xyz = _as_xyz(xyz)
+    order = lines.along_main_direction(xyz[:, :2])
+    xyz = xyz[order]
+    line = lines.simplified(lines.line_through(xyz[:, :2], rows=order + 1), tolerance)
+    profile = Profile(_new_id(), name, line, crs_authid)
+    return profile, attach_station_set(profile, name, method, xyz,
+                                       names=[names[i] for i in order])
+
+
 def attach_positions(profile: Profile, name: str, method: str, positions: Positions,
                      tolerance: float = 5.0) -> StationSet:
     """Station set from the positions, projected onto ``profile`` (whose line is kept), with

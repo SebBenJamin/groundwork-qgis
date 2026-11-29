@@ -58,13 +58,14 @@ def test_a_workbench_file_becomes_two_layers_and_an_entry(project_store, tmp_pat
     renderer = load_renderer(prj, table.id())
     assert isinstance(renderer, QgsGraduatedSymbolRenderer)
     assert renderer.classAttribute() == "resistivity"
-    # 10–42 ohm.m: the decade 10–100 in four classes per decade
+    # 10–42 ohm.m: quarter decades over 10–56, the first and last class open-ended
     bounds = [(r.lowerValue(), r.upperValue()) for r in renderer.ranges()]
-    assert len(bounds) == 4
-    assert bounds[0][0] == pytest.approx(10.0) and bounds[-1][1] == pytest.approx(100.0)
-    assert bounds[1][0] == pytest.approx(10 ** 1.25)
+    assert len(bounds) == 3
+    assert bounds[0][0] == 0.0 and bounds[-1][1] >= 1e9
+    assert bounds[1] == (pytest.approx(10 ** 1.25), pytest.approx(10 ** 1.5))
+    assert [r.label() for r in renderer.ranges()][0] == "< 18 Ω·m"
     colours = {r.symbol().color().name() for r in renderer.ranges()}
-    assert len(colours) == 4                                 # the ramp, not one colour
+    assert len(colours) == 3                                 # the ramp, not one colour
 
 
 def test_the_style_uses_the_sections_resistivity_ramp(project_store, tmp_path):
@@ -78,6 +79,36 @@ def test_the_style_uses_the_sections_resistivity_ramp(project_store, tmp_path):
     ramp = ramp_for_cmap(ColorScale().cmap)
     assert ranges[0].symbol().color().name() == ramp.color(0.0).name()
     assert ranges[-1].symbol().color().name() == ramp.color(1.0).name()
+
+
+def test_one_outlier_does_not_pale_the_default_classes():
+    from groundwork_geophysics.ui.soundings_import import default_class_breaks
+    values = [20.0, 30.0, 40.0, 50.0, 60.0] * 20 + [100000.0]
+    breaks = default_class_breaks(values)
+    assert breaks[0] == 0.0 and breaks[-1] >= 1e9
+    assert breaks[-2] < 100.0                               # the outlier takes the end colour
+
+
+def test_an_append_renews_only_the_imports_own_style(project_store, tmp_path):
+    from groundwork_geophysics.section.borehole_style import load_renderer, save_renderer
+    from groundwork_geophysics.ui.soundings_import import has_default_style, run_import
+    st, prj = project_store
+    settings = _settings()
+    first = run_import(_plan([workbench_xyz(tmp_path / "a.xyz", n_layers=2)]), st, prj, settings)
+    table = first.setting.log_layer_id
+    before = len(load_renderer(prj, table).ranges())
+    assert has_default_style(prj, table)
+    run_import(_plan([workbench_xyz(tmp_path / "b.xyz", n_layers=12)], append_to=0), st, prj,
+               settings)
+    assert len(load_renderer(prj, table).ranges()) > before    # made again over the new values
+    mine = load_renderer(prj, table)
+    mine.deleteClass(0)
+    save_renderer(prj, table, mine)                            # the user changed it
+    assert not has_default_style(prj, table)
+    kept = len(mine.ranges())
+    run_import(_plan([workbench_xyz(tmp_path / "c.xyz", n_layers=3)], append_to=0), st, prj,
+               settings)
+    assert len(load_renderer(prj, table).ranges()) == kept
 
 
 def _points(prj, rows, crs="EPSG:25832"):
@@ -107,6 +138,39 @@ def test_a_one_sounding_file_is_named_after_the_file(tmp_path):
     assert method == "ves" and crs == "" and notes == []
 
 
+def test_files_named_alike_lose_their_shared_ending_and_match_their_points(project_store,
+                                                                         tmp_path):
+    from groundwork_geophysics.ui.soundings_import import propose_matches, read_all
+    st, prj = project_store
+    stems = ["L2-40-1_Project56_SMOOTH_inv", "L2-40-2b_Project58_SMOOTH_inv",
+             "L2-40-4_Project60_SMOOTH_inv"]
+    got = read_all(_ves_files(tmp_path, stems))
+    names = [s.name for s in got.soundings]
+    assert names == ["L2-40-1_Project56", "L2-40-2b_Project58", "L2-40-4_Project60"]
+    layer = _points(prj, [("L2-40-1", 1000.0, 2000.0, 50.0), ("L2-40-2b", 1010.0, 2000.0, 51.0),
+                          ("L2-40-3", 1020.0, 2000.0, 52.0)])
+    ids = {f["site"]: f.id() for f in layer.getFeatures()}
+    assert propose_matches(names, layer, "site") == {
+        "L2-40-1_Project56": ids["L2-40-1"], "L2-40-2b_Project58": ids["L2-40-2b"],
+        "L2-40-4_Project60": None}
+
+
+def test_points_of_one_name_are_told_apart_by_their_coordinates(project_store, tmp_path,
+                                                                make_dialog):
+    from groundwork_geophysics.ui.soundings_import_dialog import AMBIGUOUS, point_text
+    st, prj = project_store
+    layer = _points(prj, [("SEV 4", 640185.4, 5650035.2, 50.0), ("SEV 4", 640190.0, 5650040.0,
+                                                                  51.0)])
+    dlg = make_dialog(prj, st, _ves_files(tmp_path, ["SEV4"]))
+    dlg.layer_combo.setLayer(layer)
+    dlg.name_combo.setField("site")
+    assert dlg.match_status(0) == AMBIGUOUS
+    combo = dlg.match_table.cellWidget(0, 1)
+    assert [combo.itemText(i) for i in range(1, combo.count())] == [
+        "SEV 4 – 640185 / 5650035", "SEV 4 – 640190 / 5650040"]
+    assert point_text("A", None) == "A – no position"
+
+
 def test_a_file_with_several_soundings_keeps_their_names(tmp_path):
     from groundwork_geophysics.ui.soundings_import import read_files
     path = workbench_xyz(tmp_path / "s.xyz", header="spia", names=["P1", "P2", "P3"])
@@ -130,9 +194,10 @@ def test_positions_from_a_layer_leave_out_the_unmatched_and_the_ambiguous(projec
                  elevation="layer")
     result = run_import(plan, st, prj, _settings())
     assert result.imported == 2
-    assert result.left_out == [("C", "without a matching point"),
+    assert result.left_out == [("C", "with more than one matching point"),
                                ("D", "without a matching point")]
-    assert result.message == "2 soundings imported; 2 left out: 2 without a matching point."
+    assert result.message == ("2 soundings imported; 2 left out: 1 with more than one matching "
+                              "point (C), 1 without a matching point (D).")
     points = prj.mapLayer(result.setting.layer_id)
     assert points.name() == "VES soundings"
     got = {f["name"]: (f.geometry().asPoint().x(), f["elevation"]) for f in points.getFeatures()}
@@ -171,7 +236,7 @@ def test_soundings_without_a_position_are_left_out(project_store, tmp_path):
     files = _ves_files(tmp_path, ["A"]) + [workbench_xyz(tmp_path / "s.xyz", n_soundings=2)]
     result = run_import(_plan(files), st, prj, _settings())
     assert result.imported == 2 and result.left_out == [("A", "without a position")]
-    assert result.message == "2 soundings on 1 line imported; 1 left out: 1 without a position."
+    assert result.message == "2 soundings on 1 line imported; 1 left out: without a position (A)."
 
 
 def test_a_file_that_cannot_be_read_is_named_and_the_others_come_in(project_store, tmp_path):
@@ -220,8 +285,8 @@ def test_appending_keeps_one_entry_and_adds_rows(project_store, tmp_path):
     first = run_import(_plan([workbench_xyz(tmp_path / "a.xyz", n_soundings=3)]), st, prj,
                        settings)
     layers = len(prj.mapLayers())
-    second = run_import(_plan([workbench_xyz(tmp_path / "b.xyz", n_soundings=2)], append_to=0),
-                        st, prj, settings)
+    second = run_import(_plan([workbench_xyz(tmp_path / "b.xyz", n_soundings=2, n_layers=4,
+                                             x0=500100.0)], append_to=0), st, prj, settings)
     assert len(settings.soundings) == 1 and second.entry == 0
     assert second.setting == first.setting
     assert len(prj.mapLayers()) == layers                   # no new layers
@@ -260,7 +325,8 @@ def test_a_profile_for_each_line(project_store, tmp_path):
     (sset,) = st.station_sets(made.id)
     assert sset.method == "tem"
     assert np.allclose(sset.xyz[:, 2], [70.0, 70.1, 70.2])  # the soundings' elevations
-    again = run_import(_plan([path], profiles_per_line=True), st, prj, _settings())
+    other = workbench_xyz(tmp_path / "t.xyz", n_soundings=3, x0=501000.0)
+    again = run_import(_plan([other], profiles_per_line=True), st, prj, _settings())
     assert again.profiles == ["TEM line 100 (2)"]           # never two of one name
 
 
@@ -289,13 +355,113 @@ def test_profiles_for_lines_in_file_order():
     assert s1.xyz[0, 2] == 10.0 and np.isnan(s2.xyz[1, 2])
 
 
+def test_a_line_from_soundings_in_any_order_runs_straight_along_them():
+    from groundwork_geophysics.core.soundings import Sounding
+    from groundwork_geophysics.ui.soundings_import import profiles_for_lines
+    tops, values = np.array([0.0, 2.0]), np.array([10.0, 20.0])
+    rng = np.random.default_rng(1)
+    along = np.array([0.0, 300.0, 100.0, 600.0, 200.0, 500.0, 400.0, 700.0])   # files in any order
+    xy = [(1000.0 + a, 2000.0 + 0.5 * a + w) for a, w in zip(along, rng.uniform(-0.4, 0.4, 8))]
+    soundings = [Sounding(f"S{i}", tops, values, line="4") for i in range(8)]
+    ((profile, sset),) = profiles_for_lines(soundings, xy, [None] * 8, "tem", "EPSG:25832", 25.0)
+    assert len(profile.xy) == 2                              # wobbles under 1 m: straight
+    assert profile.chainage.length == pytest.approx(np.hypot(700.0, 350.0), abs=1.0)
+    assert sset.names == ["S0", "S2", "S4", "S1", "S6", "S5", "S3", "S7"]
+    assert np.all(np.diff(sset.chainage) > 0) and np.all(np.abs(sset.offset) <= 1.0)
+    # a bend beyond the tolerance stays; a search distance below 1 m keeps them closer
+    bent = [(0.0, 0.0), (100.0, 0.0), (200.0, 30.0), (300.0, 60.0)]
+    ((p2, _s),) = profiles_for_lines(soundings[:4], bent, [None] * 4, "tem", "EPSG:25832")
+    assert len(p2.xy) == 3
+
+
+def test_doubles_and_soundings_already_imported_are_left_out(project_store, tmp_path):
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    settings = _settings()
+    xyz = workbench_xyz(tmp_path / "s.xyz", n_soundings=3)
+    twin = workbench_csv(tmp_path / "s.csv", n_soundings=3)
+    first = run_import(_plan([xyz, twin]), st, prj, settings)
+    assert first.imported == 3
+    assert first.message == ("3 soundings on 1 line imported; 3 left out: the same sounding "
+                             "twice (Station1, Station2, Station3).")
+    layers = len(prj.mapLayers())
+    again = run_import(_plan([xyz], profiles_per_line=True), st, prj, settings)
+    assert again.setting is None and again.imported == 0 and len(settings.soundings) == 1
+    assert again.message == ("No sounding imported; 3 left out: already imported (100/1, "
+                             "100/2, 100/3). No set, layer or profile was made.")
+    assert len(prj.mapLayers()) == layers and st.profiles() == []
+    added = run_import(_plan([xyz, workbench_xyz(tmp_path / "t.xyz", n_soundings=1,
+                                                  x0=600000.0)], append_to=0), st, prj, settings)
+    assert added.imported == 1 and prj.mapLayer(first.setting.layer_id).featureCount() == 4
+
+
+def test_the_result_says_how_many_reach_a_profile(project_store, tmp_path):
+    from groundwork_geophysics.core.model import profile_from_polyline
+    from groundwork_geophysics.ui.soundings_import import reach_words, run_import
+    st, prj = project_store
+    # the store is in EPSG:25832, the file in EPSG:32632 (the same zone 32 metres)
+    st.save_profile(profile_from_polyline("ERT01", "EPSG:25832",
+                                          np.array([[500000.0, 6199992.0], [500005.0, 6199992.0]])))
+    result = run_import(_plan([workbench_xyz(tmp_path / "s.xyz", n_soundings=3)]), st, prj,
+                        _settings(buffer=10.0))
+    assert result.message.endswith("1 of 3 lie within 10 m of a profile.")
+    assert reach_words(np.array([8.0, 9.0]), 5.0) == (
+        "None of them lies within 5 m of a profile: raise “Search distance for these "
+        "soundings” in Context Layers › Soundings.")
+    assert reach_words(np.array([1.0]), 5.0) == "" and reach_words(None, 5.0) == ""
+
+
+def test_the_readers_notes_and_lines_without_a_profile_are_in_the_result(project_store,
+                                                                         tmp_path):
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    path = workbench_xyz(tmp_path / "s.xyz", n_soundings=1, quantity="sigma")
+    result = run_import(_plan([path], profiles_per_line=True), st, prj, _settings())
+    assert result.message == ("1 sounding on 1 line imported. Conductivity (mS/m) was "
+                              "converted to resistivity. 1 line with a single sounding got no "
+                              "profile.")
+
+
+def test_a_profile_that_fails_part_way_says_which(project_store, tmp_path, monkeypatch):
+    from groundwork_geophysics.core.soundings import Sounding
+    from groundwork_geophysics.ui import soundings_import
+    st, prj = project_store
+    calls = []
+    real = st.save_import
+
+    def save(profile, sset, dataset):
+        calls.append(profile.name)
+        if len(calls) == 2:
+            raise OSError("the disk is full")
+        return real(profile, sset, dataset)
+    monkeypatch.setattr(st, "save_import", save)
+    tops, values = np.array([0.0, 2.0]), np.array([10.0, 20.0])
+    soundings = [Sounding(str(i), tops, values, line=str(i // 2)) for i in range(6)]
+    xy = [(500000.0 + 10 * i, 6200000.0 + 100 * (i // 2)) for i in range(6)]
+    names, failed = soundings_import._make_profiles(st, prj, soundings, xy, [None] * 6, "tem",
+                                                    25.0)
+    assert names == ["TEM line 0"]
+    assert failed == "No profile was made for TEM line 1 and the lines after it: the disk is full"
+
+
+def test_positions_that_do_not_fit_the_coordinate_system_are_refused(project_store, tmp_path):
+    from groundwork_geophysics.ui.soundings_import import position_problem, run_import
+    st, prj = project_store
+    path = workbench_csv(tmp_path / "s.csv", n_soundings=2)        # UTM metres, no CRS
+    with pytest.raises(ValueError, match="not longitude and latitude in degrees"):
+        run_import(_plan([path], file_crs="EPSG:4326"), st, prj, _settings())
+    assert "look like longitude and latitude" in position_problem([(9.1, 50.2), (9.2, 50.3)],
+                                                                  _crs("EPSG:25832"))
+    assert position_problem([(500000.0, 6200000.0)], _crs("EPSG:25832")) is None
+
+
 def test_the_line_count_is_said(project_store, tmp_path):
     from groundwork_geophysics.ui.soundings_import import import_message
     assert import_message(212, 4, [], []) == "212 soundings on 4 lines imported."
     assert import_message(1, 0, [], []) == "1 sounding imported."
     assert import_message(30, 0, [("a", "without a position"), ("b", "without a position"),
                                   ("VES 7", "a resistivity is zero or negative")], []) == (
-        "30 soundings imported; 3 left out: 2 without a position, "
+        "30 soundings imported; 3 left out: 2 without a position (a, b), "
         "1 (VES 7): a resistivity is zero or negative.")
 
 

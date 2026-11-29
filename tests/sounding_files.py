@@ -23,7 +23,7 @@ def model(i: int, n_layers: int) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _table(n_soundings, n_layers, numbering, header, doi, dummy_rows, names, quantity,
-           depths, rho_name) -> tuple[list[str], list[list[str]]]:
+           depths, rho_name, x0=500000.0) -> tuple[list[str], list[list[str]]]:
     spia = header == "spia"
     k = [str(numbering + j) for j in range(n_layers)]
     kb = k[:-1]
@@ -44,7 +44,7 @@ def _table(n_soundings, n_layers, numbering, header, doi, dummy_rows, names, qua
         row = ["2" if spia else "100"]
         if "MODEL_NAME" in cols:
             row.append(names[i] if names else f"Station{i + 1}")
-        row += [f"{500000 + 10.0 * i:.2f}", f"{6200000 + 5.0 * i:.2f}", str(i + 1), str(i + 1),
+        row += [f"{x0 + 10.0 * i:.2f}", f"{6200000 + 5.0 * i:.2f}", str(i + 1), str(i + 1),
                 f"{70.0 + 0.1 * i:.1f}", str(DUMMY), "14", f"{0.4 + 0.01 * i:.3E}", "3.140E-01"]
         sigma = [f"{1000.0 / r:.5E}" if r != DUMMY else str(DUMMY) for r in rho]
         if quantity == "rho":
@@ -63,16 +63,17 @@ def _table(n_soundings, n_layers, numbering, header, doi, dummy_rows, names, qua
 
 def workbench_xyz(path, n_soundings=3, n_layers=4, numbering=1, header="workbench", doi=True,
                   dummy_rows=(), names=None, epsg=32632, header_layers=None, quantity="rho",
-                  depths=("top", "bot", "thk"), rho_name="RHO_I_{}") -> Path:
+                  depths=("top", "bot", "thk"), rho_name="RHO_I_{}", x0=500000.0) -> Path:
     """Write a whitespace-separated model file with a ``/`` header block in the Workbench or
     SPIA dialect. ``dummy_rows``: soundings whose second resistivity is the dummy 9999;
     ``header_layers``: the layer count the header states (default ``n_layers``);
     ``quantity``: "rho" (resistivity and conductivity columns), "sigma" (only conductivity)
-    or "none"; ``depths``: which of DEP_TOP, DEP_BOT, THK are written."""
+    or "none"; ``depths``: which of DEP_TOP, DEP_BOT, THK are written; ``x0``: the first
+    sounding's easting (the next ones 10 m apart)."""
     path = Path(path)
     nl = n_layers if header_layers is None else header_layers
     cols, rows = _table(n_soundings, n_layers, numbering, header, doi, dummy_rows, names,
-                        quantity, depths, rho_name)
+                        quantity, depths, rho_name, x0)
     if header == "spia":
         head = ["/HEADER:", "/DUMMY", f"/{DUMMY}", "/FILEVERSION", "/1", "/EXTENDEDMODELFILE",
                 "/", "/NUMDATAS", "/3", "/X VALUES", "/   1.5490E-5   1.7500E-5   2.0000E-5",

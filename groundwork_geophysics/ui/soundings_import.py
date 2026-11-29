@@ -4,8 +4,9 @@
 style, builds or extends the Context Layers entry and, when asked, makes a profile per line.
 
 A file with exactly one sounding names it after the file (program exports carry model names
-such as "1" or "Station1_Smooth inv. #5 *" and several files may share a point name); files
-with several soundings keep the names they hold."""
+such as "1" or "Station1_Smooth inv. #5 *" and several files may share a point name); of
+several such files the ending all their names share is dropped ("_SMOOTH_inv"). Files with
+several soundings keep the names they hold."""
 from __future__ import annotations
 
 import math
@@ -21,7 +22,7 @@ from qgis.core import (Qgis, QgsCoordinateReferenceSystem, QgsCoordinateTransfor
 
 from ..core import soundings as sounding_core
 from ..core.context_settings import ContextSettings, SoundingSetting
-from ..core.numbers import fmt_count, fmt_digits
+from ..core.numbers import fmt_count, fmt_digits, fmt_trim
 from ..readers.sounding_base import detect_soundings, read_soundings, sounding_reader
 
 TABLE_READER = "sounding_table"
@@ -29,7 +30,10 @@ TABLE_WORDS = "Table: assign the columns"
 DIFFERENT_CRS = "The files use different coordinate systems; import them separately."
 NO_POSITION = "without a position"
 NO_POINT = "without a matching point"
-_OWN_REASONS = (NO_POSITION, NO_POINT)
+SEVERAL_POINTS = "with more than one matching point"
+TWICE = "the same sounding twice"
+STORED = "already imported"
+_OWN_REASONS = (NO_POSITION, NO_POINT, SEVERAL_POINTS, TWICE, STORED)
 _NAMED_UP_TO = 3                    # a reason left out this often or less names the soundings
 UNIT = "Ω·m"
 
@@ -54,8 +58,8 @@ class ImportPlan:
 
 @dataclass
 class ImportResult:
-    setting: SoundingSetting
-    entry: int
+    setting: SoundingSetting | None           # None: nothing new, nothing made
+    entry: int | None
     imported: int
     left_out: list                            # [(sounding name, reason)]
     profiles: list                            # names of the profiles made
@@ -116,7 +120,7 @@ def read_all(files, reader: str | None = None, reader_options: dict | None = Non
     files name two coordinate systems."""
     options = dict(reader_options or {})
     soundings, skipped, notes, refused = [], [], [], []
-    methods, crss = [], []
+    methods, crss, singles = [], [], []
     for path in (Path(p) for p in files):
         name = file_reader(path, reader, bool(options))
         if name is None:
@@ -130,7 +134,7 @@ def read_all(files, reader: str | None = None, reader_options: dict | None = Non
             continue
         found = list(got.soundings)
         if len(found) == 1 and not got.skipped:
-            found = [replace(found[0], name=path.stem)]
+            singles.append((len(soundings), path.stem))
         soundings += found
         skipped += got.skipped
         notes += got.notes
@@ -138,6 +142,9 @@ def read_all(files, reader: str | None = None, reader_options: dict | None = Non
         crss.append(got.crs)
     if not soundings:
         raise ValueError("; ".join(m for _n, m in refused) or "No sounding was found.")
+    stems = sounding_core.names_from_stems([stem for _i, stem in singles])
+    for (i, _stem), name in zip(singles, stems):
+        soundings[i] = replace(soundings[i], name=name)
     named = {c for c in crss if c}
     if len(named) > 1:
         raise ValueError(DIFFERENT_CRS)
@@ -175,9 +182,22 @@ def point_names(layer, name_field: str) -> list[tuple[int, str]]:
     return [(f.id(), _text(f[name_field]).strip()) for f in layer.getFeatures(request)]
 
 
+def point_places(layer, name_field: str) -> list[tuple[int, str, tuple | None]]:
+    """(feature id, name, (x, y) or None) of every feature of ``layer``."""
+    request = QgsFeatureRequest()
+    request.setSubsetOfAttributes([name_field], layer.fields())
+    out = []
+    for f in layer.getFeatures(request):
+        g = f.geometry()
+        p = None if g is None or g.isNull() or g.isEmpty() else g.centroid().asPoint()
+        out.append((f.id(), _text(f[name_field]).strip(), None if p is None else (p.x(), p.y())))
+    return out
+
+
 def propose_matches(names: list[str], layer, name_field: str) -> dict:
-    """Per sounding name the feature of ``layer`` with the same name (letters and digits
-    compared, case ignored), None when no feature or more than one fits."""
+    """Per sounding name the feature of ``layer`` that fits it (``soundings.fitting_names``:
+    the same name with letters and digits compared and case ignored, else the name a file
+    name starts with), None when no feature or more than one fits."""
     points = point_names(layer, name_field) if layer is not None and name_field else []
     hits = sounding_core.match_names(names, [n for _fid, n in points])
     return {n: (points[i][0] if i is not None else None) for n, i in zip(names, hits)}
@@ -197,10 +217,16 @@ def _placed(plan: ImportPlan, soundings: list, project, files_crs: str):
         if layer is None:
             raise ValueError("The layer with the positions is not in the project any more.")
         crs = layer.crs()
+        unmatched = [s.name for s in soundings if plan.matches.get(s.name) is None]
+        several = set()
+        if unmatched and plan.position_name_field:
+            names = [n for _fid, n in point_names(layer, plan.position_name_field)]
+            fits = sounding_core.fitting_names(unmatched, names)
+            several = {n for n, hits in zip(unmatched, fits) if len(hits) > 1}
         for s in soundings:
             fid = plan.matches.get(s.name)
             if fid is None:
-                left.append((s.name, NO_POINT))
+                left.append((s.name, SEVERAL_POINTS if s.name in several else NO_POINT))
                 continue
             f = layer.getFeature(fid)
             geometry = f.geometry() if f.isValid() else None
@@ -251,6 +277,137 @@ def _gdal_crs(crs: QgsCoordinateReferenceSystem) -> str:
     return crs.toWkt(Qgis.CrsWktVariant.Preferred)
 
 
+def position_problem(xy, crs: QgsCoordinateReferenceSystem) -> str | None:
+    """Why the positions do not fit ``crs`` (longitude/latitude under a projected system,
+    values beyond ±180/±90 under a geographic one), else None."""
+    from ..core.roles import looks_like_degrees
+    pts = np.asarray(xy, dtype=float).reshape(-1, 2)
+    if not len(pts) or not crs.isValid():
+        return None
+    name = crs.userFriendlyIdentifier()
+    if crs.isGeographic():
+        if (np.abs(pts[:, 0]) > 180).any() or (np.abs(pts[:, 1]) > 90).any():
+            return (f"The positions are not longitude and latitude in degrees, as {name} "
+                    "has them: choose the coordinate system of the positions.")
+    elif looks_like_degrees(pts):
+        return (f"The positions look like longitude and latitude in degrees, not like {name}: "
+                "choose the coordinate system of the positions (for example EPSG:4326).")
+    return None
+
+
+def profile_offsets(store, xy) -> np.ndarray | None:
+    """Each position's distance (in the store's CRS, as ``xy``) to the nearest profile of
+    the Groundwork project; None when it has no profile."""
+    profiles = [p for p in store.profiles() if len(p.xy) >= 2]
+    pts = np.asarray(xy, dtype=float).reshape(-1, 2)
+    if not profiles or not len(pts):
+        return None
+    return np.min([np.abs(p.chainage.project(pts)[1]) for p in profiles], axis=0)
+
+
+def distance_words(km: float) -> str:
+    """'These soundings lie about 5 000 km from the profiles of this project.'"""
+    return f"These soundings lie about {fmt_count(km)} km from the profiles of this project."
+
+
+#: km: soundings farther than this from every profile are named in the import dialog
+FAR_KM = 50.0
+
+
+def far_from_profiles(store, project, xy, crs) -> float | None:
+    """How far (km) the nearest of the positions (in ``crs``) lies from a profile of the
+    project when that is more than ``FAR_KM``, else None (also when the project has no
+    profile or the positions cannot be moved into its CRS)."""
+    try:
+        moved = _moved(xy, crs, QgsCoordinateReferenceSystem(store.crs_authid), project)
+    except ValueError:
+        return None
+    offsets = profile_offsets(store, moved)
+    if offsets is None or not np.isfinite(offsets).any():
+        return None
+    km = float(np.nanmin(offsets)) / 1000.0
+    return km if km > FAR_KM else None
+
+
+def _layers_key(s) -> tuple:
+    return len(s.tops), tuple(np.round(s.tops, 2)), tuple(float(f"{v:.6g}") for v in s.values)
+
+
+def _cell(x: float, y: float) -> tuple[int, int]:
+    return int(math.floor(x / 0.01)), int(math.floor(y / 0.01))
+
+
+class _Places:
+    """Soundings by place (to 1 cm) and layers, to find one that equals another."""
+
+    def __init__(self):
+        self._by_cell: dict[tuple[int, int], list[tuple[float, float, tuple]]] = {}
+
+    def add(self, x: float, y: float, key: tuple) -> None:
+        self._by_cell.setdefault(_cell(x, y), []).append((x, y, key))
+
+    def has(self, x: float, y: float, key: tuple) -> bool:
+        cx, cy = _cell(x, y)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for px, py, pkey in self._by_cell.get((cx + dx, cy + dy), ()):
+                    if pkey == key and math.hypot(px - x, py - y) <= 0.01 + 1e-9:
+                        return True
+        return False
+
+
+def _stored_places(setting: SoundingSetting, project) -> tuple[_Places, object] | None:
+    """The soundings of an entry by place and layers, in its point layer's CRS (None when
+    its layers are not in the project or lack the fields)."""
+    from ..core.soundings import Sounding
+    points, table = project.mapLayer(setting.layer_id), project.mapLayer(setting.log_layer_id)
+    fields = (setting.log_id_field, setting.top_field, setting.value_field)
+    if points is None or table is None or not setting.id_field or not all(fields) or \
+            any(table.fields().indexOf(f) < 0 for f in fields) or \
+            points.fields().indexOf(setting.id_field) < 0:
+        return None
+    layers: dict[str, list[tuple[float, float]]] = {}
+    request = QgsFeatureRequest().setFlags(QgsFeatureRequest.Flag.NoGeometry)
+    request.setSubsetOfAttributes(list(fields), table.fields())
+    for f in table.getFeatures(request):
+        top, value = _number(f[setting.top_field]), _number(f[setting.value_field])
+        if top is not None and value is not None:
+            layers.setdefault(_text(f[setting.log_id_field]), []).append((top, value))
+    places = _Places()
+    request = QgsFeatureRequest().setSubsetOfAttributes([setting.id_field], points.fields())
+    for f in points.getFeatures(request):
+        g = f.geometry()
+        rows = sorted(layers.get(_text(f[setting.id_field]), ()))
+        if g is None or g.isNull() or g.isEmpty() or not rows:
+            continue
+        p = g.centroid().asPoint()
+        s = Sounding("", [t for t, _v in rows], [v for _t, v in rows])
+        places.add(p.x(), p.y(), _layers_key(s))
+    return places, points.crs()
+
+
+def leave_out_doubles(kept, xy, heights, entries, source, project) -> tuple:
+    """(kept, xy, heights, left out) without the soundings that equal an earlier one of the
+    same import (``TWICE``) or one stored in an entry of the project (``STORED``): the same
+    place to 1 cm and the same layers."""
+    stored = [s for s in (_stored_places(e, project) for e in entries) if s is not None]
+    moved = [_moved(xy, source, crs, project) if crs.isValid() else None for _p, crs in stored]
+    seen = _Places()
+    out_kept, out_xy, out_heights, left = [], [], [], []
+    for i, (s, (x, y), h) in enumerate(zip(kept, xy, heights)):
+        key = _layers_key(s)
+        if any(m is not None and places.has(*m[i], key) for (places, _c), m in zip(stored, moved)):
+            left.append((s.name, STORED))
+        elif seen.has(x, y, key):
+            left.append((s.name, TWICE))
+        else:
+            seen.add(x, y, key)
+            out_kept.append(s)
+            out_xy.append((x, y))
+            out_heights.append(h)
+    return out_kept, out_xy, out_heights, left
+
+
 # -- entries ---------------------------------------------------------------------------------
 def _table_of(layer, store) -> str | None:
     """The table name when ``layer`` is a table of the Groundwork GeoPackage, else None."""
@@ -289,68 +446,133 @@ def _new_setting(points, table, method: str, distance: float) -> SoundingSetting
 
 
 # -- style ------------------------------------------------------------------------------------
+#: the upper bound of the open last class: above any resistivity
+OPEN_TOP = 1e9
+
+
+def _default_key(table_id: str) -> str:
+    return f"sounding_default_style/{table_id}"
+
+
+def default_class_breaks(values) -> np.ndarray:
+    """The class bounds of the default style: four per decade, over the range the section's
+    automatic colour scale takes (2nd to 98th percentile), at least two classes; the first
+    class starts at 0 and the last ends at ``OPEN_TOP``, so outliers take the end colours."""
+    from ..core.colors import ColorScale
+    scale = ColorScale.auto(values, log=True)
+    first = math.floor(4 * math.log10(scale.vmin) + 1e-9)
+    last = max(math.ceil(4 * math.log10(scale.vmax) - 1e-9), first + 2)
+    breaks = 10.0 ** (np.arange(first, last + 1) / 4.0)
+    breaks[0], breaks[-1] = 0.0, OPEN_TOP
+    return breaks
+
+
+def _class_label(a: float, b: float) -> str:
+    if a <= 0:
+        return f"< {fmt_digits(b, 2)} {UNIT}"
+    if b >= OPEN_TOP:
+        return f"> {fmt_digits(a, 2)} {UNIT}"
+    return f"{fmt_digits(a, 2)} – {fmt_digits(b, 2)} {UNIT}"
+
+
 def default_sounding_style(layer) -> None:
     """A graduated style on the resistivity of a sounding layer table, kept for the table as
-    Soundings Style… keeps it: logarithmic classes, four per decade, from the data's range
-    rounded outward to whole decades, in the colours of the section's default resistivity
-    ramp."""
+    Soundings Style… keeps it: logarithmic classes (``default_class_breaks``) in the colours
+    of the section's default resistivity ramp. Remembered as the import's default, so that
+    an import added to the table makes it again only while nobody changed it."""
     from ..core.colors import ColorScale
-    from ..section.borehole_style import save_renderer
+    from ..section.borehole_style import STYLE_SCOPE, save_renderer
     from ..section.ramps import ramp_for_cmap
     from ..store.soundings_table import FIELDS
     name = FIELDS["value_field"]
-    index = layer.fields().indexOf(name)
-    if index < 0:
+    if layer.fields().indexOf(name) < 0:
         return
-    lo, hi = _number(layer.minimumValue(index)), _number(layer.maximumValue(index))
-    if lo is None or hi is None or lo <= 0:
+    request = QgsFeatureRequest().setFlags(QgsFeatureRequest.Flag.NoGeometry)
+    request.setSubsetOfAttributes([name], layer.fields())
+    values = [v for v in (_number(f[name]) for f in layer.getFeatures(request))
+              if v is not None and v > 0]
+    if not values:
         return
-    first, last = math.floor(math.log10(lo)), math.ceil(math.log10(hi))
-    last = max(last, first + 1)
-    breaks = 10.0 ** (np.arange(4 * first, 4 * last + 1) / 4.0)
+    breaks = default_class_breaks(values)
     ramp = ramp_for_cmap(ColorScale().cmap)
     n = len(breaks) - 1
     ranges = []
     for i, (a, b) in enumerate(zip(breaks[:-1], breaks[1:])):
         symbol = QgsFillSymbol.createSimple({})
         symbol.setColor(ramp.color(i / (n - 1) if n > 1 else 0.0))
-        ranges.append(QgsRendererRange(float(a), float(b), symbol,
-                                       f"{fmt_digits(a, 2)} – {fmt_digits(b, 2)} {UNIT}"))
+        ranges.append(QgsRendererRange(float(a), float(b), symbol, _class_label(a, b)))
     renderer = QgsGraduatedSymbolRenderer(name, ranges)
     renderer.setSourceColorRamp(ramp.clone())
-    save_renderer(layer.project(), layer.id(), renderer)
+    project = layer.project()
+    save_renderer(project, layer.id(), renderer)
+    project.writeEntry(STYLE_SCOPE, _default_key(layer.id()), _style_text(project, layer.id()))
+
+
+def _style_text(project, table_id: str) -> str:
+    from ..section.borehole_style import STYLE_SCOPE, style_key
+    return project.readEntry(STYLE_SCOPE, style_key(table_id), "")[0]
+
+
+def has_default_style(project, table_id: str) -> bool:
+    """Whether the table's style is still the one the import made."""
+    from ..section.borehole_style import STYLE_SCOPE
+    made = project.readEntry(STYLE_SCOPE, _default_key(table_id), "")[0]
+    return bool(made) and made == _style_text(project, table_id)
 
 
 # -- profiles ---------------------------------------------------------------------------------
-def profiles_for_lines(soundings: list, xy, elevations, method: str, crs_authid: str
-                       ) -> list[tuple]:
-    """One (profile, station set) per distinct non-empty line with at least two soundings at
-    different places, through them in file order; the station heights are the soundings'
-    elevations (none where a sounding has none). Named "{Method} line {line}"."""
-    from ..core.model import profile_from_positions
-    from ..core.placement import Positions
+#: metres: a profile made from a line keeps each sounding within this of its line (or within
+#: the entry's search distance when that is smaller)
+LINE_TOLERANCE = 1.0
+
+
+def lines_of(soundings: list) -> dict[str, list[int]]:
+    """The soundings' indices per distinct non-empty line, in file order."""
     by_line: dict[str, list[int]] = {}
     for i, s in enumerate(soundings):
         line = (s.line or "").strip()
         if line:
             by_line.setdefault(line, []).append(i)
+    return by_line
+
+
+def profiles_for_lines(soundings: list, xy, elevations, method: str, crs_authid: str,
+                       distance: float = LINE_TOLERANCE) -> list[tuple]:
+    """One (profile, station set) per distinct non-empty line with at least two soundings at
+    different places (``core.model.profile_along``: ordered along the line's main direction,
+    the line simplified to within ``LINE_TOLERANCE`` or ``distance`` of each sounding); the
+    station heights are the soundings' elevations (none where a sounding has none). Named
+    "{Method} line {line}"."""
+    from ..core.model import profile_along
+    tolerance = min(LINE_TOLERANCE, max(float(distance), 0.0))
+    by_line = lines_of(soundings)
     label = sounding_core.method_label(method)
     out = []
     for line, rows in by_line.items():
-        seen, keep = set(), []
-        for i in rows:                              # one station per place (to 1 cm)
-            place = (round(float(xy[i][0]), 2), round(float(xy[i][1]), 2))
-            if place not in seen:
-                seen.add(place)
-                keep.append(i)
+        keep = _one_per_place(rows, xy)
         if len(keep) < 2:
             continue
         z = [np.nan if elevations[i] is None else float(elevations[i]) for i in keep]
         xyz = np.column_stack([np.asarray([xy[i] for i in keep], dtype=float), z])
-        positions = Positions(xyz, names=[soundings[i].name for i in keep])
-        out.append(profile_from_positions(f"{label} line {line}", crs_authid, positions,
-                                          method=method))
+        out.append(profile_along(f"{label} line {line}", crs_authid, xyz,
+                                 [soundings[i].name for i in keep], method, tolerance))
     return out
+
+
+def _one_per_place(rows: list[int], xy) -> list[int]:
+    """The rows without those at a place (to 1 cm) an earlier row has."""
+    seen, keep = set(), []
+    for i in rows:
+        place = (round(float(xy[i][0]), 2), round(float(xy[i][1]), 2))
+        if place not in seen:
+            seen.add(place)
+            keep.append(i)
+    return keep
+
+
+def lines_without_profile(soundings: list, xy) -> int:
+    """How many lines have fewer than two places, so that no profile is made for them."""
+    return sum(1 for rows in lines_of(soundings).values() if len(_one_per_place(rows, xy)) < 2)
 
 
 def _free_name(name: str, taken: set[str]) -> str:
@@ -362,32 +584,61 @@ def _free_name(name: str, taken: set[str]) -> str:
 
 
 # -- the message ------------------------------------------------------------------------------
+def _plural(n: int, word: str) -> str:
+    return f"{fmt_count(n)} {word}{'' if n == 1 else 's'}"
+
+
+def left_out_words(left_out: list) -> str:
+    """"3 left out: 2 without a position (A, B), 1 (VES 7): a resistivity is zero or
+    negative"; up to ``_NAMED_UP_TO`` soundings of a reason are named; a single reason of
+    the import's own is not counted twice ("24 left out: already imported")."""
+    groups = _by_reason(left_out)
+    parts = []
+    for reason, names in groups.items():
+        n = len(names)
+        named = f" ({', '.join(names)})" if n <= _NAMED_UP_TO else ""
+        if reason in _OWN_REASONS:
+            parts.append((reason if len(groups) == 1 else f"{fmt_count(n)} {reason}") + named)
+        elif named:
+            parts.append(f"{n}{named}: {reason}")
+        else:
+            parts.append(f"{fmt_count(n)}: {reason}")
+    return f"{fmt_count(len(left_out))} left out: {', '.join(parts)}"
+
+
 def import_message(imported: int, lines: int, left_out: list, refused: list,
-                   profiles: int = 0) -> str:
+                   profiles: int = 0, notes=()) -> str:
     """"212 soundings on 4 lines imported.", "30 soundings imported; 3 left out: 2 without
-    a position, 1 (VES 7): a resistivity is zero or negative." and the files not read."""
-    text = f"{fmt_count(imported)} sounding{'' if imported == 1 else 's'}"
-    if lines:
-        text += f" on {fmt_count(lines)} line{'' if lines == 1 else 's'}"
+    a position (A, B), 1 (VES 7): a resistivity is zero or negative.", the files not read,
+    the profiles made and the readers' notes."""
+    text = _plural(imported, "sounding") if imported else "No sounding"
+    if lines and imported:
+        text += f" on {_plural(lines, 'line')}"
     text += " imported"
     if left_out:
-        parts = []
-        for reason, names in _by_reason(left_out).items():
-            n = len(names)
-            if reason in _OWN_REASONS:
-                parts.append(f"{fmt_count(n)} {reason}")
-            elif n <= _NAMED_UP_TO:
-                parts.append(f"{n} ({', '.join(names)}): {reason}")
-            else:
-                parts.append(f"{fmt_count(n)}: {reason}")
-        text += f"; {fmt_count(len(left_out))} left out: {', '.join(parts)}"
+        text += "; " + left_out_words(left_out)
     text += "."
     if refused:
-        n = len(refused)
-        text += f" {n} file{'' if n == 1 else 's'} not read: {', '.join(refused)}."
+        text += f" {_plural(len(refused), 'file')} not read: {', '.join(refused)}."
     if profiles:
-        text += f" {profiles} profile{'' if profiles == 1 else 's'} made."
+        text += f" {_plural(profiles, 'profile')} made."
+    for note in dict.fromkeys(notes):
+        text += f" {note}"
     return text
+
+
+def reach_words(offsets, distance: float) -> str:
+    """How many of the soundings lie within ``distance`` of a profile, when not all do."""
+    if offsets is None or not len(offsets):
+        return ""
+    near = int(np.count_nonzero(np.asarray(offsets) <= distance + 1e-9))
+    if near == len(offsets):
+        return ""
+    d = f"{fmt_trim(distance, 2)} m"
+    if near == 0:
+        return (f"None of them lies within {d} of a profile: raise “Search distance for these "
+                "soundings” in Context Layers › Soundings.")
+    return f"{fmt_count(near)} of {fmt_count(len(offsets))} lie within {d} of a profile."
 
 
 # -- the import -------------------------------------------------------------------------------
@@ -448,9 +699,10 @@ def _write(store, kept, xy, heights, method, crs, tables):
 def run_import(plan: ImportPlan, store, project, settings: ContextSettings) -> ImportResult:
     """Import as ``plan`` says into ``store`` and ``project``; ``settings.soundings`` gets
     the new entry (or keeps the one added to). Raises ValueError with a plain message when
-    nothing can be imported. Once the soundings are written, the entry is made whatever
-    follows: a style or profile that fails is said in the message (a retry would write the
-    soundings twice)."""
+    nothing can be imported. A sounding that equals one of the same import or one already in
+    an entry is left out; when none is left, nothing is made (the result has no setting).
+    Once the soundings are written, the entry is made whatever follows: a style or profile
+    that fails is said in the message (a retry would write the soundings twice)."""
     got = read_all(plan.files, plan.reader, plan.reader_options)
     kept, xy, heights, left, source = _placed(plan, got.soundings, project, got.crs)
     left_out = list(got.skipped) + left
@@ -461,6 +713,9 @@ def run_import(plan: ImportPlan, store, project, settings: ContextSettings) -> I
     if not source.isValid():
         raise ValueError("Choose the coordinate system of the positions: the files do not "
                          "name one.")
+    problem = position_problem(xy, source) if plan.positions == "file" else None
+    if problem:
+        raise ValueError(problem)
     store_crs = QgsCoordinateReferenceSystem(store.crs_authid)
     entry = None
     tables = None
@@ -472,8 +727,16 @@ def run_import(plan: ImportPlan, store, project, settings: ContextSettings) -> I
             raise ValueError("The soundings can only be added to an entry whose layers were "
                              "imported into this Groundwork project.")
         target = project.mapLayer(entry.layer_id).crs()
-    point_table, layer_table, ids = _write(store, kept, _moved(xy, source, target, project),
-                                           heights, plan.method, target, tables)
+    moved = _moved(xy, source, target, project)
+    kept, moved, heights, doubles = leave_out_doubles(kept, moved, heights, settings.soundings,
+                                                      target, project)
+    left_out += doubles
+    refused = [n for n, _m in got.refused]
+    if not kept:
+        message = import_message(0, 0, left_out, refused) + " No set, layer or profile was made."
+        return ImportResult(None, None, 0, left_out, [], message)
+    point_table, layer_table, ids = _write(store, kept, moved, heights, plan.method, target,
+                                           tables)
     label = sounding_core.method_label(plan.method)
     problems = []
     if entry is None:
@@ -498,29 +761,49 @@ def run_import(plan: ImportPlan, store, project, settings: ContextSettings) -> I
         index = plan.append_to
         for layer_id in (entry.layer_id, entry.log_layer_id):
             _refresh(project.mapLayer(layer_id))
+        if has_default_style(project, entry.log_layer_id):
+            try:                                    # the classes span the new values too
+                default_sounding_style(project.mapLayer(entry.log_layer_id))
+            except Exception as exc:                # noqa: BLE001 - the soundings are kept
+                problems.append(f"The style of the layers was not renewed ({exc}).")
+    on_store = _moved(moved, target, store_crs, project)
     made = []
     if plan.profiles_per_line:
-        try:
-            made = _make_profiles(store, project, kept, _moved(xy, source, store_crs, project),
-                                  heights, plan.method)
-        except (ValueError, OSError, RuntimeError) as exc:
-            problems.append(f"No profile was made for the lines: {exc}")
+        made, failed = _make_profiles(store, project, kept, on_store, heights, plan.method,
+                                      entry.distance)
+        if failed:
+            problems.append(failed)
+        single = lines_without_profile(kept, on_store)
+        if single:
+            problems.append(f"{_plural(single, 'line')} with a single sounding got no "
+                            "profile.")
     lines = len({(s.line or "").strip() for s in kept} - {""})
-    message = import_message(len(ids), lines, left_out, [n for n, _m in got.refused],
-                             len(made))
-    if problems:
-        message += " " + " ".join(problems)
+    message = import_message(len(ids), lines, left_out, refused, len(made), got.notes)
+    reach = reach_words(profile_offsets(store, on_store), entry.distance)
+    message = " ".join([message] + problems + ([reach] if reach else []))
     return ImportResult(entry, index, len(ids), left_out, made, message)
 
 
-def _make_profiles(store, project, soundings, xy, heights, method) -> list[str]:
+def _make_profiles(store, project, soundings, xy, heights, method, distance
+                   ) -> tuple[list[str], str]:
+    """(names of the profiles made, what failed or "")."""
     from .project_actions import refresh_layers
     taken = {p.name.casefold() for p in store.profiles()}
-    names = []
-    for profile, sset in profiles_for_lines(soundings, xy, heights, method, store.crs_authid):
+    names, failed = [], ""
+    try:
+        pairs = profiles_for_lines(soundings, xy, heights, method, store.crs_authid, distance)
+    except (ValueError, OSError, RuntimeError) as exc:
+        return [], f"No profile was made for the lines: {exc}"
+    for profile, sset in pairs:
         name = _free_name(profile.name, taken)
-        store.save_import(replace(profile, name=name), replace(sset, name=name), None)
+        try:
+            store.save_import(replace(profile, name=name), replace(sset, name=name), None)
+        except (ValueError, OSError, RuntimeError) as exc:
+            failed = (f"No profile was made for {profile.name}"
+                      + (" and the lines after it" if profile is not pairs[-1][0] else "")
+                      + f": {exc}")
+            break
         names.append(name)
     if names:
         refresh_layers(store, project)
-    return names
+    return names, failed

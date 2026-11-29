@@ -44,6 +44,30 @@ def test_names_match_loosely_but_never_ambiguously():
     assert unique_ids(["A", "A", "", "A"]) == ["A", "A (2)", "Sounding 1", "A (3)"]
 
 
+def test_a_sounding_named_after_its_file_fits_the_point_it_starts_with():
+    from groundwork_geophysics.core.soundings import fitting_names
+    points = ["L2-40-1", "L2-40-2b", "L4-40-1", "L4-40-1-x1850", "SEV1", "L5 100 1", "L5-100-1"]
+    names = ["L2-40-1_Project56", "L2-40-2b_Project58", "L4-40-1-x1850_Project30",
+             "L4-40-1_Project55", "SEV10", "L5-100-1_Project50", "L2-40-3_Project59"]
+    assert match_names(names, points) == [0, 1, 3, 2, None, None, None]
+    # the longest start wins; "SEV1" is not the start of "SEV10"; two points fit: unmatched
+    assert fitting_names(names, points)[5] == [5, 6]
+    assert match_names(["sev1"], ["SEV1", "SEV1-old"]) == [0]    # the same name before a start
+
+
+def test_names_from_stems_drop_the_ending_all_files_share():
+    from groundwork_geophysics.core.soundings import names_from_stems
+    stems = ["L2-40-1_Project56_SMOOTH_inv", "L2-40-2b_Project58_SMOOTH_inv",
+             "L5-100-1_Project50_SMOOTH_inv"]
+    assert names_from_stems(stems) == ["L2-40-1_Project56", "L2-40-2b_Project58",
+                                       "L5-100-1_Project50"]
+    assert names_from_stems(["SEV1_x", "SEV11_x"]) == ["SEV1", "SEV11"]   # cut at a separator
+    assert names_from_stems(["a1", "b1"]) == ["a1", "b1"]                 # no separator: kept
+    assert names_from_stems(["_inv", "x_inv"]) == ["_inv", "x_inv"]       # never an empty name
+    assert names_from_stems(["L2-40-1_inv"]) == ["L2-40-1_inv"]          # a single file
+    assert names_from_stems(["A_inv", "A_inv"]) == ["A_inv", "A_inv"]    # one stem twice
+
+
 def test_fill_joins_neighbours_and_respects_the_gap():
     c = [FillColumn(s, 0.0, 100.0 + s / 10, np.array([0.0, 2]), np.array([10.0, 50]), 6.0, None)
          for s in (0.0, 10.0, 20.0, 100.0)]

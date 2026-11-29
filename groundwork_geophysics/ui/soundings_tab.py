@@ -391,20 +391,21 @@ class SoundingsTab(QWidget):
         entries = self.entries()
         dialog = SoundingsImportDialog(self.project, store, paths, entries, self)
         try:
-            if dialog.exec() != QDialog.DialogCode.Accepted:
-                return None
-            plan = dialog.plan()
+            while True:                     # a failure leaves the dialog open, as it was
+                if dialog.exec() != QDialog.DialogCode.Accepted:
+                    return None
+                settings = ContextSettings(buffer=self.buffer(), soundings=list(entries))
+                try:
+                    result = run_import(dialog.plan(), store, self.project, settings)
+                    break
+                except (ValueError, OSError, RuntimeError) as exc:
+                    QMessageBox.warning(dialog, "Import Soundings", str(exc))
         finally:
             dialog.deleteLater()
-        settings = ContextSettings(buffer=self.buffer(), soundings=entries)
-        try:
-            result = run_import(plan, store, self.project, settings)
-        except (ValueError, OSError, RuntimeError) as exc:
-            QMessageBox.warning(self, "Import Soundings", str(exc))
-            return None
-        self._read_layers()                         # the new tables are offered too
-        self.load(settings.soundings)
-        self.list.setCurrentRow(result.entry)
+        if result.setting is not None:
+            self._read_layers()                     # the new tables are offered too
+            self.load(settings.soundings)
+            self.list.setCurrentRow(result.entry)
         if self.on_imported is not None:
             self.on_imported(result)
         return result

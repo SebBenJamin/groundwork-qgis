@@ -207,11 +207,11 @@ def test_the_list_and_its_buttons_stay_in_view(project, fake_iface):
         dlg.reject()
 
 
-def _import_into(dlg, tmp_path, monkeypatch, name="s.xyz"):
+def _import_into(dlg, tmp_path, monkeypatch, name="s.xyz", n_layers=4):
     from qgis.PyQt.QtWidgets import QDialog, QFileDialog
 
     from groundwork_geophysics.ui.soundings_import_dialog import SoundingsImportDialog
-    path = workbench_xyz(tmp_path / name, n_soundings=2)
+    path = workbench_xyz(tmp_path / name, n_soundings=2, n_layers=n_layers)
     monkeypatch.setattr(QFileDialog, "getOpenFileNames",
                         staticmethod(lambda *a, **k: ([str(path)], "")))
     monkeypatch.setattr(SoundingsImportDialog, "exec", lambda self: QDialog.DialogCode.Accepted)
@@ -266,7 +266,7 @@ def test_adding_to_an_entry_saves_nothing_new(project, tmp_path, monkeypatch, fa
     plan = SoundingsImportDialog.plan
     monkeypatch.setattr(SoundingsImportDialog, "plan",
                         lambda self: _with_append(plan(self), first.entry))
-    second = _import_into(dlg, tmp_path, monkeypatch, "b.xyz")
+    second = _import_into(dlg, tmp_path, monkeypatch, "b.xyz", n_layers=5)  # not the same
     assert second.entry == first.entry and second.imported == 2
     assert read_settings(project).soundings == before
     dlg.reject()

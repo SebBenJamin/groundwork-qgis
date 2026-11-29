@@ -6,10 +6,12 @@ open: it has no bottom (``nan``) until a drawing decides where it ends (``draw_b
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 import numpy as np
 
+from .names import longest_prefix, name_index, plain_name
 from .section_mesh import SectionMesh
 
 METHODS = (("TEM", "tem"), ("VES", "ves"))
@@ -116,23 +118,45 @@ def layer_at(tops, bottom: float, depth: float) -> int | None:
     return int(np.searchsorted(tops, depth, "right")) - 1
 
 
-def plain_name(text: str) -> str:
-    """``text`` casefolded, with everything but letters and digits dropped."""
-    return "".join(ch for ch in (text or "").casefold() if ch.isalnum())
+def fitting_names(names: list[str], candidates: list[str]) -> list[list[int]]:
+    """Per name, the indices of the candidates that fit it: those with the same
+    ``plain_name``, else those whose plain name is the longest the name starts with (a
+    sounding named after its file, "L2-40-1_Project56", fits the point "L2-40-1"; "SEV10"
+    does not fit "SEV1")."""
+    index = name_index(candidates)
+    out = []
+    for n in names:
+        key = plain_name(n)
+        if not key:
+            out.append([])
+            continue
+        out.append(list(index.get(key) or longest_prefix(key, index, whole_number=True)))
+    return out
 
 
 def match_names(names: list[str], candidates: list[str]) -> list[int | None]:
-    """Per name, the index of the one candidate with the same ``plain_name``; None when no
-    candidate or more than one fits."""
-    where: dict[str, list[int]] = {}
-    for i, c in enumerate(candidates):
-        where.setdefault(plain_name(c), []).append(i)
-    out: list[int | None] = []
-    for n in names:
-        key = plain_name(n)
-        hits = where.get(key, []) if key else []
-        out.append(hits[0] if len(hits) == 1 else None)
-    return out
+    """Per name, the index of the one candidate that fits it (``fitting_names``); None when
+    no candidate or more than one fits."""
+    return [hits[0] if len(hits) == 1 else None for hits in fitting_names(names, candidates)]
+
+
+SEPARATORS = "_- ."
+
+
+def names_from_stems(stems: list[str]) -> list[str]:
+    """Sounding names from the file names of one-sounding files imported together: the
+    ending they all share is dropped from its first separator ("_SMOOTH_inv"), unless a name
+    would be left empty; a single file (or one name repeated) keeps its stem."""
+    stems = list(stems)
+    if len(set(stems)) < 2:
+        return stems
+    shared = os.path.commonprefix([s[::-1] for s in stems])[::-1]
+    cut = next((i for i, ch in enumerate(shared) if ch in SEPARATORS), None)
+    if cut is None:
+        return stems
+    drop = len(shared) - cut
+    out = [s[:len(s) - drop] for s in stems]
+    return stems if any(not o.strip(SEPARATORS) for o in out) else out
 
 
 def unique_ids(names: list[str]) -> list[str]:

@@ -261,11 +261,12 @@ class ContextDialog(QDialog):
         from qgis.core import Qgis
 
         from ..ids import NAME
-        saved = read_settings(self.project)
-        if not any(s.layer_id == result.setting.layer_id for s in saved.soundings):
-            saved.soundings.append(result.setting)
-            write_settings(self.project, saved)
-        self.applied.emit()
+        if result.setting is not None:              # None: nothing new was imported
+            saved = read_settings(self.project)
+            if not any(s.layer_id == result.setting.layer_id for s in saved.soundings):
+                saved.soundings.append(result.setting)
+                write_settings(self.project, saved)
+            self.applied.emit()
         bar = self.iface.messageBar() if hasattr(self.iface, "messageBar") else None
         if bar is not None:
             level = Qgis.MessageLevel.Warning if result.left_out else Qgis.MessageLevel.Success
