@@ -517,12 +517,15 @@ def _deep_soundings_profile(store):
     return p, pts
 
 
+@pytest.mark.parametrize("heights", [False, True])
 @pytest.mark.parametrize("shown_first", [True, False])
 def test_zoom_full_shows_a_short_deep_soundings_section_whole(qgis_app, store_with_model,
-                                                              make_dock, shown_first):
+                                                              make_dock, shown_first, heights):
     from groundwork_geophysics.section.dock import SectionDock  # noqa: F401
     st = store_with_model[0]
     p, pts = _deep_soundings_profile(st)
+    for q in pts:                                        # with heights: their own elevations
+        q.z_source = "field" if heights else q.z_source
     dock = make_dock(st)
     if not shown_first:
         dock.hide()
@@ -533,16 +536,43 @@ def test_zoom_full_shows_a_short_deep_soundings_section_whole(qgis_app, store_wi
         qgis_app.processEvents()
         if not dock.is_busy():
             break
-    dock.zoom_full()
     if not shown_first:
         dock.show()
     for _ in range(20):
         qgis_app.processEvents()
-    d, e = dock.canvas.visibleDistanceRange(), dock.canvas.visibleElevationRange()
-    s0, s1, z0, z1 = dock._fit_extent()          # ground line and column bottoms
-    assert z1 - z0 >= 60.0
-    assert d.lower() <= 10.0 and d.upper() >= 90.0
-    assert e.lower() <= z0 and e.upper() >= z1 + 2.0          # columns whole, room above
+    _assert_whole_in_view(dock, pts)                     # the automatic view after opening
+    dock.zoom_full()
+    for _ in range(20):
+        qgis_app.processEvents()
+    _assert_whole_in_view(dock, pts)                     # and Zoom Full
+    assert dock.provider.is_local(p.id) is not heights
+
+
+def _assert_whole_in_view(dock, pts):
+    """The highest column top, the ground line (the soundings' tops: no other heights) and
+    the deepest column bottom lie inside the visible plot area, in pixels."""
+    from qgis.core import QgsProfilePoint
+    area = dock.canvas.plotArea()
+    local = dock.provider.is_local(dock.current_profile_id())
+
+    def z_top(q):                                        # a local section hangs them from 0
+        return 0.0 if local else q.z_top
+    top = max(pts, key=z_top)
+    deep = min(pts, key=lambda q: z_top(q) - q.bottom)
+    wanted = [("highest top", top.s, z_top(top)), ("deepest bottom", deep.s,
+                                                   z_top(deep) - deep.bottom)]
+    wanted += [("ground", q.s, z_top(q)) for q in pts]
+    for what, s, z in wanted:
+        at = dock.canvas.plotPointToCanvasPoint(QgsProfilePoint(s, z))
+        x, y = at.x(), at.y()
+        d, e = dock.canvas.visibleDistanceRange(), dock.canvas.visibleElevationRange()
+        view = (what, s, z, d.lower(), d.upper(), e.lower(), e.upper())
+        assert (x, y) != (0.0, 0.0), view                   # (0, 0): outside the plot
+        assert area.left() < x < area.right() and area.top() < y < area.bottom(), \
+            (view, x, y, area)
+    # room above the highest top for the names (a few pixels at least)
+    at = dock.canvas.plotPointToCanvasPoint(QgsProfilePoint(top.s, z_top(top)))
+    assert at.y() - area.top() >= 4.0
 
 
 def test_the_light_paths_do_not_mark_layers_skipped(project):
