@@ -26,8 +26,14 @@ MIN_NAME_WIDTH = 60             # a long name is cut (full name in the tooltip),
 MIN_SUMMARY_TEXT = "…"
 REMOVE_TEXT = "Remove from profile…"
 #: what removing a soundings fill keeps
-FILL_STAYS = ("The soundings stay; you can fill between them again from a sounding's "
-              "right-click menu in the section.")
+FILL_STAYS = ("The soundings stay; you can fill between them again with Fill Between "
+              "Soundings under the Layers list or from a sounding's right-click menu.")
+#: the button under the list while the profile shows two or more soundings of a set without
+#: a fill (several such sets: it opens a menu naming each)
+FILL_TEXT = "Fill Between Soundings"
+FILL_BUTTON_TIP = ("Adds a layer that fills between this profile's soundings. You choose how "
+                   "it is drawn and interpolated in its Display dialog; Remove takes it away "
+                   "again.")
 #: first entry of a layer whose reader needs a library that is not installed
 INSTALL_TEXT = "Install {name}…"
 INSTALL_HINT = "Right-click the layer and choose " + INSTALL_TEXT
@@ -362,6 +368,8 @@ class LayerList(QWidget):
     dataset_removed = pyqtSignal(str)
     #: Apply Style to All Sections chosen for a model (the panel applies it, undoably)
     apply_all_requested = pyqtSignal(str)
+    #: Fill Between Soundings pressed for the soundings of this point layer id
+    fill_requested = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -382,6 +390,31 @@ class LayerList(QWidget):
         self._box_layout.addStretch(1)
         self._box.setAcceptDrops(True)
         self._box.installEventFilter(self)
+        # Fill Between Soundings: right under the rows (or the empty text), so nothing above
+        # moves when it appears; hidden until the profile offers a fill. The rows' box, the
+        # button and the room below share the scrolled widget (a drop below the rows lands
+        # last, as on the rows' box)
+        self.fill_button = QToolButton()
+        self.fill_button.setText(FILL_TEXT)
+        self.fill_button.setToolTip(FILL_BUTTON_TIP)
+        self.fill_button.clicked.connect(self._fill_clicked)
+        self._fill_menu = QMenu(self)
+        self._fill_offers: list[tuple[str, str]] = []
+        self._fill_box = QWidget()
+        fill_row = QHBoxLayout(self._fill_box)
+        fill_row.setContentsMargins(2, 4, 2, 2)
+        fill_row.addWidget(self.fill_button)
+        fill_row.addStretch(1)
+        self._fill_box.hide()
+        self._scrolled = QWidget()
+        scrolled = QVBoxLayout(self._scrolled)
+        scrolled.setContentsMargins(0, 0, 0, 0)
+        scrolled.setSpacing(0)
+        scrolled.addWidget(self._box)
+        scrolled.addWidget(self._fill_box)
+        scrolled.addStretch(1)
+        self._scrolled.setAcceptDrops(True)
+        self._scrolled.installEventFilter(self)
         # where a dragged row will land: a line in the selection colour
         self._drop_line = QFrame(self._box)
         self._drop_line.setFrameShape(QFrame.Shape.HLine)
@@ -397,7 +430,7 @@ class LayerList(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._scroll = scroll
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setWidget(self._box)
+        scroll.setWidget(self._scrolled)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.addWidget(title)
@@ -435,6 +468,43 @@ class LayerList(QWidget):
         self._empty.setVisible(not ids)
         self._empty.setText(NO_DATASETS)
         self._fit_width()
+
+    def set_fill_offers(self, offers: list[tuple[str, str]]) -> None:
+        """(point layer id, "TEM soundings") of each set the open profile can fill between:
+        none hides Fill Between Soundings, one adds that set's fill, several open a menu
+        naming each. Nothing is added until the user presses it."""
+        offers = list(offers)
+        if offers == self._fill_offers and self._fill_box.isHidden() == (not offers):
+            return
+        self._fill_offers = offers
+        self._fill_menu.clear()
+        if len(offers) > 1:
+            for layer_id, label in offers:
+                self._fill_menu.addAction(label).triggered.connect(
+                    lambda _=False, i=layer_id: self.fill_requested.emit(i))
+            self.fill_button.setMenu(self._fill_menu)
+            self.fill_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        else:
+            self.fill_button.setMenu(None)
+            self.fill_button.setPopupMode(QToolButton.ToolButtonPopupMode.DelayedPopup)
+        self._fill_box.setVisible(bool(offers))
+
+    def fill_offers(self) -> list[tuple[str, str]]:
+        """What Fill Between Soundings offers now (empty while it is hidden)."""
+        return list(self._fill_offers) if not self._fill_box.isHidden() else []
+
+    def _fill_clicked(self, *_args) -> None:
+        if len(self._fill_offers) == 1:
+            self.fill_requested.emit(self._fill_offers[0][0])
+
+    def reveal(self, dataset_id: str) -> None:
+        """Scroll ``dataset_id``'s row into view and give its tick box the focus (a row just
+        added by the user)."""
+        row = self._rows.get(dataset_id)
+        if row is None:
+            return
+        self._scroll.ensureWidgetVisible(row)
+        row.check.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def set_columns_shown(self, shown: bool) -> None:
         """A profile without datasets whose section shows soundings or boreholes: the empty
@@ -524,7 +594,7 @@ class LayerList(QWidget):
         self._drop_line.show()
 
     def eventFilter(self, obj, event):
-        if obj is self._box:
+        if obj is self._box or obj is self._scrolled:     # the box sits at the top: same y
             kind = event.type()
             if kind in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
                 if not event.mimeData().hasFormat(ROW_MIME):

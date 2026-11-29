@@ -315,3 +315,46 @@ def test_a_narrow_list_cuts_the_name_in_the_middle_last(qgis_app, store_with_mod
         ll.close()
         ll.deleteLater()
         qgis_app.processEvents()
+
+
+def test_the_fill_button_sits_under_the_rows_and_moves_nothing(qgis_app, store_with_model):
+    """Fill Between Soundings appears right under the rows (or the empty text): the list's
+    size, its rows and the empty text keep their places; it does not widen the list."""
+    from qgis.PyQt.QtGui import QFont
+
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.section.layer_list import NO_DATASETS_COLUMNS, LayerList
+
+    st, p, _ = store_with_model
+    prov = SectionDataProvider(st)
+    ll = LayerList()
+    ll.setFont(QFont("Segoe UI", 9))
+    try:
+        for layers in (prov.layers(p.id), []):
+            ll.set_layers(prov, layers)
+            if not layers:
+                ll.set_columns_shown(True)
+                assert ll._empty.text() == NO_DATASETS_COLUMNS
+            ll.set_fill_offers([])
+            ll.resize(ll.minimumWidth(), 200)
+            ll.show()
+            qgis_app.processEvents()
+            before = (ll.size(), ll.minimumWidth(), ll._empty.geometry(),
+                      [r.geometry() for r in ll._rows.values()])
+            ll.set_fill_offers([("pts", "TEM soundings")])
+            qgis_app.processEvents()
+            assert ll.fill_button.isVisible()
+            assert (ll.size(), ll.minimumWidth(), ll._empty.geometry(),
+                    [r.geometry() for r in ll._rows.values()]) == before
+            below = max([r.geometry().bottom() for r in ll._rows.values()], default=-1)
+            assert ll._fill_box.geometry().top() > below
+            if not layers:                           # the empty text stays above it
+                top = ll._fill_box.mapTo(ll, ll._fill_box.rect().topLeft()).y()
+                assert top > ll._empty.geometry().bottom()
+            ll.set_fill_offers([])
+            qgis_app.processEvents()
+            assert not ll.fill_button.isVisible()
+    finally:
+        ll.close()
+        ll.deleteLater()
+        qgis_app.processEvents()

@@ -1531,6 +1531,26 @@ class SectionDataProvider:
         self.notify_changed()
         return d
 
+    def sounding_sets(self, profile_id: str) -> list[tuple[str, str, int, float]]:
+        """(point layer id, method label, soundings shown, search distance) of each sounding
+        set the profile's section shows, in the order of the context layers; hidden
+        soundings are not counted (as the fill counts them)."""
+        from ..core.soundings import method_label
+        profile = self._profile(profile_id)
+        if profile is None:
+            return []
+        items = self._items(profile)
+        hidden = self.hidden_keys(profile_id)
+        out: dict[str, list] = {}
+        for _entry, setting in sorted(items.sounding_views.items(), key=lambda kv: kv[0]):
+            out.setdefault(setting.layer_id, [method_label(setting.method), 0,
+                                              float(setting.distance)])
+        for p in items.points:
+            if p.kind == "sounding" and p.layer_id in out and borehole_key(p) not in hidden:
+                out[p.layer_id][1] += 1
+        return [(layer_id, label, n, distance)
+                for layer_id, (label, n, distance) in out.items() if n > 0]
+
     def _fill_soundings(self, profile: Profile | None, layer_id: str) -> tuple:
         """(the entry's ``SoundingSetting``, its gathered soundings on ``profile`` that are not
         hidden there); (None, []) when the entry or its point layer is gone."""

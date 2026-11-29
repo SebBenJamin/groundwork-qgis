@@ -30,7 +30,7 @@ from ..core.numbers import fmt_trim
 from ..ids import LEGACY_ID
 from .data import identify_layers
 from .dock_context import context_lines
-from .layer_list import LayerList
+from .layer_list import FILL_TEXT, LayerList
 from .profile_source import SOURCE_ID
 from .readout import format_readout
 from .topo_switch import TopoSwitch
@@ -85,9 +85,16 @@ SHOW_IN_SECTION = "Show in Section"
 APPLIED_ALL = ("Style applied to {n} other {what}(s) of the project. Ctrl+Z in the "
                "panel takes it back.")
 NO_ID_TIP = "This borehole has no id in its layer, so it cannot be hidden on its own."
-FILL_TEXT = "Fill Between Soundings"
 FILL_TIP = ("Add a layer to this profile that fills between these soundings, coloured like "
             "a model")
+#: the column menu's Fill Between Soundings once the fill exists: ticked while its layer is
+#: shown; a click hides or shows it (its row's tick box, the same state)
+FILL_HIDE_TIP = ("Hide the fill between these soundings: its layer stays in the Layers list, "
+                 "unticked")
+FILL_SHOW_TIP = "Show the fill between these soundings again: ticks its layer in the Layers list"
+FILL_HIDDEN = ("The fill is hidden. Its layer “{name}” stays in the Layers list: tick it to "
+               "show the fill again, or remove it there.")
+FILL_SHOWN = "The fill “{name}” is shown again."
 
 
 def hidden_words(boreholes: bool = True, soundings: bool = False) -> str:
@@ -237,6 +244,8 @@ class SectionDock(QDockWidget):
         self.layer_list.apply_all_requested.connect(self.apply_style_to_all)
         self.layer_list.style_changed.connect(self._layers_changed)
         self.layer_list.dataset_removed.connect(self._layers_changed)
+        self.layer_list.fill_requested.connect(self.add_fill)
+        self._reveal: str | None = None         # a fill just added: its row is shown
         self._added_text: str | None = None     # the readout's "… added" line, while news
         self.readout = Readout()
         self._reference_error: str | None = None     # set while a reference step applies
@@ -720,6 +729,7 @@ class SectionDock(QDockWidget):
         self.fit.reset()
         self.canvas.clear()
         self.layer_list.set_layers(self.provider, [])
+        self.layer_list.set_fill_offers([])
         self._show_errors([])
         self._update_info()
         self.topo.sync()
@@ -740,8 +750,37 @@ class SectionDock(QDockWidget):
         self.layer_list.set_layers(self.provider, layers)
         if not layers and self._profile is not None and self.provider is not None:
             self.layer_list.set_columns_shown(self._shows_columns(self._profile.id))
+        self.layer_list.set_fill_offers(self._fill_offers())
+        if self._reveal is not None and self._reveal in self.layer_list.dataset_ids():
+            self.layer_list.reveal(self._reveal)
+            self._reveal = None
         from .layer_list import error_line
         self._show_errors([error_line(la) for la in layers if la.error is not None])
+
+    def _sounding_sets(self) -> list[tuple[str, str, int, float]]:
+        """``provider.sounding_sets`` of the open profile; [] when it cannot tell just now."""
+        if self._profile is None or self.provider is None:
+            return []
+        try:
+            return self.provider.sounding_sets(self._profile.id)
+        except Exception:                       # a broken layer must never break the panel
+            return []
+
+    def _fill_offers(self) -> list[tuple[str, str]]:
+        """(point layer id, "TEM soundings") of each set the open profile shows two or more
+        soundings of and has no fill for: what Fill Between Soundings offers. Two sets of the
+        same method are told apart by their layer's name."""
+        sets = [(layer_id, label) for layer_id, label, n, _d in self._sounding_sets()
+                if n >= 2 and self.provider.fill_of(self._profile.id, layer_id) is None]
+        labels = [label for _i, label in sets]
+        out = []
+        for layer_id, label in sets:
+            text = "Soundings" if label == "Sounding" else f"{label} soundings"
+            if labels.count(label) > 1:
+                layer = QgsProject.instance().mapLayer(layer_id)
+                text += f" ({layer.name()})" if layer is not None else ""
+            out.append((layer_id, text))
+        return out
 
     def _shows_columns(self, profile_id: str) -> bool:
         """Whether the profile's section shows soundings or boreholes."""
@@ -859,7 +898,7 @@ class SectionDock(QDockWidget):
                 self._click_pos = event.position()
             elif etype == QEvent.Type.MouseButtonPress and \
                     event.button() == Qt.MouseButton.RightButton and \
-                    self.canvas.tool() is self._pan_tool and self._right_click(event):
+                    self._right_button_free() and self._right_click(event):
                 return True
             elif etype == QEvent.Type.MouseButtonRelease and self._click_pos is not None:
                 moved = event.position() - self._click_pos
@@ -903,6 +942,18 @@ class SectionDock(QDockWidget):
             return
         self.handle_click(float(pp.distance()), float(pp.elevation()), global_pos.toPoint())
 
+    def _right_button_free(self) -> bool:
+        """Whether the canvas's tool leaves the right button to the column menu: Pan, adding
+        points and placing notes do; drawing lines and areas (right-click finishes) and
+        editing (right-click ends a move) use it themselves."""
+        from .interp_tools import DrawTool, EditTool
+        tool = self.canvas.tool()
+        if tool is self._pan_tool:
+            return True
+        if isinstance(tool, EditTool):
+            return False
+        return not isinstance(tool, DrawTool) or tool.kind == "point"
+
     def _right_click(self, event) -> bool:
         if self._profile is None or self.provider is None:
             return False
@@ -913,7 +964,8 @@ class SectionDock(QDockWidget):
                                        event.globalPosition().toPoint())
 
     def handle_right_click(self, s: float, z: float, global_point) -> bool:
-        """A Pan-mode right-click at (s, z): on a borehole or sounding column, a menu to hide
+        """A right-click at (s, z) (Pan, or a tool that leaves the right button free): on a
+        borehole or sounding column, a menu to hide
         it in this profile's section (and its plates); on a sounding also to fill between
         its set's soundings (once per profile). True when the menu was shown."""
         from qgis.PyQt.QtGui import QCursor
@@ -945,20 +997,35 @@ class SectionDock(QDockWidget):
         return True
 
     def _add_fill_action(self, menu: QMenu, layer_id: str) -> None:
-        """Fill Between Soundings: disabled, saying why, when the profile has that fill."""
-        from .data import FILL_EXISTS
+        """Fill Between Soundings, a checkable entry: unchecked without a fill (a click adds
+        it; with fewer than two soundings of the set shown it cannot, and says why); with the
+        fill, checked while its layer is ticked in the Layers list, and a click hides or shows
+        it (the row's tick box: one state, two controls)."""
+        from ..core.numbers import fmt_trim
+        from .data import FILL_TOO_FEW
         action = menu.addAction(FILL_TEXT)
+        action.setCheckable(True)
         profile_id = self.current_profile_id()
-        if profile_id is not None and self.provider.fill_of(profile_id, layer_id) is not None:
+        fill = self.provider.fill_of(profile_id, layer_id) if profile_id is not None else None
+        if fill is not None:
+            shown = bool(self.provider.style(fill.id).visible)
+            action.setChecked(shown)
+            action.setToolTip(FILL_HIDE_TIP if shown else FILL_SHOW_TIP)
+            action.triggered.connect(partial(self.set_fill_shown, fill.id, not shown))
+            return
+        found = next((s for s in self._sounding_sets() if s[0] == layer_id), None)
+        if found is None or found[2] < 2:
             action.setEnabled(False)
-            action.setToolTip(FILL_EXISTS)
+            distance = found[3] if found is not None else 25.0
+            action.setToolTip(FILL_TOO_FEW.format(distance=fmt_trim(distance, 2)))
             return
         action.setToolTip(FILL_TIP)
         action.triggered.connect(partial(self.add_fill, layer_id))
 
     def add_fill(self, layer_id: str, *_args) -> None:
         """Add the fill between the soundings of ``layer_id`` to the open profile's layers
-        (Remove on its row takes it away again; the soundings are never touched)."""
+        (Remove on its row takes it away again; the soundings are never touched); its new
+        row is scrolled into view."""
         profile_id = self.current_profile_id()
         if profile_id is None or self.provider is None:
             return
@@ -967,8 +1034,24 @@ class SectionDock(QDockWidget):
         except ValueError as exc:
             self.readout.setText(str(exc))
             return
+        self._reveal = d.id
         self._added_text = f"“{d.name}” added to this profile's layers"
         self.readout.setText(self._added_text)
+
+    def set_fill_shown(self, dataset_id: str, shown: bool, *_args) -> None:
+        """Show or hide a fill as its row's tick box does (nothing is removed), and say so."""
+        from .data import layer_name
+        d = next((d for d in self.provider.store.datasets(self.current_profile_id() or "")
+                  if d.id == dataset_id), None) if self.provider is not None else None
+        if d is None:
+            return
+        self.layer_list.set_visible(dataset_id, shown)
+        text = (FILL_SHOWN if shown else FILL_HIDDEN).format(name=layer_name(d))
+        self.readout.setText(text)
+        bar = self.layer_list.message_bar
+        if bar is not None:
+            from ..ids import NAME
+            bar.pushInfo(NAME, text)
 
     def _layers_changed(self, *_args) -> None:
         """A layer was restyled or removed: a line saying a fill was added is no news any

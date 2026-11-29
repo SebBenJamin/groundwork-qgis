@@ -379,7 +379,9 @@ def test_the_column_menu_adds_the_fill_once(qgis_app, dock, monkeypatch):
     assert "TEM soundings, filled" in dock.readout.text()
     dock._ctx = (_Source(pts)(None), None)
     assert dock.handle_right_click(10.0, 99.0, None)
-    assert shown[-1][1] == (FILL_TEXT, False, FILL_EXISTS)
+    # polish item 9: with the fill the entry is no dead end; it hides or shows the fill
+    from groundwork_geophysics.section.dock import FILL_HIDE_TIP
+    assert shown[-1][1] == (FILL_TEXT, True, FILL_HIDE_TIP)
 
 
 def test_a_removed_layer_table_says_the_soundings_have_no_usable_layers(prov):
@@ -556,3 +558,156 @@ def test_the_light_paths_do_not_mark_layers_skipped(project):
         assert g.skipped == set()
     finally:
         g.close()
+
+
+# -- polish: Fill Between Soundings under the Layers list, the entry as a tick ------------------
+def _settle(qgis_app, dock):
+    for _ in range(5):
+        qgis_app.processEvents()
+
+
+class _TwoSets:
+    """A context source with a TEM set ("pts", entry 0) and a VES set ("ves", entry 1)."""
+
+    def __init__(self, tem, ves):
+        self.tem, self.ves = list(tem), list(ves)
+
+    def __call__(self, profile):
+        from dataclasses import replace
+
+        from groundwork_geophysics.core.context import ContextItems
+        from groundwork_geophysics.core.context_settings import SoundingSetting
+        ves = [replace(p, entry=1, layer_id="ves", method="ves", bid=f"V{p.s:g}",
+                       label=f"V{p.s:g}") for p in self.ves]
+        return ContextItems(points=self.tem + ves, sounding_views={
+            0: SoundingSetting("pts", method="tem", log_layer_id="tbl"),
+            1: SoundingSetting("ves", method="ves", log_layer_id="tbl2")})
+
+
+def _use(qgis_app, dock, source):
+    dock.provider.context_source = source
+    dock.provider.notify_changed()
+    _settle(qgis_app, dock)
+
+
+def test_the_fill_button_shows_for_two_soundings_of_a_set_without_a_fill(qgis_app, dock):
+    from groundwork_geophysics.section.layer_list import FILL_BUTTON_TIP, FILL_TEXT
+    _use(qgis_app, dock, _Source(_two()))
+    assert dock.layer_list.fill_offers() == [("pts", "TEM soundings")]
+    button = dock.layer_list.fill_button
+    assert button.text() == FILL_TEXT and button.toolTip() == FILL_BUTTON_TIP
+    assert button.menu() is None
+    # one sounding of the set, or one of two hidden: no button
+    _use(qgis_app, dock, _Source([_sounding(10.0)]))
+    assert dock.layer_list.fill_offers() == []
+    _use(qgis_app, dock, _Source(_two()))
+    dock.provider.set_boreholes_hidden(dock.current_profile_id(), [("pts", "S30")], True)
+    _settle(qgis_app, dock)
+    assert dock.layer_list.fill_offers() == []
+    # no soundings at all: no button
+    dock.provider.set_boreholes_hidden(dock.current_profile_id(), [("pts", "S30")], False)
+    _use(qgis_app, dock, _Source([]))
+    assert dock.layer_list.fill_offers() == []
+
+
+def test_pressing_the_button_adds_the_fill_and_the_button_goes(qgis_app, dock):
+    _use(qgis_app, dock, _Source(_two()))
+    pid = dock.current_profile_id()
+    assert dock.provider.fill_of(pid, "pts") is None     # nothing before the press
+    dock.layer_list.fill_button.click()
+    _settle(qgis_app, dock)
+    d = dock.provider.fill_of(pid, "pts")
+    assert d is not None and d.id in dock.layer_list.dataset_ids()
+    assert dock.layer_list.fill_offers() == []
+    assert dock._reveal is None                          # its row was scrolled into view
+
+
+def test_two_sets_without_a_fill_open_a_menu_naming_each(qgis_app, dock):
+    _use(qgis_app, dock, _TwoSets(_two(), [_sounding(5.0), _sounding(40.0)]))
+    button = dock.layer_list.fill_button
+    assert dock.layer_list.fill_offers() == [("pts", "TEM soundings"), ("ves", "VES soundings")]
+    menu = button.menu()
+    assert menu is not None and [a.text() for a in menu.actions()] == ["TEM soundings",
+                                                                       "VES soundings"]
+    menu.actions()[1].trigger()
+    _settle(qgis_app, dock)
+    pid = dock.current_profile_id()
+    assert dock.provider.fill_of(pid, "ves") is not None
+    assert dock.provider.fill_of(pid, "pts") is None
+    assert dock.layer_list.fill_offers() == [("pts", "TEM soundings")]
+    assert button.menu() is None                         # one set left: a plain button
+
+
+def _entry(qgis_app, dock, monkeypatch):
+    """A right-click on the sounding at 10 m; returns the menu's fill entry."""
+    from qgis.PyQt.QtWidgets import QMenu
+
+    from groundwork_geophysics.section.dock import FILL_TEXT
+    seen, choose = [], []
+
+    def run(menu, *_args):
+        a = next(a for a in menu.actions() if a.text() == FILL_TEXT)
+        seen.append((a.isEnabled(), a.isCheckable(), a.isChecked(), a.toolTip()))
+        if choose.pop():
+            a.trigger()
+    monkeypatch.setattr(QMenu, "exec", run)
+    dock.fit.user_navigated()
+    dock.canvas.setVisiblePlotRange(0.0, 50.0, 80.0, 105.0)
+    qgis_app.processEvents()
+
+    def click(pick: bool = False):
+        """(enabled, checkable, checked, tooltip) of the entry; ``pick`` clicks it."""
+        dock._ctx = None
+        choose.append(pick)
+        assert dock.handle_right_click(10.0, 99.0, None)
+        _settle(qgis_app, dock)
+        return seen[-1]
+    return click
+
+
+def test_the_column_entry_adds_hides_and_shows_the_fill_with_the_rows_tick(qgis_app, dock,
+                                                                         monkeypatch):
+    from groundwork_geophysics.section.dock import FILL_HIDE_TIP, FILL_SHOW_TIP, FILL_TIP
+    from groundwork_geophysics.section.sounding_draw import section_scale
+    pts = [_sounding(10.0, z_top=101.0), _sounding(30.0, z_top=101.0)]
+    _use(qgis_app, dock, _Source(pts))
+    click = _entry(qgis_app, dock, monkeypatch)
+    pid = dock.current_profile_id()
+    assert click(True) == (True, True, False, FILL_TIP)  # no fill: unchecked, adds it
+    d = dock.provider.fill_of(pid, "pts")
+    assert dock.layer_list._rows[d.id].check.isChecked()
+    setting = _Source(pts)(None).sounding_views[0]
+    fill_layers = [la for la in dock.provider.layers(pid) if la.dataset.id == d.id]
+    assert section_scale(setting, fill_layers) is not None      # the columns follow it
+    assert click(True) == (True, True, True, FILL_HIDE_TIP)     # shown: checked, hides it
+    assert d.id in dock.layer_list.dataset_ids()         # nothing removed
+    assert not dock.provider.style(d.id).visible
+    assert not dock.layer_list._rows[d.id].check.isChecked()
+    assert dock.readout.text() == ("The fill is hidden. Its layer “TEM soundings, filled” "
+                                   "stays in the Layers list: tick it to show the fill again, "
+                                   "or remove it there.")
+    fill_layers = [la for la in dock.provider.layers(pid) if la.dataset.id == d.id]
+    assert section_scale(setting, fill_layers) is None   # the columns no longer follow it
+    assert dock.layer_list.fill_offers() == []           # the row is the control now
+    assert click(True) == (True, True, False, FILL_SHOW_TIP)    # hidden: unchecked, shows it
+    assert dock.provider.style(d.id).visible and dock.layer_list._rows[d.id].check.isChecked()
+    dock.layer_list._rows[d.id].check.setChecked(False)  # the row's box: the entry follows
+    _settle(qgis_app, dock)
+    assert click() == (True, True, False, FILL_SHOW_TIP)
+
+
+def test_the_column_entry_says_why_one_sounding_cannot_be_filled(qgis_app, dock, monkeypatch):
+    _use(qgis_app, dock, _Source([_sounding(10.0, z_top=101.0)]))
+    enabled, _checkable, _checked, tip = _entry(qgis_app, dock, monkeypatch)()
+    assert not enabled
+    assert tip == ("Fewer than two soundings of this set are on this profile (within "
+                   "25 m of the line, not hidden).")
+
+
+def test_the_column_menu_comes_with_tools_that_leave_the_right_button_free(qgis_app, dock):
+    from groundwork_geophysics.section.interp_tools import DrawTool
+    assert dock._right_button_free()                     # Pan
+    for kind, free in (("point", True), ("line", False), ("polygon", False)):
+        dock.canvas.setTool(DrawTool(dock.canvas, kind, lambda *_a: None))
+        assert dock._right_button_free() is free
+    dock.canvas.setTool(dock._pan_tool)
