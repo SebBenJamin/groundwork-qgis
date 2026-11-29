@@ -173,25 +173,30 @@ class InterpStoreMixin:
         return self._rewrite_pieces(version_id, profile_id, lambda s, z: z + dz, profile)
 
     def rehang_pieces(self, version_id: str, profile_id: str, old: tuple, new: tuple, *,
-                      profile=None) -> int:
-        """Hang the pieces of ``version_id`` on ``profile_id`` from surface ``new`` instead
-        of ``old`` (each ``(s, z)`` arrays, s ascending), keeping every vertex's depth below
-        the surface: ``z_new = new(s) - (old(s) - z)``; returns how many. ``profile`` as in
+                      profile=None, ids=None) -> int:
+        """Hang the pieces of ``version_id`` on ``profile_id`` (only those with an id in
+        ``ids`` when given) from surface ``new`` instead of ``old`` (each ``(s, z)`` arrays,
+        s ascending), keeping every vertex's depth below the surface:
+        ``z_new = new(s) - (old(s) - z)``; returns how many. ``profile`` as in
         ``shift_pieces``. The caller rebuilds the derived layers."""
         (os_, oz), (ns, nz) = ((np.asarray(a, float) for a in line) for line in (old, new))
         return self._rewrite_pieces(
             version_id, profile_id,
             lambda s, z: float(np.interp(s, ns, nz)) - (float(np.interp(s, os_, oz)) - z),
-            profile)
+            profile, ids)
 
-    def _rewrite_pieces(self, version_id: str, profile_id: str, new_z, profile) -> int:
-        """Every vertex (s, z) of the profile's pieces in ``version_id`` becomes
-        (s, ``new_z(s, z)``); one transaction, with ``profile`` saved in it when given."""
+    def _rewrite_pieces(self, version_id: str, profile_id: str, new_z, profile,
+                        ids=None) -> int:
+        """Every vertex (s, z) of the profile's pieces in ``version_id`` (those in ``ids``
+        when given) becomes (s, ``new_z(s, z)``); one transaction, with ``profile`` saved in
+        it when given."""
         self._writable(version_id)
         with self._tx() as ds:
             pl = ds.GetLayerByName("interp_pieces")
             pieces = [self._piece_from(f) for f in self._select(
                 pl, f"version_id = {_q(version_id)} AND profile_id = {_q(profile_id)}")]
+            if ids is not None:
+                pieces = [p for p in pieces if p.id in ids]
             for p in pieces:
                 p.vertices = [(float(s), float(new_z(float(s), float(z))))
                               for s, z in p.vertices]

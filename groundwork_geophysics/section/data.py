@@ -42,8 +42,10 @@ from ..core.trace_section import (BAD_RADAR_VELOCITY, BEYOND_RECORD, C_M_PER_NS,
 from ..store.gpkg_store import ProjectStore
 from .context_cache import GatheredContext
 from .placement_resolve import NO_STATIONS_NOTE, ProfileLayout, Resolution, resolve
-from .topography import (REAL_KINDS, TOPOGRAPHY_SOURCES, Surface, dem_line, flat_line,
-                         local_surface, sounding_line, station_line, station_marks, topo_set)
+from .topography import (GROUND_CHANGE_M, INTERP_GROUND, KEPT_LOCAL, LOCAL_PIECE_IDS,
+                         REAL_KINDS, TOPOGRAPHY_SOURCES, Surface, dem_line, flat_line,
+                         ground_record, largest_change, local_surface, remembered_ground,
+                         sounding_line, station_line, station_marks, topo_set)
 
 #: reader_options keys applied by the provider, not passed to the reader as such: the
 #: placement, and how a trace section is hung (velocity, the height of time zero)
@@ -1114,7 +1116,10 @@ class SectionDataProvider:
         if station_line(sets) is None:          # gathered anyway: the DEM is looked for
             ground = tuple((float(p.s), float(p.z_top)) for p in self._ground_soundings(profile))
         return (ground, _array_key(np.asarray(profile.xy, float)),
-                json.dumps(profile.metadata, sort_keys=True, default=str),
+                # the remembered ground of the interpretation changes no placement
+                json.dumps({k: v for k, v in profile.metadata.items()
+                            if k not in (INTERP_GROUND, LOCAL_PIECE_IDS, KEPT_LOCAL)},
+                           sort_keys=True, default=str),
                 tuple((s.id, _array_key(s.numbers), _array_key(s.xyz), _array_key(s.chainage),
                        _array_key(s.offset), _array_key(s.inline), float(s.metre0))
                       for s in sets),
@@ -1250,6 +1255,8 @@ class SectionDataProvider:
             # shifted pieces hang from the local surface (whenever they were drawn): settle
             # them once real heights arrive
             profile.metadata["local_pieces"] = True
+            for key in (INTERP_GROUND, LOCAL_PIECE_IDS, KEPT_LOCAL):   # all settle once
+                profile.metadata.pop(key, None)                      # real heights arrive
             if self.store.shift_pieces(version, profile_id, dz, profile=profile):
                 self.store.rebuild_derived(version, self._chainages())
         else:
@@ -1258,27 +1265,90 @@ class SectionDataProvider:
         return dz
 
     def settle_local_interpretation(self, profile_id: str) -> bool:
-        """Pieces drawn while the profile had no real heights (``metadata["local_pieces"]``)
-        are re-hung once, keeping their depth, from the local surface the profile would have
-        without real heights (with its reference shift) onto the real one, now that it has
-        station, DEM or model heights. Clears the key; True when it settled. Not undoable."""
+        """Pieces drawn while the profile had no real heights are re-hung once, keeping
+        their depth, from the local surface the profile would have without real heights
+        (with its reference shift) onto real ground, now that it has station, DEM, model or
+        soundings heights: all its pieces when the whole profile waits
+        (``metadata["local_pieces"]``: no ground was remembered yet), the remembered real
+        ground becoming the current one; else only the pieces drawn without heights after a
+        real ground was remembered (``LOCAL_PIECE_IDS``), onto that remembered ground (a
+        difference to the current one is then the user's to decide, ``ground_change``).
+        The only automatic move; each piece moves once. True when it settled. Not
+        undoable."""
         built = self._build(profile_id)
         profile = built.profile
-        if profile is None or not profile.metadata.get("local_pieces"):
+        meta = None if profile is None else profile.metadata
+        if meta is None or not (meta.get("local_pieces") or meta.get(LOCAL_PIECE_IDS)
+                                or meta.get(KEPT_LOCAL)):
             return False
         real = self._surface_of(built)
         if real.kind not in REAL_KINDS:
             return False
         old = self._local_kind_surface(profile, built.datasets, self._placed_of(built))
-        del profile.metadata["local_pieces"]
+        ids, onto = None, real.line
+        if meta.pop("local_pieces", None):
+            meta[INTERP_GROUND] = ground_record(real.line)
+            meta.pop(LOCAL_PIECE_IDS, None)
+        else:
+            ids = set(meta.pop(LOCAL_PIECE_IDS, None) or ())
+            onto = remembered_ground(meta) or real.line
+        meta.pop(KEPT_LOCAL, None)
         version = self._current_version()
-        if version is None:
+        if version is None or ids == set():
             self.store.save_profile(profile)
-        elif self.store.rehang_pieces(version, profile_id, old.line, real.line,
-                                      profile=profile):
+        elif self.store.rehang_pieces(version, profile_id, old.line, onto, profile=profile,
+                                      ids=ids):
             self.store.rebuild_derived(version, self._chainages())
         self.notify_redraw()
         return True
+
+    # -- the ground line the interpretation hangs on -----------------------------------------
+    def interp_ground(self, profile_id: str):
+        """The real ground line the profile's interpretation was last drawn on, settled or
+        confirmed on (``topography.remembered_ground``); None when none is remembered."""
+        profile = self._profile(profile_id)
+        return None if profile is None else remembered_ground(profile.metadata)
+
+    def remember_ground_if_missing(self, profile_id: str) -> bool:
+        """An older project (or a profile drawn on before this was kept): when the profile
+        has real heights and interpretation in the editable version, no remembered ground
+        and nothing waiting to settle, its current ground is remembered silently. True when
+        it was."""
+        profile = self._profile(profile_id)
+        version = self._current_version()
+        if profile is None or version is None or INTERP_GROUND in profile.metadata \
+                or profile.metadata.get("local_pieces"):
+            return False
+        surface = self.surface(profile_id)
+        if surface is None or surface.local or not self.store.pieces(version, profile_id):
+            return False
+        profile.metadata[INTERP_GROUND] = ground_record(surface.line)
+        self.store.save_profile(profile)
+        return True
+
+    def ground_change(self, profile_id: str) -> float | None:
+        """By how much (metres) the profile's current ground differs from the remembered
+        real one, at most, over the stretch the editable version's pieces hung on it cover
+        (not those drawn without heights since, which settle onto it); None when it does
+        not differ by more than 1 cm, nothing is remembered or drawn, pieces still wait to
+        settle, or the user kept the elevations while the profile has no heights."""
+        profile = self._profile(profile_id)
+        version = self._current_version()
+        if profile is None or version is None or profile.metadata.get("local_pieces"):
+            return None
+        old = remembered_ground(profile.metadata)
+        if old is None:
+            return None
+        surface = self.surface(profile_id)
+        if surface is None or (surface.local and profile.metadata.get(KEPT_LOCAL)):
+            return None
+        waiting = set(profile.metadata.get(LOCAL_PIECE_IDS) or ())
+        s = [v[0] for p in self.store.pieces(version, profile_id) if p.id not in waiting
+             for v in p.vertices]
+        if not s:
+            return None
+        change = largest_change(old, surface.line, float(min(s)), float(max(s)))
+        return change if change > GROUND_CHANGE_M else None
 
     def coverage(self, profile_id: str) -> tuple[float, float] | None:
         """(min, max) station chainage over the profile's station sets; beyond it a

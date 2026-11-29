@@ -195,3 +195,53 @@ def dem_line(dem: tuple[np.ndarray, np.ndarray] | None,
         return None
     order = np.argsort(s, kind="stable")
     return s[order], z[order]
+
+
+# -- the ground line a profile's interpretation hangs on -------------------------------------
+#: metadata key of the remembered real ground line ({"s": [...], "z": [...]})
+INTERP_GROUND = "interp_ground"
+#: metadata key: ids of pieces drawn without heights while a real ground is remembered
+#: (they settle onto it once heights return)
+LOCAL_PIECE_IDS = "local_piece_ids"
+#: metadata key: the user kept the elevations while the profile has no heights
+KEPT_LOCAL = "kept_local"
+
+
+def waits_to_settle(metadata: dict) -> bool:
+    """Whether pieces of the profile drawn without heights wait for real heights."""
+    meta = metadata or {}
+    return bool(meta.get("local_pieces") or meta.get(LOCAL_PIECE_IDS) or meta.get(KEPT_LOCAL))
+#: metres: a ground that differs from the remembered one by more than this has changed
+GROUND_CHANGE_M = 0.01
+
+
+def ground_record(line) -> dict:
+    """``line`` (s, z) as stored with the profile: to the centimetre, thinned to the points
+    that matter (Douglas-Peucker within 4 mm, the ends kept)."""
+    from ..core.lines import simplified
+    s, z = (np.asarray(a, dtype=float) for a in line)
+    pts = np.round(np.column_stack([s, z]), 2)
+    pts = simplified(pts, 0.004) if len(pts) > 2 else pts
+    return {"s": [float(v) for v in pts[:, 0]], "z": [float(v) for v in pts[:, 1]]}
+
+
+def remembered_ground(metadata: dict) -> tuple[np.ndarray, np.ndarray] | None:
+    """The stored ground line of a profile's interpretation; None without a usable one."""
+    rec = (metadata or {}).get(INTERP_GROUND)
+    try:
+        s, z = np.asarray(rec["s"], dtype=float), np.asarray(rec["z"], dtype=float)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if s.ndim != 1 or len(s) == 0 or s.shape != z.shape or not np.isfinite(s).all() \
+            or not np.isfinite(z).all():
+        return None
+    return s, z
+
+
+def largest_change(old, new, s0: float, s1: float) -> float:
+    """The largest difference |new - old| between two ground lines over chainage s0..s1
+    (both straight between their points, level beyond their ends)."""
+    (os_, oz), (ns, nz) = ((np.asarray(a, dtype=float) for a in line) for line in (old, new))
+    s = np.concatenate([[s0, s1], os_, ns])
+    s = s[(s >= s0) & (s <= s1)]
+    return float(np.max(np.abs(np.interp(s, ns, nz) - np.interp(s, os_, oz))))

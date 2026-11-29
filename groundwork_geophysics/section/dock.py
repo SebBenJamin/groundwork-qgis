@@ -34,6 +34,7 @@ from .layer_list import LayerList
 from .profile_source import SOURCE_ID
 from .readout import format_readout
 from .topo_switch import TopoSwitch
+from .topography import INTERP_GROUND, waits_to_settle
 from .view_extent import data_extent, headroom_px
 from .view_fit import ViewFitter, keep_auto_text_whole
 
@@ -111,6 +112,8 @@ def _registered_source_for(provider):
 
 
 LOCAL_INFO = "Local section: no heights yet, values are depth below the surface"
+#: the line under the section while the ground differs from the interpretation's
+GROUND_CHANGED = "The ground line changed since this interpretation was drawn (by up to {x} m)."
 
 
 class Readout(QLabel):
@@ -614,7 +617,12 @@ class SectionDock(QDockWidget):
         undoable: the undo stack's piece states predate the move, so it is cleared. A store
         that cannot be written gives a message instead (it is tried again on the next
         refresh); the undo stack is cleared then too, as the pieces may have moved."""
-        if not profile.metadata.get("local_pieces"):     # the usual case: no store reads
+        if not waits_to_settle(profile.metadata):        # the usual case
+            if INTERP_GROUND not in profile.metadata:
+                try:                            # an older project: remembered silently
+                    self.provider.remember_ground_if_missing(profile.id)
+                except STORE_ERRORS:
+                    pass
             return None
         name = profile.name or profile.id
         try:
@@ -763,6 +771,14 @@ class SectionDock(QDockWidget):
                 parts.append(LOCAL_INFO)
             elif note := self.provider.ground_note(pid):
                 parts.append(note)
+            try:
+                change = self.provider.ground_change(pid)
+            except Exception:                   # a note must never break the panel
+                change = None
+            if change is not None:
+                parts.append(GROUND_CHANGED.format(x=fmt_trim(change, 2)))
+        if getattr(self, "interp", None) is not None:
+            self.interp.refresh_ground()
         self._info_parts = parts
         self._show_info()
 
