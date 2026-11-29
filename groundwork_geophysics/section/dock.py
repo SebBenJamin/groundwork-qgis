@@ -674,15 +674,22 @@ class SectionDock(QDockWidget):
         if wanted == current:
             return None
         text = "Remove reference height" if wanted is None else "Set reference height"
-        self.interp.undo.push_with(self._apply_reference, text, (profile_id, current),
-                                   (profile_id, wanted))
+        from .topography import ground_keys
+        meta = ground_keys(self.provider.store.profile(profile_id).metadata)
+        # the step restores how the interpretation hangs on the ground exactly: the before
+        # side now, the after side once it has been applied
+        self.interp.undo.push_with(self._apply_reference, text, (profile_id, current, meta),
+                                   (profile_id, wanted, {}))
         return self._reference_error
 
     def _apply_reference(self, state, _other) -> bool:
         """Apply one side of a reference-height step and zoom the open profile to its full
         extent. False (the stack drops the step) when the store could not be written; a
         failure after the store changed (reloading the map's layers) keeps the step."""
-        profile_id, ref = state
+        import copy
+
+        from .topography import ground_keys
+        profile_id, ref, meta = state
         if self.provider is None:
             return False
         try:
@@ -690,6 +697,17 @@ class SectionDock(QDockWidget):
                 self.provider.set_reference_height(profile_id, None, None)
             else:
                 self.provider.set_reference_height(profile_id, ref["s"], ref["z"])
+            profile = self.provider.store.profile(profile_id)
+            if meta:                            # back as it was when the step was made
+                for key, value in meta.items():
+                    if value is None:
+                        profile.metadata.pop(key, None)
+                    else:
+                        profile.metadata[key] = copy.deepcopy(value)
+                self.provider.store.save_profile(profile)
+                self.provider.notify_changed()
+            else:
+                meta.update(ground_keys(profile.metadata))
             self._reload_interp_layers()
             if profile_id == self.current_profile_id():     # the data moved: keep them in view
                 self._refresh_now()

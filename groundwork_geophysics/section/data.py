@@ -1241,9 +1241,12 @@ class SectionDataProvider:
     def set_reference_height(self, profile_id: str, s: float | None,
                              z: float | None) -> float:
         """Save the profile's reference height (chainage ``s``, height ``z``) or, with
-        ``None``, clear it; the current version's pieces on the profile move by the change
-        of the surface's shift (stored as elevations, they stay where they were drawn
-        relative to the surface). Returns that change; 0 when nothing moved."""
+        ``None``, clear it; the current version's pieces drawn without heights move by the
+        change of the surface's shift (stored as elevations, they stay where they were drawn
+        relative to the surface): on a profile that never had a remembered real ground all
+        its pieces, as before; on one that lost its heights only the pieces drawn since
+        (``LOCAL_PIECE_IDS``) — a piece stored at elevations and the remembered ground stay.
+        Returns that change; 0 when nothing moved."""
         built = self._build(profile_id)
         profile = built.profile
         if profile is None:
@@ -1257,13 +1260,14 @@ class SectionDataProvider:
                             lambda: self._placed_of(built))
         dz = float(new.shift - old.shift)
         version = self._current_version()
-        if dz != 0.0 and version is not None and self.store.pieces(version, profile_id):
-            # shifted pieces hang from the local surface (whenever they were drawn): settle
-            # them once real heights arrive
-            profile.metadata["local_pieces"] = True
-            for key in (INTERP_GROUND, LOCAL_PIECE_IDS, KEPT_LOCAL):   # all settle once
-                profile.metadata.pop(key, None)                      # real heights arrive
-            if self.store.shift_pieces(version, profile_id, dz, profile=profile):
+        remembered = INTERP_GROUND in profile.metadata
+        ids = set(profile.metadata.get(LOCAL_PIECE_IDS) or ()) if remembered else None
+        if dz != 0.0 and version is not None and ids != set()                 and self.store.pieces(version, profile_id):
+            if not remembered:
+                # shifted pieces hang from the local surface (whenever they were drawn):
+                # settle them once real heights arrive
+                profile.metadata["local_pieces"] = True
+            if self.store.shift_pieces(version, profile_id, dz, profile=profile, ids=ids):
                 self.store.rebuild_derived(version, self._chainages())
         else:
             self.store.save_profile(profile)

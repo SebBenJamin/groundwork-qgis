@@ -309,3 +309,43 @@ def test_redo_of_a_draw_made_on_heights_keeps_its_elevations(drawn):
     ctl.undo.stack.redo()
     _give(dock, source, kept)
     assert [v[1] for v in _pieces(st, p.id)[0].vertices] == pytest.approx([205.0, 205.0])
+
+
+def test_reference_height_on_a_profile_that_lost_its_heights_moves_no_stored_piece(drawn):
+    # round 2, finding 2: a pick at 205 m went to 418 m and the remembered ground was dropped
+    st, p, dock, source, _told = drawn
+    ctl = dock.interp
+    _draw(ctl, [(20.0, 205.0), (25.0, 205.0)])
+    _take(dock, source)
+    ctl.ask_ground = lambda change: "keep"
+    ctl.start("line")
+    ctl.stop()
+    _draw(ctl, [(40.0, -2.0), (42.0, -2.0)])              # drawn in depth meanwhile
+    before = {k: st.profile(p.id).metadata.get(k)
+              for k in ("interp_ground", "local_pieces", "local_piece_ids", "kept_local")}
+    dock.set_reference_height(20.0, 100.0)
+    z = {round(q.vertices[0][0]): q.vertices[0][1] for q in _pieces(st, p.id)}
+    assert z[20] == pytest.approx(205.0)                  # stored at elevations: stays
+    assert z[40] == pytest.approx(98.0)                   # drawn in depth: moves along
+    assert st.profile(p.id).metadata.get("interp_ground") == before["interp_ground"]
+    ctl.undo.stack.undo()
+    meta = st.profile(p.id).metadata
+    assert "reference_height" not in meta
+    assert {k: meta.get(k) for k in before} == before
+    z = {round(q.vertices[0][0]): q.vertices[0][1] for q in _pieces(st, p.id)}
+    assert z[20] == pytest.approx(205.0) and z[40] == pytest.approx(-2.0)
+    ctl.undo.stack.redo()
+    assert {round(q.vertices[0][0]): q.vertices[0][1]
+            for q in _pieces(st, p.id)}[40] == pytest.approx(98.0)
+
+
+def test_reference_height_on_a_profile_that_never_had_heights_is_as_before(drawn):
+    st, p, dock, source, _told = drawn
+    _take(dock, source)
+    _draw(dock.interp, [(20.0, -3.0), (25.0, -3.0)])
+    assert st.profile(p.id).metadata.get("local_pieces") is True
+    dock.set_reference_height(20.0, 50.0)
+    assert [v[1] for v in _pieces(st, p.id)[0].vertices] == pytest.approx([47.0, 47.0])
+    dock.interp.undo.stack.undo()
+    assert [v[1] for v in _pieces(st, p.id)[0].vertices] == pytest.approx([-3.0, -3.0])
+    assert st.profile(p.id).metadata.get("local_pieces") is True

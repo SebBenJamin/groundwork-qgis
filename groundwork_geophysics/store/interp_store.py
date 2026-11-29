@@ -166,11 +166,12 @@ class InterpStoreMixin:
                 self._delete_where(ds.GetLayerByName("interp_features"), f"id = {_q(fid)}")
 
     def shift_pieces(self, version_id: str, profile_id: str, dz: float, *,
-                     profile=None) -> int:
-        """Move every piece of ``version_id`` on ``profile_id`` up by ``dz`` metres (a
-        reference-height change); returns how many. ``profile`` (a ``Profile``), when given,
-        is saved in the same transaction. The caller rebuilds the derived layers."""
-        return self._rewrite_pieces(version_id, profile_id, lambda s, z: z + dz, profile)
+                     profile=None, ids=None) -> int:
+        """Move every piece of ``version_id`` on ``profile_id`` (only those with an id in
+        ``ids`` when given) up by ``dz`` metres (a reference-height change); returns how
+        many. ``profile`` (a ``Profile``), when given, is saved in the same transaction. The
+        caller rebuilds the derived layers."""
+        return self._rewrite_pieces(version_id, profile_id, lambda s, z: z + dz, profile, ids)
 
     def rehang_pieces(self, version_id: str, profile_id: str, old: tuple, new: tuple, *,
                       profile=None, ids=None) -> int:

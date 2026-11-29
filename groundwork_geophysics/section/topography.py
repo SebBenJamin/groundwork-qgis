@@ -207,6 +207,16 @@ LOCAL_PIECE_IDS = "local_piece_ids"
 KEPT_LOCAL = "kept_local"
 
 
+#: the profile metadata that says how its interpretation hangs on the ground
+GROUND_KEYS = (INTERP_GROUND, "local_pieces", LOCAL_PIECE_IDS, KEPT_LOCAL)
+
+
+def ground_keys(metadata: dict) -> dict:
+    """A copy of ``GROUND_KEYS`` of ``metadata`` (None for a missing one)."""
+    import copy
+    return {k: copy.deepcopy((metadata or {}).get(k)) for k in GROUND_KEYS}
+
+
 def waits_to_settle(metadata: dict) -> bool:
     """Whether pieces of the profile drawn without heights wait for real heights."""
     meta = metadata or {}
