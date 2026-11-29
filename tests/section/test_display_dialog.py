@@ -734,7 +734,8 @@ def test_a_fill_has_its_gap_row_with_auto_as_the_empty_state(qgis_app, store_wit
     try:
         assert not model.gap_spin.isVisibleTo(model)
         assert model.fade_check.text() == "Fade where coverage is low"
-        assert model.mode_combo.itemText(model.mode_combo.findData("cells")) ==             "Cells (as inverted)"
+        cells = model.mode_combo.itemText(model.mode_combo.findData("cells"))
+        assert cells == "Cells (as inverted)"
         assert model.style().fill_gap is None
     finally:
         model.close()

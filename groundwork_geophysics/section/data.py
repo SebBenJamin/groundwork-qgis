@@ -1455,7 +1455,12 @@ class SectionDataProvider:
         if setting is None:
             return None
         typed = self.style(d.id).fill_gap
-        gap = typed if typed is not None else             auto_gap(np.array([p.s for p in points])) if len(points) >= 2 else None
+        if typed is not None:
+            gap = typed
+        elif len(points) >= 2:
+            gap = auto_gap(np.array([p.s for p in points]))
+        else:
+            gap = None
         return FillFacts(layer_id, method_label(setting.method), len(points),
                          None if gap is None else float(gap), typed is not None)
 
