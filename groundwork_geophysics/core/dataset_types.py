@@ -76,7 +76,7 @@ def method_of(kinds, station_methods=()) -> str:
     for m in station_methods:
         if m:
             return m
-    kinds = list(kinds)
+    kinds = [k for k in kinds if not is_fill_kind(k)]     # a soundings fill has no stations
     for code in ("srt", "refl", "gpr"):
         if kinds and all(k.startswith(code + "_") for k in kinds):
             return code

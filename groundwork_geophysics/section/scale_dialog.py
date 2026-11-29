@@ -53,6 +53,7 @@ GAP_TIP = ("Neighbouring soundings up to this far apart are joined; farther ones
            "short stretch. Auto: three times the usual distance between the soundings")
 FILL_FADE_TEXT = "Fade below the depth of investigation"
 FILL_NO_DOI_TIP = "These soundings have no depth of investigation (DOI)"
+FILL_CELLS_TEXT = "Cells"
 LINE_WIDTH_TIP = ("Width of the labelled (major) lines; minor levels are drawn thinner by "
                   "the same ratio as before")
 
@@ -268,12 +269,14 @@ class DisplayDialog(ColorScaleDialog):
         if readings is None:
             form.setRowVisible(self.shown_combo, False)
         self.mode_combo = QComboBox()
-        for mode in (READINGS_MODES if readings is not None else DISPLAY_MODES):
-            self.mode_combo.addItem(MODE_TEXT[mode], mode)
-        self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(style.mode)))
-        form.addRow("Draw as", self.mode_combo)
         from ..core.dataset_types import is_fill_kind
         self._fill = is_fill_kind(layer.dataset.kind)
+        for mode in (READINGS_MODES if readings is not None else DISPLAY_MODES):
+            # a fill was never inverted: its blocks are plain cells
+            text = FILL_CELLS_TEXT if self._fill and mode == "cells" else MODE_TEXT[mode]
+            self.mode_combo.addItem(text, mode)
+        self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(style.mode)))
+        form.addRow("Draw as", self.mode_combo)
         self._build_gap(form, style)
         self.auto_cell = QCheckBox("Automatic")
         self.cell_spin = QDoubleSpinBox()
@@ -413,7 +416,16 @@ class DisplayDialog(ColorScaleDialog):
     def _build_gap(self, form, style) -> None:
         """"Fill gaps up to" (a soundings fill only): metres, cleared or 0 = Auto."""
         from qgis.gui import QgsDoubleSpinBox
-        self.gap_spin = QgsDoubleSpinBox()
+
+        class AutoSpin(QgsDoubleSpinBox):
+            def clear(self):
+                """The clear button: Auto, and say so at once (QGIS shows the special text
+                only once the box loses the focus)."""
+                super().clear()
+                if self.value() == self.minimum():
+                    self.lineEdit().setText(self.specialValueText())
+
+        self.gap_spin = AutoSpin()
         self.gap_spin.setObjectName("gap_spin")
         self.gap_spin.setRange(0.0, 1e6)
         self.gap_spin.setDecimals(2)                # never finer than a centimetre

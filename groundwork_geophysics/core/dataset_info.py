@@ -142,19 +142,22 @@ class FillFacts:
     layer_id: str           # the soundings' point layer
     method: str             # "TEM", "VES", the typed text, "Sounding"
     count: int              # soundings on the profile, not hidden
-    gap: float              # metres: neighbours up to this far apart are joined
+    gap: float | None       # metres: neighbours up to this far apart are joined; None:
+    #                         Auto with fewer than two soundings (no spacing to go by)
     typed: bool             # the gap was typed (else Auto)
 
 
 def fill_lines(set_name: str, facts: FillFacts) -> list[str]:
     """Dataset Info's lines of a fill: "Soundings · TEM", "12 soundings on this profile",
-    "Gaps filled up to 30 m (Auto)"."""
+    "Gaps filled up to 30 m (Auto)" (left out for Auto with fewer than two soundings)."""
     from .numbers import fmt_trim
     n = facts.count
-    return [f"{set_name} · {facts.method}" if set_name else facts.method,
-            f"{n} sounding{'' if n == 1 else 's'} on this profile",
-            f"Gaps filled up to {fmt_trim(facts.gap, 2)} m "
-            f"({'typed' if facts.typed else 'Auto'})"]
+    lines = [f"{set_name} · {facts.method}" if set_name else facts.method,
+             f"{n} sounding{'' if n == 1 else 's'} on this profile"]
+    if facts.gap is not None:
+        lines.append(f"Gaps filled up to {fmt_trim(facts.gap, 2)} m "
+                     f"({'typed' if facts.typed else 'Auto'})")
+    return lines
 
 
 def provenance_line(profile_name: str, d) -> str:

@@ -90,6 +90,10 @@ def test_sounding_fill_type():
     assert type_label(FILL_KIND) == "Soundings fill"
     assert is_fill_kind(FILL_KIND) and not is_fill_kind("ert_model")
     assert not is_trace_kind(FILL_KIND)
+    from groundwork_geophysics.core.dataset_types import method_of
+    for kind, method in (("srt_model", "srt"), ("refl_section", "refl"), ("gpr_section", "gpr")):
+        assert method_of([kind, FILL_KIND]) == method      # a fill keeps the method's words
+    assert method_of([FILL_KIND]) == "ert"
 
 
 def test_soundings_methods_on_a_station_set():

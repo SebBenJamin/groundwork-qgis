@@ -74,6 +74,7 @@ FILL_EXISTS = "This profile already has the fill of these soundings."
 FILL_TOO_FEW = ("Fewer than two soundings of this set are on this profile (within {distance} m "
                 "of the line, not hidden).")
 FILL_GONE = "The soundings this fill was made from are no longer in the project."
+FILL_NO_LAYERS = "The soundings of this set on this profile have no usable layers."
 #: ``Dataset.reader`` of a fill (nothing is read: the provider builds it)
 FILL_READER = "soundings_fill"
 
@@ -1430,6 +1431,10 @@ class SectionDataProvider:
         mesh = fill_mesh(columns, self.style(d.id).fill_gap, d.quantity or "resistivity",
                          d.unit or "ohm.m")
         if mesh is None:
+            # a removed layer table gives no soundings at all (the gatherer logs why)
+            table = setting.log_layer_id
+            if table and self.layer_exists is not None and not self.layer_exists(table):
+                return _Failed(FILL_NO_LAYERS)
             return _Failed(FILL_TOO_FEW.format(distance=fmt_trim(setting.distance, 2)))
         return mesh, "depth" if local else "elevation"
 
@@ -1443,9 +1448,9 @@ class SectionDataProvider:
         if setting is None:
             return None
         typed = self.style(d.id).fill_gap
-        gap = typed if typed is not None else auto_gap(np.array([p.s for p in points]))
-        return FillFacts(layer_id, method_label(setting.method), len(points), float(gap),
-                         typed is not None)
+        gap = typed if typed is not None else             auto_gap(np.array([p.s for p in points])) if len(points) >= 2 else None
+        return FillFacts(layer_id, method_label(setting.method), len(points),
+                         None if gap is None else float(gap), typed is not None)
 
     # -- layers ----------------------------------------------------------------------------
     def source_path(self, d: Dataset) -> str:

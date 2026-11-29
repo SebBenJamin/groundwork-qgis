@@ -48,7 +48,7 @@ def test_fill_joins_neighbours_and_respects_the_gap():
     c = [FillColumn(s, 0.0, 100.0 + s / 10, np.array([0.0, 2]), np.array([10.0, 50]), 6.0, None)
          for s in (0.0, 10.0, 20.0, 100.0)]
     m = fill_mesh(c, None)                       # auto gap = 30: the last column stands alone
-    assert m.coverage is None and len(m.values) == 4 * 2 * 2
+    assert m.coverage is None and len(m.values) == 4 * 2 * 2 * 3      # bands, core, band
     xs = m.vertices[:, 0]
     assert xs.min() == pytest.approx(-5.0) and xs.max() == pytest.approx(105.0)
     assert not ((xs > 25.0 + 1e-9) & (xs < 95.0 - 1e-9)).any()          # nothing drawn in the gap
@@ -64,3 +64,19 @@ def test_fill_carries_the_doi_as_coverage_and_drops_doubles():
     m = fill_mesh([a, far, b], None)
     assert 999.0 not in m.values and m.coverage_cut == 0.5
     assert sorted(set(m.coverage)) == [0.0, 1.0]
+
+
+def test_a_smooth_field_of_the_fill_keeps_each_layers_own_value():
+    """Linear gridding averages cell values onto the corners: the band rows keep the blend
+    at the layer boundaries, so a layer's core shows its own value (300 between 30 and 50)."""
+    from groundwork_geophysics.core.gridding import grid_model
+    tops, values = np.array([0.0, 2.0, 6.0]), np.array([30.0, 300.0, 50.0])
+    c = [FillColumn(s, 0.0, 100.0, tops, values, 12.0, None) for s in (0.0, 10.0, 20.0)]
+    m = fill_mesh(c, None)
+    g = grid_model(m, None, (201, 241), log=True)
+    for s in (10.0, 15.0):                       # at a sounding, half-way to its neighbour
+        i = int(np.argmin(np.abs(g.s - s)))
+        for depth, value in ((1.0, 30.0), (4.0, 300.0), (9.0, 50.0)):
+            j = int(np.argmin(np.abs(g.z - (100.0 - depth))))
+            assert g.values[j, i] == pytest.approx(value, rel=1e-6)
+    assert m.value_at(15.0, 100.0 - 1.95) == 30.0 and m.value_at(15.0, 100.0 - 2.05) == 300.0

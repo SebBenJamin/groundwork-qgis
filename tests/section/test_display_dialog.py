@@ -721,6 +721,9 @@ def test_a_fill_has_its_gap_row_with_auto_as_the_empty_state(qgis_app, store_wit
         spin.setValue(12.5)
         spin.clear()                            # the clear button: back to Auto
         assert spin.value() == spin.clearValue() == 0.0 and dlg.style().fill_gap is None
+        assert spin.text() == "Auto"
+        cells = dlg.mode_combo.itemText(dlg.mode_combo.findData("cells"))
+        assert cells == "Cells"
         assert dlg.fade_check.text() == "Fade below the depth of investigation"
         assert dlg.coverage_group.isEnabled() and not dlg.threshold_spin.isVisibleTo(dlg)
     finally:
@@ -731,6 +734,7 @@ def test_a_fill_has_its_gap_row_with_auto_as_the_empty_state(qgis_app, store_wit
     try:
         assert not model.gap_spin.isVisibleTo(model)
         assert model.fade_check.text() == "Fade where coverage is low"
+        assert model.mode_combo.itemText(model.mode_combo.findData("cells")) ==             "Cells (as inverted)"
         assert model.style().fill_gap is None
     finally:
         model.close()

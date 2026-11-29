@@ -14,6 +14,9 @@ from .section_mesh import SectionMesh
 
 METHODS = (("TEM", "tem"), ("VES", "ves"))
 DOUBLE_TOL = 0.01       # metres: columns closer than this along the line stand at one place
+#: a fill layer's top and bottom bands: this share of its thickness, at most this many metres
+BAND_SHARE = 0.1
+BAND_MAX = 0.5
 
 
 @dataclass(frozen=True, eq=False)
@@ -212,8 +215,11 @@ def fill_mesh(columns: list[FillColumn], gap: float | None, quantity="resistivit
 
     Neighbours no farther apart than ``gap`` (None: ``auto_gap``) meet at their midpoint,
     whose top is the mean of their two tops; a side without a joined neighbour reaches
-    min(gap, median spacing) / 2 out, with a flat top. Each layer is one quad per side, its
-    edges at constant depth below the top line. ``coverage`` is 1 above a column's DOI (or
+    min(gap, median spacing) / 2 out, with a flat top. Each layer is three quads per side,
+    their edges at constant depth below the top line: a thin band at its top and at its bottom
+    (``BAND_SHARE`` of its thickness, at most ``BAND_MAX`` m) around a core, so that a smooth
+    field (cell values averaged onto the corners) blends layers only inside the bands and
+    the core keeps the layer's own value. ``coverage`` is 1 above a column's DOI (or
     everywhere when it has none) and 0 below; None when no column has a DOI."""
     cols = _singles([c for c in columns if _usable(c)])
     if len(cols) < 2:
@@ -240,6 +246,11 @@ def fill_mesh(columns: list[FillColumn], gap: float | None, quantity="resistivit
     has_doi = [c.doi is not None and np.isfinite(c.doi) for c in cols]
     doi = np.array([c.doi if ok else np.inf for c, ok in zip(cols, has_doi)], dtype=float)
     cover = np.where(0.5 * (d_top + d_bot) < doi[col], 1.0, 0.0)
+    # every layer as top band, core, bottom band (same value and coverage)
+    band = np.minimum(BAND_SHARE * (d_bot - d_top), BAND_MAX)
+    d_top, d_bot = (np.column_stack([d_top, d_top + band, d_bot - band]).ravel(),
+                    np.column_stack([d_top + band, d_bot - band, d_bot]).ravel())
+    col, vals, cover = (np.repeat(a, 3) for a in (col, vals, cover))
 
     # left half (left edge -> column) and right half (column -> right edge) of every layer,
     # cells ordered by column, then side, then layer

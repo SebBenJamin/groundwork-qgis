@@ -22,14 +22,15 @@ def _sounding(s, values=(10.0, 100.0), tops=(0.0, 5.0), z_top=None, bottom=12.0,
 class _Source:
     """A context source handing out ``points`` with one sounding entry ("pts", TEM)."""
 
-    def __init__(self, points, distance=25.0):
-        self.points, self.distance = list(points), distance
+    def __init__(self, points, distance=25.0, table="tbl"):
+        self.points, self.distance, self.table = list(points), distance, table
 
     def __call__(self, profile):
         from groundwork_geophysics.core.context import ContextItems
         from groundwork_geophysics.core.context_settings import SoundingSetting
         return ContextItems(points=list(self.points), sounding_views={
-            0: SoundingSetting("pts", method="tem", distance=self.distance)})
+            0: SoundingSetting("pts", method="tem", distance=self.distance,
+                               log_layer_id=self.table)})
 
 
 def _two():
@@ -378,3 +379,41 @@ def test_the_column_menu_adds_the_fill_once(qgis_app, dock, monkeypatch):
     dock._ctx = (_Source(pts)(None), None)
     assert dock.handle_right_click(10.0, 99.0, None)
     assert shown[-1][1] == (FILL_TEXT, False, FILL_EXISTS)
+
+
+def test_a_removed_layer_table_says_the_soundings_have_no_usable_layers(prov):
+    prov, p = prov
+    prov.add_fill(p.id, "pts")
+    prov.layer_exists = lambda layer_id: layer_id != "tbl"
+    prov.context_source = _Source([])           # the gatherer drops them, logging why
+    assert _fill_layer(prov, p.id).error == ("The soundings of this set on this profile have "
+                                             "no usable layers.")
+
+
+def test_info_says_no_auto_gap_with_fewer_than_two_soundings(prov):
+    from groundwork_geophysics.core.dataset_info import fill_lines
+    prov, p = prov
+    d = prov.add_fill(p.id, "pts")
+    prov.set_boreholes_hidden(p.id, [("pts", "S30")], True)
+    facts = prov.fill_facts(d)
+    assert facts.gap is None
+    assert fill_lines("Soundings", facts) == ["Soundings · TEM", "1 sounding on this profile"]
+
+
+def test_the_3d_view_follows_a_gap_edit_and_a_hidden_sounding(prov):
+    """The 3D layers are refilled on ``on_change`` (a redraw fires it too) and rebuild a
+    model whose signature changed: the fill's changes reach it."""
+    from dataclasses import replace
+
+    from groundwork_geophysics.ui.view3d_layers import _signature
+    prov, p = prov
+    prov.context_source = _Source(_two() + [_sounding(45.0, values=(30.0, 300.0))])
+    d = prov.add_fill(p.id, "pts")
+    calls = []
+    prov.on_change.append(lambda: calls.append(1))
+    seen = {_signature(_fill_layer(prov, p.id), p)}
+    prov.set_style(d.id, replace(prov.style(d.id), fill_gap=5.0))
+    seen.add(_signature(_fill_layer(prov, p.id), p))
+    prov.set_boreholes_hidden(p.id, [("pts", "S45")], True)
+    seen.add(_signature(_fill_layer(prov, p.id), p))
+    assert len(calls) == 2 and len(seen) == 3
