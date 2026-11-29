@@ -413,7 +413,10 @@ class InterpController(QObject):
             return
         edited.author = edited.author or feature.author
         piece.feature_id = edited.id
-        self.undo.push("Add piece", (None, None), (edited, piece))     # saves it (redo)
+        # whether it was drawn without heights is recorded now and carried by the step: an
+        # undo or redo restores it, never works it out from the profile as it is then
+        self.undo.push("Add piece", (None, None, None),
+                       (edited, piece, self._drawn_without_heights(profile_id)))
 
     def changed(self, _version_id: str | None = None) -> None:
         """Rebuild the derived layers from the current version (map and 3D never show a
@@ -451,7 +454,21 @@ class InterpController(QObject):
 
     def delete_piece(self, piece) -> None:
         self.dock.provider.store._writable(piece.version_id)
-        self.undo.push("Delete piece", (self._feature(piece), piece), (None, None))
+        self.undo.push("Delete piece", (self._feature(piece), piece, self._waits(piece)),
+                       (None, None, None))
+
+    def _drawn_without_heights(self, profile_id: str) -> bool:
+        """Whether a piece drawn now on ``profile_id`` is drawn without real heights (in
+        depth below a local or referenced local surface)."""
+        from .topography import LOCAL_KINDS
+        surface = self.dock.provider.surface(profile_id)
+        return surface is not None and surface.kind in LOCAL_KINDS
+
+    def _waits(self, piece) -> bool:
+        """Whether ``piece`` was drawn without heights and waits to settle (as recorded)."""
+        from .topography import LOCAL_PIECE_IDS
+        meta = self.dock.provider.store.profile(piece.profile_id).metadata
+        return bool(meta.get("local_pieces")) or piece.id in (meta.get(LOCAL_PIECE_IDS) or ())
 
     @staticmethod
     def _names_on_profile(store, version_id: str, profile_id, exclude=None) -> set[str]:
@@ -479,28 +496,67 @@ class InterpController(QObject):
     def _apply(self, state: tuple, other: tuple) -> None:
         import copy
         store = self.dock.provider.store
-        feat, piece = state
-        _ofeat, opiece = other
+        feat, piece, *flag = state
+        _ofeat, opiece, *_oflag = other
         version = (piece or feat or opiece or _ofeat).version_id
         if piece is None and opiece is not None:
             store.delete_piece(opiece.id)
+            self._mark_piece(opiece.profile_id, opiece.id, None)
         if feat is not None:
             store.save_feature(copy.deepcopy(feat))
         if piece is not None:
             store.save_piece(copy.deepcopy(piece))
-            self._mark_local(piece.profile_id, piece.id if opiece is None else None)
+            if flag and flag[0] is not None:    # drawn, or brought back: as recorded
+                self._mark_piece(piece.profile_id, piece.id, flag[0])
+            else:
+                self._mark_local(piece.profile_id)
         self.changed(version)
 
-    def _mark_local(self, profile_id: str, new_piece: str | None = None) -> None:
+    def _mark_piece(self, profile_id: str, piece_id: str, without_heights) -> None:
+        """Record for ``piece_id`` whether it was drawn without heights (True), at
+        elevations (False) or is gone (None): a piece drawn without heights on a profile
+        that never had a remembered real ground marks the whole profile to settle; once a
+        real ground is remembered it alone is listed to settle onto it. A piece at
+        elevations is never listed; with no remembered ground yet, it remembers the current
+        real one."""
+        from .topography import INTERP_GROUND, LOCAL_PIECE_IDS, ground_record
+        prov = self.dock.provider
+        try:
+            profile = prov.store.profile(profile_id)
+        except KeyError:
+            return
+        meta = profile.metadata
+        ids = list(meta.get(LOCAL_PIECE_IDS) or [])
+        before = (meta.get("local_pieces"), list(ids), meta.get(INTERP_GROUND))
+        if piece_id in ids and without_heights is not True:
+            ids.remove(piece_id)
+        if without_heights is True and not meta.get("local_pieces"):
+            if INTERP_GROUND not in meta:
+                meta["local_pieces"] = True
+            elif piece_id not in ids:
+                ids.append(piece_id)
+        if without_heights is False and INTERP_GROUND not in meta \
+                and not meta.get("local_pieces"):
+            surface = prov.surface(profile_id)
+            if surface is not None and not surface.local:
+                meta[INTERP_GROUND] = ground_record(surface.line)
+        if ids:
+            meta[LOCAL_PIECE_IDS] = ids
+        else:
+            meta.pop(LOCAL_PIECE_IDS, None)
+        if (meta.get("local_pieces"), ids, meta.get(INTERP_GROUND)) != before:
+            prov.store.save_profile(profile)
+
+    def _mark_local(self, profile_id: str) -> None:
         """A piece saved on a profile without real heights (a local or referenced local
         section) marks the profile, so the pieces are re-hung once real heights arrive
         (``SectionDataProvider.settle_local_interpretation``); a piece saved on real heights
         remembers the ground the interpretation hangs on when none is. Once a real ground is
-        remembered, a ``new_piece`` drawn without heights alone waits to settle onto it; any
-        other change of ground is the user's to decide (``follow_ground`` /
+        remembered nothing changes here (a drawn piece is recorded by ``_mark_piece``; any
+        other change of ground is the user's to decide: ``follow_ground`` /
         ``keep_elevations``). The provider's surface is the one worked out for drawing (no
         placement per save)."""
-        from .topography import INTERP_GROUND, LOCAL_KINDS, LOCAL_PIECE_IDS, ground_record
+        from .topography import INTERP_GROUND, LOCAL_KINDS, ground_record
         prov = self.dock.provider
         try:
             profile = prov.store.profile(profile_id)
@@ -509,21 +565,15 @@ class InterpController(QObject):
         meta = profile.metadata
         if meta.get("local_pieces"):
             return
-        remembered = INTERP_GROUND in meta
-        if remembered and new_piece is None:
+        if INTERP_GROUND in meta:
             return
         surface = prov.surface(profile_id)
         if surface is None:
             return
         if surface.kind in LOCAL_KINDS:
-            if not remembered:
-                meta["local_pieces"] = True
-            else:
-                meta[LOCAL_PIECE_IDS] = list(meta.get(LOCAL_PIECE_IDS) or []) + [new_piece]
-        elif not remembered:
-            meta[INTERP_GROUND] = ground_record(surface.line)
+            meta["local_pieces"] = True
         else:
-            return
+            meta[INTERP_GROUND] = ground_record(surface.line)
         prov.store.save_profile(profile)
 
     # -- the ground line changed under the interpretation -----------------------------------

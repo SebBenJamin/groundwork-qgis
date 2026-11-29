@@ -269,3 +269,43 @@ def test_an_older_project_remembers_its_ground_silently(tmp_path, make_dock,
     assert st.profile(p.id).metadata["interp_ground"]["z"][0] == pytest.approx(100.0)
     assert "ground line changed" not in dock.info_text()
     assert dock.provider.ground_change(p.id) is None
+
+
+def _take(dock, source):
+    kept = list(source.points)
+    source.points = []
+    dock.provider.notify_changed()
+    dock._refresh_now()
+    return kept
+
+
+def _give(dock, source, points):
+    source.points = list(points)
+    dock.provider.notify_changed()
+    dock._refresh_now()
+
+
+def test_undo_of_a_delete_restores_a_piece_at_its_elevations(drawn):
+    # round 2, finding 1: the restored piece was taken for one drawn without heights and
+    # lifted by the whole height once heights returned
+    st, p, dock, source, _told = drawn
+    ctl = dock.interp
+    _draw(ctl, [(20.0, 205.0), (25.0, 205.0)])
+    kept = _take(dock, source)
+    ctl.delete_piece(_pieces(st, p.id)[0])
+    assert _pieces(st, p.id) == []
+    ctl.undo.stack.undo()
+    _give(dock, source, kept)
+    assert [v[1] for v in _pieces(st, p.id)[0].vertices] == pytest.approx([205.0, 205.0])
+    assert dock.provider.ground_change(p.id) is None
+
+
+def test_redo_of_a_draw_made_on_heights_keeps_its_elevations(drawn):
+    st, p, dock, source, _told = drawn
+    ctl = dock.interp
+    _draw(ctl, [(20.0, 205.0), (25.0, 205.0)])
+    ctl.undo.stack.undo()
+    kept = _take(dock, source)
+    ctl.undo.stack.redo()
+    _give(dock, source, kept)
+    assert [v[1] for v in _pieces(st, p.id)[0].vertices] == pytest.approx([205.0, 205.0])
