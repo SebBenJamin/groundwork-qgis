@@ -815,6 +815,7 @@ class SectionDock(QDockWidget):
         """Say which electrodes the section shows, that a local section is in depth, and
         that the ground line comes from the soundings' elevations when it does."""
         parts = []
+        change = None
         if self.provider is not None and self._profile is not None:
             pid = self._profile.id
             found = self.provider.electrodes(pid)
@@ -828,14 +829,15 @@ class SectionDock(QDockWidget):
                 parts.append(LOCAL_INFO)
             elif note := self.provider.ground_note(pid):
                 parts.append(note)
-            try:
-                change = self.provider.ground_change(pid)
+            try:                                # not while a frozen version is shown
+                if getattr(self, "interp", None) is None or self.interp.writable():
+                    change = self.provider.ground_change(pid)
             except Exception:                   # a note must never break the panel
                 change = None
             if change is not None:
                 parts.append(GROUND_CHANGED.format(x=fmt_trim(change, 2)))
         if getattr(self, "interp", None) is not None:
-            self.interp.refresh_ground()
+            self.interp.refresh_ground(change)
         self._info_parts = parts
         self._show_info()
 

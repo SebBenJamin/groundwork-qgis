@@ -375,3 +375,32 @@ def test_after_every_piece_was_deleted_a_new_one_starts_from_the_ground_it_sees(
     _draw(ctl, [(20.0, 205.0), (25.0, 205.0)])
     assert dock.provider.ground_change(p.id) is None
     assert [v[1] for v in _pieces(st, p.id)[0].vertices] == [205.0, 205.0]
+
+
+TOOL_STOPPED = ("The ground line changed: choose Follow the New Ground Line or Keep Elevations "
+                "in the Interpretation menu before drawing on.")
+
+
+def test_an_active_tool_is_stopped_when_the_ground_changes(drawn):
+    st, p, dock, source, told = drawn
+    ctl = dock.interp
+    _draw(ctl, [(20.0, 205.0), (25.0, 205.0)])
+    ctl.start("line")
+    assert ctl.tool is not None
+    _changed(dock, source, 0, 215.0)                      # edited in QGIS meanwhile
+    assert ctl.tool is None and ctl.buttons["pan"].isChecked()
+    assert told[-1] == TOOL_STOPPED
+
+
+def test_a_save_while_the_ground_changed_asks_and_cancel_saves_nothing(drawn):
+    st, p, dock, source, _told = drawn
+    ctl = dock.interp
+    _draw(ctl, [(20.0, 205.0), (25.0, 205.0)])
+    _changed(dock, source, 0, 215.0)
+    asked = []
+    ctl.ask_ground = lambda change: asked.append(change) or None
+    _draw(ctl, [(30.0, 200.0), (35.0, 200.0)])
+    assert asked and len(_pieces(st, p.id)) == 1
+    ctl.ask_ground = lambda change: "keep"
+    _draw(ctl, [(30.0, 200.0), (35.0, 200.0)])
+    assert len(_pieces(st, p.id)) == 2

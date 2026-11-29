@@ -40,6 +40,8 @@ GROUND_QUESTION = ("The ground line of this profile changed since its interpreta
 FOLLOWED = "{n} interpretation pieces moved with the ground line (by up to {x} m)."
 FOLLOWED_ONE = "1 interpretation piece moved with the ground line (by up to {x} m)."
 KEPT = "The interpretation keeps its elevations."
+TOOL_STOPPED = ("The ground line changed: choose Follow the New Ground Line or Keep Elevations "
+                "in the Interpretation menu before drawing on.")
 TOOLS = (("pan", "Pan"), ("line", "Line"), ("polygon", "Polygon"), ("point", "Point"),
          ("edit", "Edit"), ("note", "Note"))
 #: QGIS theme icons of the row's buttons (the text is the fallback and the tooltip)
@@ -400,6 +402,8 @@ class InterpController(QObject):
         profile_id = self.dock.current_profile_id()
         if profile_id is None:
             return
+        if self.decide_ground() is None:        # the ground changed under it: cancelled
+            return
         store.ensure_interpretation()
         version = store.current_version()
         dataset, dversion = self._based_on(profile_id)
@@ -609,11 +613,19 @@ class InterpController(QObject):
         except Exception:                       # still being built, or a broken layer: it
             return None                         # must not block drawing
 
-    def refresh_ground(self) -> None:
-        """The two ground commands are enabled only while there is something to decide."""
+    def refresh_ground(self, change=False) -> None:
+        """The two ground commands are enabled only while there is something to decide
+        (``change``: ``ground_change`` as already worked out). A drawing or edit tool active
+        when the ground changes is stopped, with a message: nothing is drawn on a ground the
+        interpretation does not hang on until the user decided."""
         if "follow_ground" not in self.buttons:
             return
-        on = self.ground_change() is not None and self.writable()
+        if change is False:
+            change = self.ground_change()
+        on = change is not None and self.writable()
+        if on and isinstance(self.tool, (DrawTool, EditTool)):
+            self.stop()
+            self.notify(TOOL_STOPPED)
         for key, tip in (("follow_ground", FOLLOW_TIP), ("keep_elevations", KEEP_TIP)):
             self.buttons[key].setEnabled(on)
             self.buttons[key].setToolTip(tip if on else NO_GROUND_CHANGE_TIP)
