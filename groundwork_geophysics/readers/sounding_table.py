@@ -82,6 +82,64 @@ def table_columns(path, delimiter: str | None = None) -> list[str]:
     return _load(Path(path), delimiter).names
 
 
+def table_preview(path, rows: int = 5) -> tuple[list[str], list[list[str]], bool]:
+    """(column names, the first ``rows`` rows, whether commas are decimal points)."""
+    table = _load(Path(path), None)
+    return table.names, table.rows[:rows], table.decimal_comma
+
+
+NOT_TEXT = "not a text file"
+NOT_TABLE = "not a table of soundings"
+_SNIFF_BYTES = 65536
+_HEADER_LINES = 20
+
+
+def _sniffed_text(raw: bytes) -> str | None:
+    """The start of a file as text, None when it holds NUL bytes or does not decode."""
+    if b"\0" in raw:
+        return None
+    for cut in range(4):                        # the read may end inside a character
+        try:
+            return raw[:len(raw) - cut].decode("utf-8-sig")
+        except UnicodeDecodeError:
+            continue
+    try:
+        return raw.decode("cp1252")
+    except UnicodeDecodeError:
+        return None
+
+
+def table_problem(path) -> str | None:
+    """Why the file cannot be a table of soundings (``NOT_TEXT``, ``NOT_TABLE``), else None:
+    a table has a line of column names and, below it, at least two rows of numbers with the
+    same number of cells."""
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(_SNIFF_BYTES)
+    except OSError:
+        return NOT_TEXT
+    text = _sniffed_text(raw)
+    if text is None:
+        return NOT_TEXT
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return NOT_TABLE
+    delim = _detect(list(enumerate(lines)))
+    decimal = delim != ","
+    cells = [_split(s, delim) for s in lines]
+
+    def numbers(c):
+        return sum(np.isfinite(_number(x, decimal)) for x in c)
+    for at, header in enumerate(cells[:_HEADER_LINES]):
+        if len(header) < 2 or numbers(header) * 2 >= len(header):
+            continue
+        counts = Counter(len(c) for c in cells[at + 1:]
+                         if 2 <= len(c) <= len(header) and numbers(c) * 2 >= len(c))
+        if counts and max(counts.values()) >= 2:
+            return None
+    return NOT_TABLE
+
+
 def _column(table: _Table, name: str | None, fname: str) -> int | None:
     if name is None:
         return None
@@ -239,35 +297,55 @@ class SoundingTableReader(SoundingReader):
         return SoundingFile(soundings, skipped=skipped)
 
 
-def _key(name: str) -> str:
-    m = re.match(r"[A-Za-z]+|#", name.strip())
-    return m.group(0).casefold() if m else ""
+_UNIT = re.compile(r"\[[^\]]*\]|\([^)]*\)")
+_WORD = re.compile(r"[^\W\d_]+")
+
+
+def _words(name: str) -> list[str]:
+    """The name's words in lower case, a unit in brackets left out ("Tiefe von [m]" ->
+    ["tiefe", "von"])."""
+    return [w.casefold() for w in _WORD.findall(_UNIT.sub(" ", name))]
 
 
 def _is_numbered(name: str) -> bool:
-    return bool(re.search(r"\d", name.strip()[len(_key(name)):]))
+    """Whether a layer number follows the name's first word ("Rho_2", "Thk 1")."""
+    m = _WORD.search(name)
+    return bool(m and re.search(r"\d", name[m.end():]))
 
 
-_GUESS = {"value": ("res", "rho", "resistivity"), "thickness": ("thk", "thickness"),
-          "depth": ("dep", "depth"), "top": ("top",), "id": ("station", "name", "id"),
-          "x": ("x", "easting"), "y": ("y", "northing"), "elevation": ("elevation",),
-          "doi": ("doi",)}
+#: per option, the column names (as words) that propose it, English and German
+_GUESS = {"value": ("res", "rho", "resistivity", "widerstand", "spez widerstand"),
+          "thickness": ("thk", "thickness", "mächtigkeit", "maechtigkeit", "dicke"),
+          "depth": ("dep", "depth"), "top": ("top", "oben", "tiefe von"),
+          "bottom": ("bottom", "unten", "tiefe bis"),
+          "id": ("station", "name", "id", "sondierung", "punkt"),
+          "x": ("x", "easting", "rechtswert", "ostwert"),
+          "y": ("y", "northing", "hochwert", "nordwert"),
+          "elevation": ("elevation", "höhe", "hoehe", "gelände"), "doi": ("doi",)}
+
+
+def _fits(name: str, kind: str) -> bool:
+    words = _words(name)
+    return any(words[:len(p.split())] == p.split() for p in _GUESS[kind])
 
 
 def guess_table(path) -> dict:
-    """A proposal for the reader's options from the header names: ``Res``/``Rho``/
-    ``Resistivity`` the resistivity, ``Thk``/``Thickness`` the thickness, ``Dep``/``Depth``
-    the bottom depth (when there is no thickness), ``Station``/``Name``/``ID`` the sounding,
-    ``X``/``Easting``, ``Y``/``Northing``, ``Elevation``, ``DOI``; ``#``/``Layer`` and
-    uncertainty (``STD``) columns are not used. Numbered resistivity columns (two or more)
-    propose one row per sounding. None for an option nothing fits."""
+    """A proposal for the reader's options from the header names (English or German):
+    ``Res``/``Rho``/``Resistivity``/``Widerstand`` the resistivity, ``Thk``/``Thickness``/
+    ``Mächtigkeit`` the thickness, ``Bottom``/``Unten``/``Tiefe bis``, else ``Dep``/``Depth``
+    the bottom depth, ``Top``/``Oben``/``Tiefe von`` the top (each only without the one
+    before), ``Station``/``Name``/``ID``/``Sondierung``/``Punkt`` the sounding, ``X``/
+    ``Easting``/``Rechtswert``, ``Y``/``Northing``/``Hochwert``, ``Elevation``/``Höhe``,
+    ``DOI``; a unit in brackets is ignored; ``#``/``Layer`` and uncertainty (``STD``) columns
+    are not used. Numbered resistivity columns (two or more) propose one row per sounding.
+    None for an option nothing fits."""
     names = [n for n in table_columns(path) if "std" not in n.casefold()]
 
     def first(kind: str, numbered: bool | None = None) -> str | None:
-        return next((n for n in names if _key(n) in _GUESS[kind]
+        return next((n for n in names if _fits(n, kind)
                      and (numbered is None or _is_numbered(n) == numbered)), None)
 
-    numbered_values = [n for n in names if _key(n) in _GUESS["value"] and _is_numbered(n)]
+    numbered_values = [n for n in names if _fits(n, "value") and _is_numbered(n)]
     if len(numbered_values) >= 2:
         thickness = first("thickness", True)
         return {"layout": "per_sounding", "delimiter": None, "name": first("id"),
@@ -276,7 +354,7 @@ def guess_table(path) -> dict:
                 "first_thickness": thickness,
                 "first_top": None if thickness else first("top", True)}
     thickness = first("thickness")
-    bottom = None if thickness else first("depth")
+    bottom = None if thickness else first("bottom") or first("depth")
     return {"layout": "per_layer", "delimiter": None, "id": first("id"),
             "value": first("value"), "thickness": thickness,
             "top": None if thickness or bottom else first("top"), "bottom": bottom,

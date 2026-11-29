@@ -173,7 +173,8 @@ class WorkbenchXyzReader(SoundingReader):
                 return True
             first = first[1:]                  # a column line marked with "/", no header
         kinds = [k[0] for k in map(_layer_column, _columns(first)) if k]
-        return kinds.count("RHO") >= 2 and any(k in ("DEP_TOP", "DEP_BOT", "THK") for k in kinds)
+        return (kinds.count("RHO") >= 2 or kinds.count("SIGMA") >= 2) and \
+            any(k in ("DEP_TOP", "DEP_BOT", "THK") for k in kinds)
 
     def read(self, path: Path, **options) -> SoundingFile:
         path = Path(path)

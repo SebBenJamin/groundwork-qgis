@@ -39,6 +39,13 @@ MENU_TITLE = NAME
 _ICON_DIR = Path(__file__).parent / "icons"
 
 
+def _not_points(store, project) -> set[str]:
+    """The layers never offered as the user's points: the plugin's own layers and the
+    soundings tables an import made (a section draws those as sounding columns)."""
+    from .ui.soundings_import import sounding_table_ids
+    return own_layer_ids(store, project) | sounding_table_ids(store, project)
+
+
 class WorkbenchPlugin:
     def __init__(self, iface):
         self.iface = iface
@@ -657,7 +664,7 @@ class WorkbenchPlugin:
             self._info("Open a 3D map view with View → 3D Map Views → New 3D Map View.")
             return
         if added is None:
-            self._info(f"{profile.name} has no model or boreholes to show in 3D.")
+            self._info(f"{profile.name} has no model, boreholes or soundings to show in 3D.")
         elif added:
             self._info(f"{profile.name} is now shown in 3D. Change what is shown in "
                        f"Groundwork → Show in 3D….")
@@ -899,7 +906,7 @@ class WorkbenchPlugin:
             return
         project = QgsProject.instance()
         dialog = ContextDialog(self.iface, project,
-                               exclude=own_layer_ids(self.store, project),
+                               exclude=_not_points(self.store, project),
                                current_boreholes=self._current_boreholes,
                                store_path=lambda: None if self.store is None
                                else self.store.path, store=lambda: self.store)

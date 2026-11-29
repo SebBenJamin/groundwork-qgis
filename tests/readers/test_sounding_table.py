@@ -175,3 +175,38 @@ def test_empty_rows_are_left_out(tmp_path):
     f = _read(p, layout="per_layer", id="Station", value="Res", thickness="Thk")
     assert [s.name for s in f.soundings] == ["S1", "S2"] and not f.skipped
     assert np.allclose(f.soundings[0].tops, TOPS_A) and np.allclose(f.soundings[1].values, B[0])
+
+
+def test_german_column_names_are_proposed(tmp_path):
+    p = tmp_path / "de.csv"
+    p.write_bytes("Sondierung;Rechtswert;Hochwert;Höhe [m];Oben [m];Unten [m];Widerstand [Ohmm]\r\n"
+                  "S1;3500000,5;5600000,2;210,3;0;2,5;100\r\n"
+                  "S1;3500000,5;5600000,2;210,3;2,5;;30\r\n".encode("cp1252"))
+    guess = guess_table(p)
+    assert guess == {"layout": "per_layer", "delimiter": None, "id": "Sondierung",
+                     "value": "Widerstand [Ohmm]", "thickness": None, "top": None,
+                     "bottom": "Unten [m]", "x": "Rechtswert", "y": "Hochwert",
+                     "elevation": "Höhe [m]"}
+    (s,) = _read(p, **guess).soundings
+    assert list(s.tops) == [0.0, 2.5] and list(s.values) == [100.0, 30.0] and s.x == 3500000.5
+    p2 = tmp_path / "de2.csv"
+    p2.write_text("Punkt;Ostwert;Nordwert;Tiefe von;Tiefe bis;Mächtigkeit;spez. Widerstand\n"
+                  "1;1;2;0;1;1;10\n1;1;2;1;;;20\n", encoding="utf-8")
+    guess = guess_table(p2)
+    assert (guess["id"], guess["x"], guess["y"], guess["thickness"], guess["value"]) == (
+        "Punkt", "Ostwert", "Nordwert", "Mächtigkeit", "spez. Widerstand")
+
+
+def test_only_a_text_table_with_rows_of_numbers_is_offered(tmp_path):
+    from groundwork_geophysics.readers.sounding_table import NOT_TABLE, NOT_TEXT, table_problem
+    zipped = tmp_path / "p.qgz"
+    zipped.write_bytes(b"PK\x03\x04\x14\x00\x00\x00\x08\x00" + bytes(range(256)))
+    readme = tmp_path / "Readme.txt"
+    readme.write_text("The files hold the smooth models of each sounding.\n"
+                      "Columns are explained in the dictionary.\n", encoding="utf-8")
+    ert = tmp_path / "line.dat"
+    ert.write_text("Line 1\n1.0\n1\n3\n0\n0\n1.5 1.0 1 100.2\n2.5 1.0 1 98.1\n3.5 1.0 1 97\n",
+                   encoding="utf-8")
+    assert table_problem(zipped) == NOT_TEXT
+    assert table_problem(readme) == NOT_TABLE and table_problem(ert) == NOT_TABLE
+    assert table_problem(layer_table(tmp_path / "t.csv", [A, B], names=["S1", "S2"])) is None

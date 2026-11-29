@@ -10,6 +10,7 @@ several soundings keep the names they hold."""
 from __future__ import annotations
 
 import math
+import re
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -24,6 +25,7 @@ from ..core import soundings as sounding_core
 from ..core.context_settings import ContextSettings, SoundingSetting
 from ..core.numbers import fmt_count, fmt_digits, fmt_trim
 from ..readers.sounding_base import detect_soundings, read_soundings, sounding_reader
+from ..readers.sounding_table import table_problem
 
 TABLE_READER = "sounding_table"
 TABLE_WORDS = "Table: assign the columns"
@@ -79,13 +81,10 @@ class FilesRead:
     refused: list
 
     def note_lines(self) -> list[str]:
-        """Plain lines for the dialog and ``read_files``: refused files, the readers' notes,
-        and the left-out soundings counted by reason."""
-        out = [message for _name, message in self.refused] + list(self.notes)
-        for reason, names in _by_reason(self.skipped).items():
-            n = len(names)
-            out.append(f"{fmt_count(n)} sounding{'' if n == 1 else 's'} left out: {reason}")
-        return out
+        """Plain lines for the dialog and ``read_files``: the files not read, the readers'
+        notes and each sounding the readers left out, with its reason."""
+        return ([message for _name, message in self.refused] + list(dict.fromkeys(self.notes))
+                + [f"{name}: {reason}" for name, reason in self.skipped])
 
 
 def _by_reason(pairs) -> dict[str, list[str]]:
@@ -97,13 +96,39 @@ def _by_reason(pairs) -> dict[str, list[str]]:
 
 def file_reader(path, reader: str | None = None, table_ready: bool = False) -> str | None:
     """The reader that reads ``path``: ``reader``, else the detected one, else the table
-    reader once its columns are assigned (``table_ready``), else None."""
+    reader once its columns are assigned (``table_ready``) for a file that can be a table,
+    else None."""
     if reader:
         return reader
     found = detect_soundings(path)
     if found:
         return found[0]
-    return TABLE_READER if table_ready else None
+    return TABLE_READER if table_ready and table_problem(path) is None else None
+
+
+def _reason(message: str, fname: str) -> str:
+    """A reader's message without the file name and the "no usable sounding" around it."""
+    text = message[len(fname) + 2:] if message.startswith(f"{fname}: ") else message
+    m = re.fullmatch(r"no usable sounding \((.*)\)", text)
+    return m.group(1) if m else text
+
+
+def file_line(path, refused: dict, table_ready: bool = False) -> tuple[str, bool]:
+    """The file's line in the import dialog's list and whether it will be read: its format
+    in the user's words, that a table's columns still need assigning, or why it is not read
+    ("not a text file", "not a table of soundings", a reader's reason); ``refused``: the
+    message of each file not read, by file name."""
+    path = Path(path)
+    name = file_reader(path, None, table_ready)
+    if name is None:
+        problem = table_problem(path)
+        return ((f"{path.name}: not read — {problem}", False) if problem
+                else (f"{path.name} – {TABLE_WORDS}", True))
+    message = refused.get(path.name)
+    words = sounding_reader(name).label
+    if message:
+        return f"{path.name} – {words}: not read — {_reason(message, path.name)}", False
+    return f"{path.name} – {words}", True
 
 
 def format_words(path, reader: str | None = None, table_ready: bool = False) -> str:
@@ -113,19 +138,22 @@ def format_words(path, reader: str | None = None, table_ready: bool = False) -> 
     return sounding_reader(name).label if name else TABLE_WORDS
 
 
-def read_all(files, reader: str | None = None, reader_options: dict | None = None
-             ) -> FilesRead:
+def read_all(files, reader: str | None = None, reader_options: dict | None = None,
+             strict: bool = True) -> FilesRead:
     """Read every file; one that cannot be read is named in ``refused`` and the others are
-    kept. Raises ValueError when no file gives a sounding, and ``DIFFERENT_CRS`` when the
-    files name two coordinate systems."""
+    kept. Raises ValueError when no file gives a sounding (unless ``strict`` is False: the
+    result then has none), and ``DIFFERENT_CRS`` when the files name two coordinate
+    systems."""
     options = dict(reader_options or {})
     soundings, skipped, notes, refused = [], [], [], []
     methods, crss, singles = [], [], []
     for path in (Path(p) for p in files):
         name = file_reader(path, reader, bool(options))
         if name is None:
-            refused.append((path.name, f"{path.name}: could not recognise the file as "
-                                       "sounding models; assign its columns"))
+            problem = table_problem(path)
+            refused.append((path.name, f"{path.name}: {problem}" if problem else
+                            f"{path.name}: could not recognise the file as sounding models; "
+                            "assign its columns"))
             continue
         try:
             got = read_soundings(path, name, **(options if name == TABLE_READER else {}))
@@ -140,7 +168,7 @@ def read_all(files, reader: str | None = None, reader_options: dict | None = Non
         notes += got.notes
         methods.append(got.method)
         crss.append(got.crs)
-    if not soundings:
+    if not soundings and strict:
         raise ValueError("; ".join(m for _n, m in refused) or "No sounding was found.")
     stems = sounding_core.names_from_stems([stem for _i, stem in singles])
     for (i, _stem), name in zip(singles, stems):
@@ -420,6 +448,22 @@ def _table_of(layer, store) -> str | None:
     except OSError:
         return None
     return name if same and name else None
+
+
+_SOUNDING_TABLE = re.compile(r"soundings(_\d+)?(_layers)?")
+
+
+def sounding_table_ids(store, project) -> set[str]:
+    """Ids of the project's layers that are soundings tables an import made in the
+    Groundwork project: the plugin's own layers, never offered as the user's points."""
+    if store is None:
+        return set()
+    out = set()
+    for layer in project.mapLayers().values():
+        name = _table_of(layer, store) if isinstance(layer, QgsVectorLayer) else None
+        if name and _SOUNDING_TABLE.fullmatch(name):
+            out.add(layer.id())
+    return out
 
 
 def store_tables(setting: SoundingSetting, store, project) -> tuple[str, str] | None:

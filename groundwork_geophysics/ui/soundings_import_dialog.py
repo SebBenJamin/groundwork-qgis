@@ -1,18 +1,21 @@
-"""Import Soundings…: the files (their format in the user's words; a table's columns assigned
-by hand), the method, where the positions come from (the files, or a point layer matched by
-name, correctable per sounding), the ground elevation, whether to add to an existing entry,
-and a profile per line. What is left out is listed before Import is pressed; the import
-itself is ``soundings_import.run_import``."""
+"""Import Soundings…: the files (their format in the user's words, or why one is not read; a
+table's columns assigned by hand), the method, where the positions come from (the files, or a
+point layer matched by name, correctable per sounding), the ground elevation, whether to add
+to an existing entry, and a profile per line. What is left out, positions that do not fit
+their coordinate system and soundings far from every profile are said before Import is
+pressed; the import itself is ``soundings_import.run_import``."""
 from __future__ import annotations
 
+import html
 from pathlib import Path
 
-from qgis.core import QgsCoordinateReferenceSystem, QgsFieldProxyModel, QgsMapLayerProxyModel
+from qgis.core import (QgsCoordinateReferenceSystem, QgsFieldProxyModel,
+                       QgsMapLayerProxyModel, QgsWkbTypes)
 from qgis.gui import QgsFieldComboBox, QgsMapLayerComboBox, QgsProjectionSelectionWidget
 from qgis.PyQt.QtCore import QRect, QSize, Qt
-from qgis.PyQt.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog,
-                                 QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
-                                 QHBoxLayout, QHeaderView, QLabel, QListWidget,
+from qgis.PyQt.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox,
+                                 QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+                                 QGroupBox, QHBoxLayout, QHeaderView, QLabel, QListWidget,
                                  QPlainTextEdit, QPushButton, QRadioButton, QScrollArea,
                                  QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout,
                                  QWidget)
@@ -21,6 +24,7 @@ from ..core import soundings as sounding_core
 from ..core.numbers import fmt, fmt_count
 from . import soundings_import as imp
 from .dialog_size import MAX_HEIGHT
+from .help import add_help_button
 
 NO_FILES_TIP = "Add the files with the soundings first"
 NO_METHOD_TIP = "Choose the method of the soundings: TEM or VES"
@@ -29,16 +33,19 @@ NO_POSITION_TIP = "No sounding has a position yet: choose where the positions co
 NO_XY_TIP = "The files hold no positions: take them from a point layer"
 NO_FILE_HEIGHTS_TIP = "The files hold no ground elevations"
 NO_LAYER_HEIGHTS_TIP = "Take the positions from a layer and choose its elevation field first"
+METHOD_HINT = "Choose or type…"
 MATCHED = "Matched"
 UNMATCHED = "No point: left out"
 AMBIGUOUS = "Several points fit: choose one"
 CHOOSE_POINT = "Choose a point…"
+ELEVATION_NONE = "None (elevation model, or the section's ground line)"
 ELEVATIONS = (("From the files", "file"), ("From the layer's field", "layer"),
-              ("None (from the elevation model)", "none"))
+              (ELEVATION_NONE, "none"))
 ASSIGN_TIP = "Say which columns of the table hold the soundings' layers"
-ASSIGN_NONE_TIP = "Every file's format is recognised"
+ASSIGN_NONE_TIP = "No file here can be read as a table"
 MAX_WIDTH = 1000
 MIN_WIDTH = 860             # long file names and the match table side by side
+PREVIEW_ROWS = 5
 #: the table reader's options in the user's words, per layout
 COLUMN_WORDS = {"id": "Sounding", "name": "Sounding", "value": "Resistivity",
                 "thickness": "Thickness", "top": "Top depth", "bottom": "Bottom depth",
@@ -62,15 +69,31 @@ def _crs_text(crs: QgsCoordinateReferenceSystem) -> str:
     return crs.authid() or "WKT:" + crs.toWkt()
 
 
+def _method_code(text: str) -> str:
+    text = (text or "").strip()
+    return {label.casefold(): code for label, code in sounding_core.METHODS}.get(
+        text.casefold(), text)
+
+
+def _warning_html(text: str) -> str:
+    """``text`` behind QGIS's warning icon, as rich text for a word-wrapped label."""
+    size = 14
+    icon = ":/images/themes/default/mIconWarning.svg"
+    return (f'<img src="{icon}" width="{size}" height="{size}" style="vertical-align:middle">'
+            f"&nbsp;{html.escape(text)}")
+
+
 class SoundingColumnsDialog(QDialog):
     """Which columns of a table of soundings are what (the table reader's options), proposed
-    from the column names."""
+    from the column names, with the table's first rows below."""
 
     def __init__(self, path, options: dict | None = None, parent=None):
-        from ..readers.sounding_table import LAYOUTS, OPTION_KEYS, guess_table, table_columns
+        from ..readers.sounding_table import LAYOUTS, OPTION_KEYS, guess_table, table_preview
+        from .table_widgets import PreviewTable
         super().__init__(parent)
         self.setWindowTitle("Assign Columns")
-        names = table_columns(path)
+        names, rows, decimal = table_preview(path, PREVIEW_ROWS)
+        self._names, self._rows, self._decimal = names, rows, decimal
         start = dict(options or guess_table(path))
         self.per_layer = QRadioButton("One row per layer")
         self.per_sounding = QRadioButton("One row per sounding")
@@ -94,11 +117,19 @@ class SoundingColumnsDialog(QDialog):
                     combo.addItem(n, n)
                 if start.get("layout", "per_layer") == layout:
                     combo.setCurrentIndex(max(0, combo.findData(start.get(key))))
+                combo.currentIndexChanged.connect(lambda _i: self._show_rows())
                 self.combos[(layout, key)] = combo
                 self.form.addRow(COLUMN_WORDS[key], combo)
         hint = QLabel(f"Proposed from the column names of {Path(path).name}. Change any of "
                       "them.")
         hint.setWordWrap(True)
+        self.preview = PreviewTable()
+        self.preview.setObjectName("columns_preview")
+        self.preview.verticalHeader().setVisible(False)
+        self.preview.verticalHeader().setDefaultSectionSize(self.fontMetrics().height() + 6)
+        self.preview.setMaximumHeight(170)
+        preview_box = QGroupBox("First Rows")
+        QVBoxLayout(preview_box).addWidget(self.preview)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
@@ -106,9 +137,11 @@ class SoundingColumnsDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(hint)
         layout.addLayout(self.form)
+        layout.addWidget(preview_box, 1)
         layout.addWidget(buttons)
         self.per_layer.toggled.connect(lambda _on: self._sync())
         self._sync()
+        self.setMinimumWidth(520)                   # the first rows readable beside the names
 
     def layout_name(self) -> str:
         return "per_sounding" if self.per_sounding.isChecked() else "per_layer"
@@ -116,6 +149,18 @@ class SoundingColumnsDialog(QDialog):
     def _sync(self) -> None:
         for (layout, _key), combo in self.combos.items():
             self.form.setRowVisible(combo, layout == self.layout_name())
+        self._show_rows()
+
+    def _show_rows(self) -> None:
+        """The first rows, each column headed by its name and what it was assigned."""
+        from ..readers.texttable import TextTable
+        roles = {}
+        for (layout, key), combo in self.combos.items():
+            if layout == self.layout_name() and combo.currentData() in self._names:
+                roles[self._names.index(combo.currentData())] = COLUMN_WORDS[key]
+        table = TextTable(self._names, self._rows, list(range(1, len(self._rows) + 1)),
+                          self._decimal)
+        self.preview.show(table, roles, PREVIEW_ROWS)
 
     def options(self) -> dict:
         chosen = self.layout_name()
@@ -138,6 +183,8 @@ class SoundingsImportDialog(QDialog):
         self.read_error = ""
         self._names: list[str] = []
         self._ambiguous: set[str] = set()
+        self._places: dict = {}
+        self._far_key, self._far = None, None
         self._busy = True                       # no state updates while building
 
         page = QWidget()
@@ -156,6 +203,7 @@ class SoundingsImportDialog(QDialog):
         self.ok_button.setText("Import")
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
+        add_help_button(self.buttons, "soundings")
         layout = QVBoxLayout(self)
         layout.addWidget(self.scroll, 1)
         layout.addWidget(self.summary)
@@ -171,6 +219,9 @@ class SoundingsImportDialog(QDialog):
         self.file_list = QListWidget()
         self.file_list.setMinimumHeight(70)
         self.file_list.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        self.file_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)   # the format stays
+        self.file_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.file_list.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         add, remove = QPushButton("Add…"), QPushButton("Remove")
         add.setToolTip("Add more result files")
         add.clicked.connect(self._add_files)
@@ -187,11 +238,14 @@ class SoundingsImportDialog(QDialog):
         box.addLayout(row)
 
         self.method_combo = QComboBox()
-        self.method_combo.addItem("Choose…", "")
+        self.method_combo.setEditable(True)
+        self.method_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.method_combo.addItem("", "")
         for label, code in sounding_core.METHODS:
             self.method_combo.addItem(label, code)
-        self.method_combo.setToolTip("The method of the soundings; set from the file where it "
-                                     "says")
+        self.method_combo.lineEdit().setPlaceholderText(METHOD_HINT)
+        self.method_combo.setToolTip("TEM, VES or a method of your own; set from the file "
+                                     "where it says")
         self.elevation_combo = QComboBox()
         for text, value in ELEVATIONS:
             self.elevation_combo.addItem(text, value)
@@ -202,8 +256,8 @@ class SoundingsImportDialog(QDialog):
         self.add_to_combo.setToolTip("A new entry, or add to an imported entry of the same "
                                      "method")
         self.lines_check = QCheckBox("Make a profile for each line in the files")
-        self.lines_check.setToolTip("One profile through each line's soundings, in file "
-                                    "order, with their elevations as its heights")
+        self.lines_check.setToolTip("One straight profile along each line's soundings, with "
+                                    "their elevations as its heights")
         form = QFormLayout()
         form.addRow("Method", self.method_combo)
         form.addRow("Ground elevation", self.elevation_combo)
@@ -218,8 +272,10 @@ class SoundingsImportDialog(QDialog):
         left.addWidget(self.lines_check)
         left.addWidget(self.notes)
         self.method_combo.currentIndexChanged.connect(lambda _i: self._method_changed())
+        self.method_combo.editTextChanged.connect(lambda _t: self._method_changed())
         self.elevation_combo.currentIndexChanged.connect(lambda _i: self._sync())
         self.add_to_combo.currentIndexChanged.connect(lambda _i: self._sync())
+        self.lines_check.toggled.connect(lambda _on: self._sync())
         return left
 
     def _positions_box(self) -> QGroupBox:
@@ -238,6 +294,7 @@ class SoundingsImportDialog(QDialog):
         self.layer_combo.setFilters(QgsMapLayerProxyModel.Filter.PointLayer)
         self.layer_combo.setProject(self.project)
         self.layer_combo.setAllowEmptyLayer(True)
+        self.layer_combo.setExceptedLayerList(self._not_points())
         self.layer_combo.setLayer(None)
         self.layer_combo.setToolTip("A point layer with one point per sounding")
         self.name_combo = QgsFieldComboBox()
@@ -260,6 +317,11 @@ class SoundingsImportDialog(QDialog):
         form.addRow("Name field", self.name_combo)
         form.addRow("Elevation field", self.height_combo)
         form.addRow(self.match_table)
+        self.where_label = QLabel()
+        self.where_label.setObjectName("where_label")
+        self.where_label.setWordWrap(True)
+        self.where_label.setTextFormat(Qt.TextFormat.RichText)
+        self.where_text = ""
         lay = QVBoxLayout(box)
         lay.addWidget(self.from_files)
         files_row = QVBoxLayout()
@@ -269,6 +331,7 @@ class SoundingsImportDialog(QDialog):
         lay.addLayout(files_row)
         lay.addWidget(self.from_layer)
         lay.addWidget(self.layer_form, 10)
+        lay.addWidget(self.where_label)
         lay.addStretch(1)                       # the radios stay on top while it is hidden
         self.from_files.setChecked(True)
         self.from_files.toggled.connect(lambda _on: self._sync())
@@ -307,7 +370,9 @@ class SoundingsImportDialog(QDialog):
             self._reread()
 
     def _table_files(self) -> list[Path]:
-        return [p for p in self.files if not imp.detect_soundings(p)]
+        """The files that can only be read as a table whose columns are assigned."""
+        from ..readers.sounding_table import table_problem
+        return [p for p in self.files if not imp.detect_soundings(p) and table_problem(p) is None]
 
     def _assign_columns(self) -> None:
         tables = self._table_files()
@@ -317,6 +382,7 @@ class SoundingsImportDialog(QDialog):
             dialog = SoundingColumnsDialog(tables[0], self.table_options or None, self)
         except (OSError, ValueError) as exc:
             self.notes.setPlainText(str(exc))
+            self.notes.setVisible(True)
             return
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.table_options = dialog.options()
@@ -324,23 +390,34 @@ class SoundingsImportDialog(QDialog):
         dialog.deleteLater()
 
     def _reread(self, first: bool = False) -> None:
+        had_xy = self.from_files.isEnabled() and self.read is not None
         try:
-            self.read, self.read_error = imp.read_all(self.files, None, self.table_options), ""
+            got = imp.read_all(self.files, None, self.table_options, strict=False)
+            if got.soundings:
+                self.read, self.read_error = got, ""
+            else:
+                self.read = None
+                self.read_error = "; ".join(m for _n, m in got.refused) or "No sounding was found."
         except ValueError as exc:
-            self.read, self.read_error = None, str(exc)
+            got, self.read, self.read_error = None, None, str(exc)
+        refused = dict(got.refused) if got is not None else {}
         ready = bool(self.table_options)
         self.file_list.clear()
         for path in self.files:
-            self.file_list.addItem(f"{path.name} – {imp.format_words(path, None, ready)}")
+            text, readable = imp.file_line(path, refused, ready)
+            self.file_list.addItem(text)
             item = self.file_list.item(self.file_list.count() - 1)
-            item.setToolTip(item.text())
+            item.setToolTip(text)
+            if not readable:
+                item.setForeground(self.palette().color(self.palette().ColorGroup.Disabled,
+                                                        self.palette().ColorRole.Text))
         tables = bool(self._table_files())
         self.assign_button.setEnabled(tables)
         self.assign_button.setToolTip(ASSIGN_TIP if tables else ASSIGN_NONE_TIP)
         got = self.read
         self._busy = True
         try:
-            if got is not None and (first or not self.method_combo.currentData()):
+            if got is not None and (first or not self.method()):
                 self.method_combo.setCurrentIndex(max(0, self.method_combo.findData(got.method)))
             has_xy = got is not None and any(s.x is not None and s.y is not None
                                              for s in got.soundings)
@@ -348,7 +425,7 @@ class SoundingsImportDialog(QDialog):
             self.from_files.setToolTip("" if has_xy else NO_XY_TIP)
             if not has_xy:
                 self.from_layer.setChecked(True)
-            elif first:
+            elif first or not had_xy:              # e.g. once a table's columns give them
                 self.from_files.setChecked(True)
             named = got.crs if got is not None else ""
             if named:
@@ -367,11 +444,30 @@ class SoundingsImportDialog(QDialog):
                                              Qt.ItemDataRole.ToolTipRole)
             if first or (not has_heights and self.elevation_combo.currentData() == "file"):
                 self.elevation_combo.setCurrentIndex(0 if has_heights else 2)
+            if first and not has_xy:
+                self._preselect_layer()
         finally:
             self._busy = False
         self._names = list(dict.fromkeys(s.name for s in (got.soundings if got else [])))
         self._fill_add_to()
         self._fill_matches()
+
+    def _preselect_layer(self) -> None:
+        """The project's only point layer, when it has exactly one."""
+        own = {lyr.id() for lyr in self._not_points()}
+        points = [lyr for lyr in self.project.mapLayers().values()
+                  if lyr.id() not in own and hasattr(lyr, "geometryType")
+                  and lyr.geometryType() == QgsWkbTypes.GeometryType.PointGeometry]
+        if len(points) == 1:
+            self.layer_combo.setLayer(points[0])            # its fields follow (layerChanged)
+
+    def _not_points(self) -> list:
+        """The plugin's own point layers (stations, imported soundings): never positions."""
+        from ..section.crossing_lines import own_layer_ids
+        ids = imp.sounding_table_ids(self.store, self.project)
+        if self.store is not None:
+            ids |= own_layer_ids(self.store, self.project)
+        return [lyr for lyr in (self.project.mapLayer(i) for i in ids) if lyr is not None]
 
     # -- positions from a layer --------------------------------------------------------------
     def _layer_changed(self, layer) -> None:
@@ -401,6 +497,7 @@ class SoundingsImportDialog(QDialog):
         layer = self.layer_combo.currentLayer()
         name_field = self.name_combo.currentField()
         points = imp.point_places(layer, name_field) if layer is not None and name_field else []
+        self._places = {fid: place for fid, _n, place in points}
         fits = sounding_core.fitting_names(self._names, [n for _fid, n, _p in points])
         self._ambiguous = {n for n, hits in zip(self._names, fits) if len(hits) > 1}
         counts: dict[str, int] = {}
@@ -436,6 +533,10 @@ class SoundingsImportDialog(QDialog):
                 for r in range(self.match_table.rowCount())}
 
     # -- add to ------------------------------------------------------------------------------
+    def method(self) -> str:
+        """The method chosen or typed, as stored ("tem", "ves" or the text typed)."""
+        return _method_code(self.method_combo.currentText())
+
     def _method_changed(self) -> None:
         if not self._busy:
             self._fill_add_to()
@@ -446,8 +547,7 @@ class SoundingsImportDialog(QDialog):
         self.add_to_combo.blockSignals(True)
         self.add_to_combo.clear()
         self.add_to_combo.addItem("New set", None)
-        method = self.method_combo.currentData() or ""
-        for i in imp.append_targets(self.entries, self.store, self.project, method):
+        for i in imp.append_targets(self.entries, self.store, self.project, self.method()):
             layer = self.project.mapLayer(self.entries[i].layer_id)
             self.add_to_combo.addItem(layer.name() if layer is not None else f"Entry {i + 1}",
                                       i)
@@ -455,6 +555,22 @@ class SoundingsImportDialog(QDialog):
         self.add_to_combo.blockSignals(False)
 
     # -- state -------------------------------------------------------------------------------
+    def _placed(self) -> tuple[list, list, QgsCoordinateReferenceSystem | None]:
+        """(the soundings with a position, their x/y, the positions' CRS or None)."""
+        got = self.read
+        if got is None:
+            return [], [], None
+        if self.from_layer.isChecked():
+            layer = self.layer_combo.currentLayer()
+            matches = self._matches()
+            kept = [s for s in got.soundings if matches.get(s.name) is not None
+                    and self._places.get(matches[s.name]) is not None]
+            return (kept, [self._places[matches[s.name]] for s in kept],
+                    layer.crs() if layer is not None else None)
+        kept = [s for s in got.soundings if s.x is not None and s.y is not None]
+        crs = imp._crs(self._file_crs())
+        return kept, [(s.x, s.y) for s in kept], crs if crs.isValid() else None
+
     def _positioned(self) -> int:
         got = self.read
         if got is None:
@@ -468,6 +584,14 @@ class SoundingsImportDialog(QDialog):
         if self.read is not None and self.read.crs:
             return self.read.crs
         return _crs_text(self.crs_widget.crs())
+
+    def _far_km(self, xy, crs) -> float | None:
+        """How far the soundings lie from the project's profiles when far (cached)."""
+        key = (_crs_text(crs), tuple(xy))
+        if key != self._far_key:
+            self._far_key = key
+            self._far = imp.far_from_profiles(self.store, self.project, xy, crs)
+        return self._far
 
     def _sync(self) -> None:
         if self._busy:
@@ -488,29 +612,49 @@ class SoundingsImportDialog(QDialog):
             self.match_table.item(row, self._STATUS).setText(text)
         self._show_notes()
         n = self._positioned()
+        kept, xy, crs = self._placed()
+        problem = imp.position_problem(xy, crs) if crs is not None and not on_layer else None
+        far = self._far_km(xy, crs) if crs is not None and xy and not problem else None
+        self.where_text = problem or (imp.distance_words(far) if far else "")
+        self.where_label.setText(_warning_html(self.where_text) if self.where_text else "")
+        self.where_label.setToolTip(self.where_text)
+        self.where_label.setVisible(bool(self.where_text))
         if self.read is None:
             ok, tip = False, self.read_error or NO_FILES_TIP
-        elif not self.method_combo.currentData():
+        elif not self.method():
             ok, tip = False, NO_METHOD_TIP
         elif not on_layer and not self._file_crs():
             ok, tip = False, NO_CRS_TIP
         elif n == 0:
             ok, tip = False, NO_POSITION_TIP
+        elif problem:
+            ok, tip = False, problem
         else:
             ok, tip = True, ""
         self.ok_button.setEnabled(ok)
         self.ok_button.setToolTip(tip)
-        total = len(self.read.soundings) if self.read is not None else 0
-        self.summary.setText(f"{n} of {total} soundings have a position and will be imported."
-                             if self.read is not None else "")
+        self.summary.setText(self._summary(n, kept, xy) if self.read is not None else "")
+
+    def _summary(self, n: int, kept: list, xy: list) -> str:
+        """"9 of 9 soundings have a position and will be imported." and, when a profile per
+        line is asked for, how many will be made."""
+        total = len(self.read.soundings)
+        text = (f"{fmt_count(n)} of {fmt_count(total)} sounding{'' if total == 1 else 's'} "
+                "have a position and will be imported.")
+        if self.lines_check.isVisibleTo(self) and self.lines_check.isChecked():
+            made = len(imp.lines_of(kept)) - imp.lines_without_profile(kept, xy)
+            single = imp.lines_without_profile(kept, xy)
+            text += f" {fmt_count(made)} profile{'' if made == 1 else 's'} will be made"
+            text += (f" ({fmt_count(single)} line{' has' if single == 1 else 's have'} a "
+                     "single sounding)." if single else ".")
+        return text
 
     def _show_notes(self) -> None:
         got = self.read
         if got is None:
             lines = [self.read_error] if self.read_error else []
         else:
-            lines = [m for _n, m in got.refused] + list(got.notes)
-            lines += [f"{name}: {reason}" for name, reason in got.skipped]
+            lines = got.note_lines()
             if self.from_files.isChecked():
                 lines += [f"{s.name}: no position in the file" for s in got.soundings
                           if s.x is None or s.y is None]
@@ -522,7 +666,7 @@ class SoundingsImportDialog(QDialog):
         layer = self.layer_combo.currentLayer()
         return imp.ImportPlan(
             files=list(self.files), reader=None, reader_options=dict(self.table_options),
-            method=self.method_combo.currentData() or "",
+            method=self.method(),
             positions="layer" if on_layer else "file",
             file_crs="" if on_layer else self._file_crs(),
             position_layer_id=layer.id() if on_layer and layer is not None else "",

@@ -81,7 +81,8 @@ def test_a_new_entry_from_the_users_layers(project):
     assert got.layer_id == points.id() and got.log_layer_id == table.id()
     assert (got.id_field, got.top_field, got.value_field) == ("id", "top", "resistivity")
     assert got.method == "tem" and tab.list.item(0).text() == "My soundings"
-    assert group.elevation_combo.itemText(0) == "None (from the elevation model)"
+    assert group.elevation_combo.itemText(0) == ("None (elevation model, or the section's "
+                                                 "ground line)")
 
 
 def test_disabled_controls_say_why(project):

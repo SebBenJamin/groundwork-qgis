@@ -223,7 +223,7 @@ def test_left_out_soundings_are_counted_by_reason(project_store, tmp_path):
     path = workbench_xyz(tmp_path / "s.xyz", n_soundings=4, header="spia",
                          names=["V1", "V2", "V3", "V4"], dummy_rows=(2,))
     _s, _m, _c, notes = read_files([path], None, {})
-    assert notes == ["1 sounding left out: a resistivity is missing"]
+    assert notes == ["V3: a resistivity is missing"]              # as the dialog lists it
     result = run_import(_plan([path]), st, prj, _settings())
     assert result.left_out == [("V3", "a resistivity is missing")]
     assert result.message == ("3 soundings on 1 line imported; 1 left out: "
@@ -696,3 +696,115 @@ def test_disabled_elevation_choices_say_why(project_store, tmp_path, make_dialog
     combo = dlg.elevation_combo
     assert combo.itemData(0, Qt.ItemDataRole.ToolTipRole) == NO_FILE_HEIGHTS_TIP
     assert combo.itemData(1, Qt.ItemDataRole.ToolTipRole) == NO_LAYER_HEIGHTS_TIP
+
+
+# -- the dialog says what will happen ---------------------------------------------------------
+def test_positions_that_do_not_fit_are_refused_in_the_dialog(project_store, tmp_path,
+                                                            make_dialog):
+    st, prj = project_store
+    dlg = make_dialog(prj, st, [workbench_csv(tmp_path / "s.csv", n_soundings=2)])
+    dlg.method_combo.setCurrentIndex(dlg.method_combo.findData("tem"))
+    dlg.crs_widget.setCrs(_crs("EPSG:4326"))                # UTM metres taken for degrees
+    assert not dlg.ok_button.isEnabled()
+    assert "not longitude and latitude in degrees" in dlg.ok_button.toolTip()
+    assert dlg.where_label.isVisibleTo(dlg) and dlg.where_text == dlg.ok_button.toolTip()
+    dlg.crs_widget.setCrs(_crs("EPSG:32632"))
+    assert dlg.ok_button.isEnabled() and not dlg.where_label.isVisibleTo(dlg)
+
+
+def test_soundings_far_from_every_profile_are_said(project_store, tmp_path, make_dialog):
+    from groundwork_geophysics.core.model import profile_from_polyline
+    st, prj = project_store
+    st.save_profile(profile_from_polyline("ERT01", "EPSG:25832",
+                                          np.array([[600000.0, 5600000.0], [600100.0, 5600000.0]])))
+    dlg = make_dialog(prj, st, [workbench_csv(tmp_path / "s.csv", n_soundings=2)])
+    dlg.method_combo.setCurrentIndex(dlg.method_combo.findData("tem"))
+    dlg.crs_widget.setCrs(_crs("EPSG:32632"))               # 600 km north of the profile
+    assert dlg.where_text == ("These soundings lie about 608 km from the profiles of this "
+                              "project.")
+    assert dlg.ok_button.isEnabled()                        # said, not refused
+    near = make_dialog(prj, st, [workbench_csv(tmp_path / "n.csv", n_soundings=2)])
+    near.crs_widget.setCrs(_crs("EPSG:32632"))
+    st.save_profile(profile_from_polyline("ERT02", "EPSG:25832",
+                                          np.array([[500000.0, 6190000.0], [500100.0, 6190000.0]])))
+    near._far_key = None
+    near._sync()
+    assert near.where_text == "" and not near.where_label.isVisibleTo(near)   # 10 km
+
+
+def test_files_that_will_not_be_read_say_why_in_the_list(project_store, tmp_path, make_dialog):
+    from groundwork_geophysics.ui.soundings_import_dialog import ASSIGN_NONE_TIP
+    st, prj = project_store
+    zipped = tmp_path / "p.qgz"
+    zipped.write_bytes(b"PK\x03\x04" + bytes(range(256)))
+    readme = tmp_path / "Readme.txt"
+    readme.write_text("Smooth models of each sounding.\nSee the dictionary.\n", encoding="utf-8")
+    bad = workbench_xyz(tmp_path / "L2-40-3.xyz", n_soundings=1, header="spia")
+    text = bad.read_text(encoding="ascii").replace("  70.0  ", "  seventy  ")
+    bad.write_text(text, encoding="ascii")                 # the row does not fit its columns
+    good = workbench_xyz(tmp_path / "s.xyz")
+    dlg = make_dialog(prj, st, [zipped, readme, bad, good])
+    rows = [dlg.file_list.item(i).text() for i in range(4)]
+    assert rows[0] == "p.qgz: not read — not a text file"
+    assert rows[1] == "Readme.txt: not read — not a table of soundings"
+    assert rows[2].startswith("L2-40-3.xyz – Aarhus Workbench / SPIA model: not read — ")
+    assert rows[3] == "s.xyz – Aarhus Workbench / SPIA model"
+    assert not dlg.assign_button.isEnabled() and dlg.assign_button.toolTip() == ASSIGN_NONE_TIP
+
+
+def test_assigned_columns_with_positions_take_the_positions_from_the_files(project_store,
+                                                                           tmp_path,
+                                                                           make_dialog):
+    from groundwork_geophysics.ui.soundings_import_dialog import SoundingColumnsDialog
+    from tests.sounding_files import layer_table
+    st, prj = project_store
+    path = layer_table(tmp_path / "t.csv", [([10.0, 20.0], [2.0]), ([30.0, 40.0], [3.0])],
+                       names=["S1", "S2"])
+    dlg = make_dialog(prj, st, [path])
+    assert dlg.from_layer.isChecked()                      # nothing read yet
+    columns = SoundingColumnsDialog(path)
+    try:
+        header = columns.preview.horizontalHeaderItem(0).text()
+        assert header == "Station\nSounding" and columns.preview.rowCount() == 4
+        dlg.table_options = columns.options()
+    finally:
+        columns.deleteLater()
+    dlg._reread()
+    assert dlg.from_files.isChecked() and "2 of 2 soundings" in dlg.summary.text()
+
+
+def test_the_only_point_layer_is_proposed_and_profiles_are_counted(project_store, tmp_path,
+                                                                   make_dialog):
+    st, prj = project_store
+    layer = _points(prj, [("A", 1000.0, 2000.0, 50.0)])
+    dlg = make_dialog(prj, st, _ves_files(tmp_path, ["A"]))
+    assert dlg.layer_combo.currentLayer() is layer and dlg.match_status(0) == "Matched"
+    path = workbench_xyz(tmp_path / "s.xyz", n_soundings=3)
+    one = workbench_xyz(tmp_path / "one.xyz", n_soundings=1)
+    one.write_text(one.read_text(encoding="ascii").replace("\n100  ", "\n7  "), encoding="ascii")
+    dlg2 = make_dialog(prj, st, [path, one])
+    dlg2.lines_check.setChecked(True)
+    assert dlg2.summary.text() == ("4 of 4 soundings have a position and will be imported. "
+                                   "1 profile will be made (1 line has a single sounding).")
+
+
+def test_the_method_can_be_typed_and_help_is_offered(project_store, tmp_path, make_dialog):
+    from qgis.PyQt.QtWidgets import QDialogButtonBox
+    st, prj = project_store
+    dlg = make_dialog(prj, st, [workbench_csv(tmp_path / "s.csv")])
+    dlg.crs_widget.setCrs(_crs("EPSG:32632"))
+    dlg.method_combo.setEditText("NMR")
+    assert dlg.ok_button.isEnabled() and dlg.plan().method == "NMR"
+    dlg.method_combo.setEditText("tem")
+    assert dlg.plan().method == "tem"
+    assert dlg.buttons.button(QDialogButtonBox.StandardButton.Help) is not None
+
+
+def test_the_imported_tables_are_the_plugins_own_layers(project_store, tmp_path):
+    from groundwork_geophysics.ui.soundings_import import run_import, sounding_table_ids
+    st, prj = project_store
+    mine = _points(prj, [("A", 1000.0, 2000.0, 50.0)])
+    result = run_import(_plan([workbench_xyz(tmp_path / "s.xyz")]), st, prj, _settings())
+    ids = sounding_table_ids(st, prj)
+    assert ids == {result.setting.layer_id, result.setting.log_layer_id}
+    assert mine.id() not in ids and sounding_table_ids(None, prj) == set()

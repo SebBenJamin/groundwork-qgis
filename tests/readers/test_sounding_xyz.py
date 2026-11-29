@@ -210,3 +210,11 @@ def test_a_name_with_blanks_before_a_text_line_column(tmp_path):
     s = read_soundings(p).soundings[0]
     assert (s.name, s.line, s.x, s.y) == ("Station 1", "L2", 10.0, 20.0)
     assert list(s.values) == [5.0, 6.0] and list(s.tops) == [0.0, 1.5]
+
+
+def test_a_conductivity_only_csv_twin_is_recognised(tmp_path):
+    path = workbench_csv(tmp_path / "s.csv", quantity="sigma")
+    assert detect_soundings(path) == ["workbench_xyz"]
+    f = read_soundings(path)
+    assert f.notes == ["Conductivity (mS/m) was converted to resistivity."]
+    assert np.allclose(f.soundings[0].values, model(0, 4)[1], rtol=1e-4)

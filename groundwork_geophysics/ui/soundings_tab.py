@@ -21,7 +21,7 @@ from .borehole_mapping import MISSING, field_of, fill_field_combo, fill_layer_co
 
 EMPTY_TEXT = ("No soundings yet. Import result files, or add an entry for layers you "
               "already have.")
-ELEVATION_NONE = "None (from the elevation model)"
+ELEVATION_NONE = "None (elevation model, or the section's ground line)"
 IMPORT_TEXT = "Import Soundings…"
 IMPORT_TIP = ("Read TEM or VES result files into the Groundwork project: a new entry, or "
               "added to one")
