@@ -230,9 +230,9 @@ class Label:
 def plan_labels(painter, rc, wt, items, surface) -> dict:
     """Place every crossing, tie, borehole and point label in rows above the band, centred
     on its chainage; a label that would overlap one in its row goes one row higher (up to
-    ``LABEL_ROWS``). Keyed by ``id()`` of the item. A sounding whose name, centred on its
-    column, would reach over the neighbouring place's column gets none (a towed line: the
-    readout names them); of soundings at one place (closer than 1 m) one is named."""
+    ``LABEL_ROWS``). Keyed by ``id()`` of the item. Every sounding has its own name; a
+    name that, centred on its column, would reach over a neighbouring sounding's column is
+    left out (a towed line: the readout names them)."""
     if surface is None or len(surface[0]) < 1:
         return {}
     set_label_font(painter, rc)
@@ -244,25 +244,17 @@ def plan_labels(painter, rc, wt, items, surface) -> dict:
         if c.kind != "profile":                        # drawn as a tie
             specs.append((c, c.s, c.label, c.rgb))
     specs += [(t, t.s, tie_label(t), TIE_COLOUR) for t in items.ties]
-    gaps, named = _sounding_gaps_px(wt, items), set()
+    gaps = _sounding_gaps_px(wt, items)
     from .context_render_points import column_px
-    from .sounding_draw import bounds_m
-    # the soundings of one place share the bounds of their place
-    places = bounds_m(items.points) if gaps else {}
     for p in items.points:
         text = (f"{p.label} {offset_text(p.offset)}".strip()
                 if p.kind == "borehole" and p.log else p.label)
-        if p.kind == "sounding":
-            place = (p.entry, places.get(id(p)))
-            if place in named:
-                continue                # of soundings at one place, one name
-            gap = gaps.get(id(p))
-            # centred on its column, half the name on each side must stay off the
-            # neighbour's column (which reaches at most half-way)
-            if gap is not None and (fm.horizontalAdvance(text) + 4) / 2 + 2 > \
-                    gap - min(column_px(rc, items, p) / 2, gap / 2):
-                continue                # columns denser than their labels: the names go
-            named.add(place)
+        gap = gaps.get(id(p)) if p.kind == "sounding" else None
+        # centred on its column, half the name must stay off the nearest neighbour's
+        # column, which reaches at most half-way to it
+        if gap is not None and (fm.horizontalAdvance(text) + 4) / 2 + 2 > \
+                gap - min(column_px(rc, items, p) / 2, gap / 2):
+            continue                    # columns denser than their labels: the names go
         specs.append((p, p.s, text, (0, 0, 0)))
     from ..core.field_notes import note_range
     from .field_notes_render import DEFAULT_LOOK, label_text
@@ -306,8 +298,7 @@ def plan_labels(painter, rc, wt, items, surface) -> dict:
 
 
 def _sounding_gaps_px(wt, items) -> dict:
-    """``id(sounding)`` -> pixels from its place to the nearest other place of its entry
-    (or None); soundings closer than 1 m stand at one place (``sounding_draw.spacing_m``)."""
+    """``id(sounding)`` -> pixels to the nearest other sounding of its entry (or None)."""
     if not any(p.kind == "sounding" for p in items.points):
         return {}
     from .sounding_draw import spacing_m

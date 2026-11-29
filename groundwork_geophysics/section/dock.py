@@ -210,6 +210,7 @@ class SectionDock(QDockWidget):
         self.canvas.scaleChanged.connect(self._update_guide)
         self.canvas.plotAreaChanged.connect(self.section_view_changed)
         self.canvas.scaleChanged.connect(self.section_view_changed)
+        self.section_view_changed.connect(self._show_info)
         self.canvas.installEventFilter(self)
         self.canvas.viewport().installEventFilter(self)
         self.guide_line = QGraphicsLineItem()
@@ -762,6 +763,23 @@ class SectionDock(QDockWidget):
                 parts.append(LOCAL_INFO)
             elif note := self.provider.ground_note(pid):
                 parts.append(note)
+        self._info_parts = parts
+        self._show_info()
+
+    def _show_info(self, *_args) -> None:
+        """The line under the section: ``_update_info``'s parts and, at the current zoom,
+        how many soundings have no pixel of their own (said again as the view changes)."""
+        if not hasattr(self, "info"):
+            return                              # still being built
+        parts = list(getattr(self, "_info_parts", []))
+        if getattr(self, "provider", None) is not None and \
+                getattr(self, "_profile", None) is not None:
+            try:
+                from .dock_context import undrawn_note
+                if note := undrawn_note(self):
+                    parts.append(note)
+            except Exception:                   # a note must never break the panel
+                pass
         text = " · ".join(parts)
         self.info.setText(text[:1].upper() + text[1:])     # a line under the section
         self.info.setVisible(bool(parts))

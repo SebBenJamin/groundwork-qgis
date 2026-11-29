@@ -226,24 +226,21 @@ def _painted_columns(img, y):
 
 
 def test_dense_line_columns_are_narrow_and_never_share_a_pixel_column(qgis_app):
-    """30 soundings 12 px apart: each column at most 12 px wide (not its 16); no pixel
-    column is painted by two soundings (every second one drawn alone paints none the others
-    paint). Soundings closer than 1 m stand at one place, so the line is 1.2 m apart."""
-    ss = 40.0 + 1.2 * np.arange(30)                    # 12 px apart (10 px per metre)
+    """200 soundings on 400 px: each column at most 2 px wide; no pixel column is painted by
+    two soundings (every second one drawn alone paints none the others paint)."""
+    ss = 40.0 + 0.2 * np.arange(200)                   # 2 px apart (10 px per metre)
     points = [_sounding(float(s), tops=(0.0, 1.0), values=(10.0, 500.0), bottom=2.0,
                         doi=None) for s in ss]
     from qgis.core import QgsRenderContext
     from qgis.PyQt.QtGui import QImage, QPainter
     from groundwork_geophysics.section.borehole_draw import ColumnOptions
-    from groundwork_geophysics.section.sounding_draw import (bounds_m, draw_sounding,
-                                                            limits_px, scale_colours,
+    from groundwork_geophysics.section.sounding_draw import (draw_sounding, scale_colours,
                                                             spacing_m)
     scale = _scale()
     row = _y(-0.5)
     full = _painted_columns(_img(_results(_section(points), layers=[_layer(scale)])), row)
     gaps = spacing_m(points)
-    assert gaps[id(points[15])] == pytest.approx(1.2)
-    bounds = bounds_m(points)
+    assert gaps[id(points[100])] == pytest.approx(0.2)
 
     def alone(pts):
         """``pts`` drawn as in the whole line (same widths), without the others."""
@@ -255,7 +252,7 @@ def test_dense_line_columns_are_narrow_and_never_share_a_pixel_column(qgis_app):
             for p in pts:
                 draw_sounding(painter, rc, 10.0 * p.s - 400.0, lambda d: 50.0 + 50.0 * d, p,
                               ColumnOptions(width_px=16), scale_colours(scale), {}, {},
-                              None, limits_px(bounds[id(p)], lambda s: 10.0 * s - 400.0))
+                              gaps[id(p)] * 10.0)
         finally:
             painter.end()
         return _painted_columns(img, row)
@@ -264,40 +261,10 @@ def test_dense_line_columns_are_narrow_and_never_share_a_pixel_column(qgis_app):
     assert evens and odds and not evens & odds
     assert full == evens | odds
     widths = [len(alone([p])) for p in points]
-    # inside the line 12 px (6 to each neighbour); the end columns reach their full half
-    # width (8 px) on the open side
-    assert max(widths[1:-1]) <= 12 and max(widths) <= 14 and min(widths) >= 1
-    lone = _painted_columns(_img(_results(_section([points[15]]), layers=[_layer(scale)])),
+    assert max(widths) <= 2 and min(widths) >= 1
+    lone = _painted_columns(_img(_results(_section([points[100]]), layers=[_layer(scale)])),
                             row)
     assert len(lone) > 10                               # alone it has its full width
-
-
-def test_soundings_closer_than_a_metre_stand_at_one_place_for_the_width(qgis_app):
-    # a repeat sounding 6 cm off is no neighbour: the pair keeps the width the next place
-    # allows, and leaves no 1 px slit
-    from groundwork_geophysics.section.sounding_draw import spacing_m
-    a, b = _sounding(50.0), _sounding(50.06)
-    c, d = _sounding(70.0), _sounding(70.9)
-    gaps = spacing_m([a, b, c, d])
-    assert gaps[id(a)] == gaps[id(b)] == pytest.approx(20.42)
-    assert gaps[id(c)] == gaps[id(d)] == pytest.approx(20.42)
-    assert spacing_m([a, b]) == {id(a): None, id(b): None}
-    cols = _painted_columns(_img(_results(_section([a, b], column_px=16),
-                                          layers=[_layer(_scale())])), _y(-0.5))
-    assert len(cols) >= 16
-
-
-def test_a_column_touching_its_neighbours_has_no_outline_a_free_one_keeps_it(qgis_app):
-    from groundwork_geophysics.section.borehole_draw import ColumnOptions
-    from groundwork_geophysics.section.sounding_draw import scale_colours
-    colours = scale_colours(_scale())
-    p = _sounding(doi=None, values=(10.0, 10.0, 10.0))
-    fill = _scale_rgb(_scale(), 10.0)
-    free, _ = _draw(p, ColumnOptions(width_px=16), colours, max_width_px=40.0)
-    limited, _ = _draw(p, ColumnOptions(width_px=16), colours, max_width_px=10.0)
-    assert not _close(free.pixel(92, 100), fill, tol=30)            # the outline at the edge
-    assert all(_close(limited.pixel(x, 100), fill, tol=2) for x in range(95, 105))
-    assert all(_close(limited.pixel(100, y), fill, tol=2) for y in (20, 60, 219))
 
 
 def test_another_entrys_soundings_do_not_narrow_a_column(qgis_app):
@@ -352,7 +319,7 @@ def _plan(items):
 
 def test_labels_of_columns_denser_than_their_labels_are_left_out(qgis_app):
     sparse = [_sounding(s) for s in (45.0, 60.0, 75.0)]          # 150 px apart
-    dense = [_sounding(50.0 + 1.5 * i, label=f"TEM {i}") for i in range(20)]   # 15 px
+    dense = [_sounding(50.0 + 0.3 * i, label=f"TEM {i}") for i in range(20)]   # 3 px
     plan = _plan(_section(sparse))
     assert sorted(lab.text for lab in plan.values()) == ["S45", "S60", "S75"]
     assert _plan(_section(dense)) == {}
@@ -442,9 +409,10 @@ def test_on_an_uneven_line_neighbouring_columns_meet_and_never_share_a_pixel(qgi
     assert set().union(*spans) == full
 
 
-def test_names_stand_where_they_have_room_and_one_per_place(qgis_app):
-    """Edwards TEM line 5 at about 1.45 px per metre: the names of the soundings at 0 m and
-    at 242 m (a repeat 2 cm apart) have room over their columns; the dense ones do not."""
+def test_names_stand_where_they_have_room_each_sounding_on_its_own(qgis_app):
+    """Edwards TEM line 5 at about 1.45 px per metre: the name of the sounding at 0 m has
+    room over its column; the two of a repeat 2 cm apart are each tried, and neither has
+    room (each would reach over the other's half column); the dense ones do not."""
     from qgis.core import QgsRenderContext
     from qgis.PyQt.QtGui import QImage, QPainter, QTransform
     from groundwork_geophysics.section.context_render import plan_labels
@@ -467,5 +435,31 @@ def test_names_stand_where_they_have_room_and_one_per_place(qgis_app):
     shown = sorted(lab.text for lab in plan.values())
     assert {"L5-20-1_Project49", "L5-40-3_Project44"} <= set(shown)
     assert "L5-40-4_Project43" in shown
-    assert len({"L5-40-2_Project52", "L5-100-1_Project51"} & set(shown)) == 1
+    assert not {"L5-40-2_Project52", "L5-100-1_Project51"} & set(shown)
     assert not {"L5-20-2_Project48", "L5-20-3_Project47"} & set(shown)
+
+
+def test_a_repeat_pair_is_two_half_columns_side_by_side(qgis_app):
+    """Two soundings 3 cm apart: each its own column (the first along the line on the left),
+    together as wide as one; no pixel painted by both."""
+    a = _sounding(60.0, tops=(0.0,), values=(10.0,), bottom=2.0, doi=None)
+    b = _sounding(60.03, tops=(0.0,), values=(500.0,), bottom=2.0, doi=None)
+    scale = _scale()
+    img = _img(_results(_section([a, b], column_px=16), layers=[_layer(scale)]))
+    row = _y(-1.0)
+    left = [x for x in range(img.width()) if _close(img.pixel(x, row), _scale_rgb(scale, 10.0),
+                                                    tol=3)]
+    right = [x for x in range(img.width()) if _close(img.pixel(x, row),
+                                                     _scale_rgb(scale, 500.0), tol=3)]
+    assert left and right and max(left) < min(right)
+    assert 14 <= len(left) + len(right) <= 17
+
+
+def test_soundings_without_a_pixel_of_their_own_are_counted(qgis_app):
+    from groundwork_geophysics.section.sounding_draw import undrawn
+    pts = [_sounding(40.0 + 0.02 * i) for i in range(100)]      # 2 m over 20 px
+    n = undrawn(pts, lambda s: 10.0 * s - 400.0, lambda _p: 16)
+    assert 70 <= n < 100                                      # each pixel holds one at most
+    assert undrawn(pts[:2], lambda s: 10.0 * s - 400.0, lambda _p: 16) == 0
+    assert undrawn([_sounding(40.0 + i) for i in range(30)], lambda s: 10.0 * s - 400.0,
+                   lambda _p: 16) == 0

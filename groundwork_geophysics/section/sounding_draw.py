@@ -22,7 +22,6 @@ from ..core.colors import ColorScale
 from ..core.context import LogInterval
 from ..core.dataset_types import FILL_KIND, READINGS_KINDS
 from ..core.numbers import fmt_digits
-from ..core.soundings import DOUBLE_TOL
 from .borehole_draw import (HIGHLIGHT_RGB, OUTLINE_MM, OUTLINE_RGB, TEXT_GAP_PX, TICK_PX,
                             TRACK_GAP_PX, ColumnOptions, _pen, _texts, _ticks, _track,
                             shown_curve_keys)
@@ -191,52 +190,44 @@ class EntryColours:
 
 
 # -- spacing ----------------------------------------------------------------------------------
-PLACE_M = 1.0               # soundings closer than this stand at one place for the width
-
-
-def spacing_m(points, place_m: float = PLACE_M) -> dict:
-    """``id(point)`` -> metres along the line from its place to the nearest other place of
-    the same entry's soundings, None when there is no other. Soundings closer than
-    ``place_m`` to the next stand at one place (a repeat sounding a few cm off is no
-    neighbour that narrows the column; labels pass ``DOUBLE_TOL``). Only soundings are
-    listed."""
-    out: dict = {}
-    for ordered, place_of, place in _places(points, place_m):
-        count = len(place)
-        gaps = np.diff(place)
-        near = np.full(count, np.inf)
-        if len(gaps):
-            near[:-1] = np.minimum(near[:-1], gaps)
-            near[1:] = np.minimum(near[1:], gaps)
-        for q, i in zip(ordered, place_of):
-            out[id(q)] = float(near[i]) if np.isfinite(near[i]) else None
-    return out
-
-
-def _places(points, place_m: float):
-    """Per entry: (its soundings by chainage, the place index of each, the places' mean
-    chainages); soundings closer than ``place_m`` to the next stand at one place."""
+def _by_entry(points):
+    """Each entry's soundings by chainage (a tie keeps their order in ``points``)."""
     by_entry: dict[int, list] = {}
     for p in points:
         if p.kind == "sounding":
             by_entry.setdefault(p.entry, []).append(p)
-    for group in by_entry.values():
-        ordered = sorted(group, key=lambda q: q.s)
-        s = np.array([q.s for q in ordered], dtype=float)
-        # a new place where the step to the previous sounding is place_m or more
-        place_of = np.r_[0, np.cumsum(np.diff(s) >= place_m - 1e-9)].astype(int)
-        yield ordered, place_of, np.bincount(place_of, weights=s) / np.bincount(place_of)
+    return [sorted(group, key=lambda q: q.s) for group in by_entry.values()]
 
 
-def bounds_m(points, place_m: float = PLACE_M) -> dict:
-    """``id(point)`` -> (lo, hi): the chainages half-way to the neighbouring places of the
-    same entry's soundings on the left and on the right (None where there is none). A
-    column reaches at most there on each side, so the columns of a dense line always meet
-    and never overlap, however uneven the spacing. Only soundings are listed."""
+def spacing_m(points) -> dict:
+    """``id(point)`` -> metres along the line to the nearest other sounding of the same
+    entry (0 for a repeat at the same chainage), None when it has no other. Every sounding
+    counts on its own. Only soundings are listed."""
     out: dict = {}
-    for ordered, place_of, place in _places(points, place_m):
-        mids = (place[:-1] + place[1:]) / 2
-        for q, i in zip(ordered, place_of):
+    for ordered in _by_entry(points):
+        s = np.array([q.s for q in ordered], dtype=float)
+        gaps = np.diff(s)
+        near = np.full(len(s), np.inf)
+        if len(gaps):
+            near[:-1] = np.minimum(near[:-1], gaps)
+            near[1:] = np.minimum(near[1:], gaps)
+        for q, g in zip(ordered, near):
+            out[id(q)] = float(g) if np.isfinite(g) else None
+    return out
+
+
+def bounds_m(points) -> dict:
+    """``id(point)`` -> (lo, hi): the chainages half-way to the neighbouring soundings of
+    the same entry on the left and on the right (None where there is none). A column
+    reaches at most there on each side, so the columns of a dense line always meet and
+    never overlap, however uneven the spacing; two repeats a few centimetres apart are two
+    half columns side by side, the first along the line on the left. Only soundings are
+    listed."""
+    out: dict = {}
+    for ordered in _by_entry(points):
+        s = np.array([q.s for q in ordered], dtype=float)
+        mids = (s[:-1] + s[1:]) / 2
+        for i, q in enumerate(ordered):
             out[id(q)] = (float(mids[i - 1]) if i > 0 else None,
                           float(mids[i]) if i < len(mids) else None)
     return out
@@ -269,16 +260,40 @@ def column_span(x_px: float, width_px: float, max_width_px: float | None,
                 limits: tuple | None = None) -> tuple[int, int]:
     """The whole pixel columns ``[left, right)`` a column at ``x_px`` is painted on; with
     ``limits`` (left, right pixel x half-way to the neighbours, ``limits_px``) never past
-    them on either side (neighbours share the pixel boundary: they meet, never overlap)."""
+    them on either side (neighbours share the pixel boundary: they meet, never overlap); a
+    column with no pixel of its own there gets ``left >= right`` (``undrawn``)."""
     w = column_width_px(width_px, max_width_px)
     left, right = _px(x_px - w / 2), _px(x_px + w / 2)
     if limits is not None:
         lo, hi = limits
+        # the first and the last column of a line reach outwards as far as inwards, so a
+        # dense line ends evenly; a neighbour within a pixel (a repeat) leaves the outer
+        # side its half width (the two are as wide as one column together)
+        if lo is None and hi is not None and hi - x_px >= 1.0:
+            lo = 2 * x_px - hi
+        if hi is None and lo is not None and x_px - lo >= 1.0:
+            hi = 2 * x_px - lo
         if lo is not None:
             left = max(left, _px(lo))
         if hi is not None:
             right = min(right, _px(hi))
+        return left, right              # left >= right: no pixel of its own here
     return left, max(left + 1, right)
+
+
+def undrawn(points, to_px, width_px, within: tuple | None = None) -> int:
+    """How many soundings of ``points`` have no pixel of their own when chainage maps to
+    pixel x by ``to_px`` (more soundings than pixels): they are not painted at this zoom.
+    ``width_px``: each sounding's column width setting, as a function of the point;
+    ``within``: count only those in this stretch of chainage (the view)."""
+    bounds = bounds_m(points)
+    n = 0
+    for p in points:
+        if p.kind == "sounding" and (within is None or within[0] <= p.s <= within[1]):
+            left, right = column_span(to_px(p.s), width_px(p), None,
+                                      limits_px(bounds.get(id(p)), to_px))
+            n += right <= left
+    return n
 
 
 def limited(x_px: float, width_px: float, max_width_px: float | None,
@@ -356,6 +371,8 @@ def draw_sounding(painter, rc, x_px: float, y_of_depth: Callable[[float], float]
     w = right - left
     narrowed = limited(x_px, opts.width_px, max_width_px, limits)
     y_top, y_bottom = _px(y_of_depth(0.0)), _px(y_of_depth(bottom))
+    if w <= 0:          # no pixel of its own at this zoom: not painted (zooming in shows it)
+        return QRectF(QPointF(x_px, min(y_top, y_bottom)), QPointF(x_px, max(y_top, y_bottom)))
     col = QRectF(QPointF(left, min(y_top, y_bottom)), QPointF(right, max(y_top, y_bottom)))
     area = QRectF(col)
     doi = _doi(p, bottom)

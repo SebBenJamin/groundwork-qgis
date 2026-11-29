@@ -72,11 +72,42 @@ def half_widths(ctx, per_px: float, per_mm: float):
             h = (setting.column_px if setting is not None
                  else COLUMN_MM * per_mm / per_px) / 2 * per_px
             lo, hi = bounds.get(id(p)) or (None, None)
+            # as drawn (``sounding_draw.column_span``): a line's end reaches out as far as in
+            if lo is None and hi is not None and hi - p.s >= per_px:
+                lo = 2 * p.s - hi
+            if hi is None and lo is not None and p.s - lo >= per_px:
+                hi = 2 * p.s - lo
             return (h if lo is None else max(0.5 * per_px, min(h, p.s - lo)),
                     h if hi is None else max(0.5 * per_px, min(h, hi - p.s)))
         view = ctx.borehole_views.get(p.entry)
         return view.column_px / 2 * per_px if view is not None else COLUMN_MM / 2 * per_mm
     return half
+
+
+UNDRAWN_NOTE = ("Zoomed out: {n} of {total} soundings share a pixel with a neighbour and are "
+                "not drawn; zoom in to see each.")
+
+
+def undrawn_note(dock) -> str:
+    """The line saying how many soundings have no pixel of their own at the section's
+    current zoom (more soundings than pixels); "" when every sounding is drawn."""
+    from .sounding_draw import undrawn
+    rng, area = dock.canvas.visibleDistanceRange(), dock.canvas.plotArea()
+    if dock._profile is None or area.width() <= 0 or rng.upper() <= rng.lower():
+        return ""
+    context_lines(dock, rng.lower(), 0.0)            # fills the cached context
+    ctx = dock._ctx[0] if dock._ctx is not None else None
+    points = [p for p in (ctx.points if ctx is not None else []) if p.kind == "sounding"]
+    if not points:
+        return ""
+    per_px = (rng.upper() - rng.lower()) / area.width()
+    lo, hi = rng.lower(), rng.upper()
+
+    def width(p):
+        setting = ctx.sounding_views.get(p.entry)
+        return setting.column_px if setting is not None else 1.0
+    n = undrawn(points, lambda s: (s - lo) / per_px, width, (lo, hi))
+    return UNDRAWN_NOTE.format(n=n, total=len(points)) if n > 0 else ""
 
 
 def column_hit(dock, s: float, z: float):

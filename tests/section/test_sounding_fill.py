@@ -485,3 +485,21 @@ def test_soundings_without_datasets_say_where_they_come_from(qgis_app, dock, mon
     dock.provider.notify_changed()
     dock._sync_layers()
     assert dock.layer_list._empty.text() == NO_DATASETS
+
+
+def test_the_line_under_the_section_counts_soundings_without_a_pixel(qgis_app, dock):
+    pts = [_sounding(10.0 + 0.01 * i, z_top=101.0) for i in range(300)]   # 3 m, many per px
+    dock.provider.context_source = _Source(pts)
+    dock.provider.notify_changed()
+    dock.fit.user_navigated()
+    dock.canvas.setVisiblePlotRange(0.0, 50.0, 80.0, 105.0)
+    qgis_app.processEvents()
+    dock._ctx = None
+    dock._show_info()
+    assert "Zoomed out: " in dock.info.text() and "of 300 soundings share a pixel" in \
+        dock.info.text()
+    dock.provider.context_source = _Source(_two())
+    dock.provider.notify_changed()
+    dock._ctx = None
+    dock._show_info()
+    assert "Zoomed out" not in dock.info.text()
