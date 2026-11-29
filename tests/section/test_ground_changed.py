@@ -404,3 +404,82 @@ def test_a_save_while_the_ground_changed_asks_and_cancel_saves_nothing(drawn):
     ctl.ask_ground = lambda change: "keep"
     _draw(ctl, [(30.0, 200.0), (35.0, 200.0)])
     assert len(_pieces(st, p.id)) == 2
+
+
+# -- round 2, Minor items -------------------------------------------------------------------
+def test_the_settle_message_counts_only_the_pieces_that_moved(drawn):
+    st, p, dock, source, _told = drawn
+    ctl = dock.interp
+    _draw(ctl, [(20.0, 205.0), (25.0, 205.0)])
+    kept = _take(dock, source)
+    ctl.ask_ground = lambda change: "keep"
+    ctl.start("line")
+    ctl.stop()
+    _draw(ctl, [(40.0, -2.0), (42.0, -2.0)])
+    _give(dock, source, kept)
+    assert dock.readout.text() == "Interpretation on G moved onto the real surface: 1 piece"
+
+
+def test_a_ground_command_that_cannot_be_written_changes_nothing(drawn, monkeypatch):
+    st, p, dock, source, _told = drawn
+    ctl = dock.interp
+    _draw(ctl, [(20.0, 205.0), (25.0, 205.0)])
+    _changed(dock, source, 0, 215.0)
+    before = st.profile(p.id).metadata.get("interp_ground")
+
+    def broken(*_a, **_k):
+        raise OSError("disk full")
+    monkeypatch.setattr(st, "_write_profile", broken)
+    ctl.follow_ground()
+    monkeypatch.undo()
+    assert ctl.undo.stack.count() == 1                    # the step was dropped
+    assert _told[-1].startswith("The interpretation could not be saved: disk full.")
+    assert [v[1] for v in _pieces(st, p.id)[0].vertices] == [205.0, 205.0]
+    assert st.profile(p.id).metadata.get("interp_ground") == before
+
+
+def test_a_piece_at_elevations_cannot_be_edited_while_the_profile_has_no_heights(drawn):
+    from groundwork_geophysics.section.interp_controller import KEEPS_ELEVATIONS
+    st, p, dock, source, told = drawn
+    ctl = dock.interp
+    _draw(ctl, [(20.0, 205.0), (25.0, 205.0)])
+    _take(dock, source)
+    ctl.ask_ground = lambda change: "keep"
+    piece = _pieces(st, p.id)[0]
+    back = ctl.replace_piece(piece, replace(piece, vertices=[(20.0, -1.0), (25.0, -1.0)]))
+    assert [v[1] for v in back.vertices] == [205.0, 205.0] and told[-1] == KEEPS_ELEVATIONS
+    assert [v[1] for v in _pieces(st, p.id)[0].vertices] == [205.0, 205.0]
+    assert KEEPS_ELEVATIONS == ("This piece keeps the elevations it was drawn at. It can be "
+                                "edited again when the profile has heights.")
+
+
+def test_start_from_a_frozen_version_brings_back_its_ground(drawn):
+    st, p, dock, source, _told = drawn
+    ctl, vb = dock.interp, dock.interp.versions
+    _draw(ctl, [(20.0, 205.0), (25.0, 205.0)])
+    frozen_ground = st.profile(p.id).metadata["interp_ground"]
+    vb.ask_name = lambda title: "R1"
+    vb.freeze()
+    assert ctl.undo.stack.count() == 0
+    _changed(dock, source, 0, 215.0)
+    ctl.follow_ground()                                   # the current one moves on
+    assert st.profile(p.id).metadata["interp_ground"] != frozen_ground
+    vb.combo.setCurrentIndex(1)                           # view the frozen version
+    dock._update_info()
+    assert "ground line changed" not in dock.info_text()  # not for a frozen version
+    vb.ask_restore = lambda: "replace"
+    vb.start_from()
+    assert st.profile(p.id).metadata["interp_ground"] == frozen_ground
+    assert ctl.undo.stack.count() == 0
+    assert [v[1] for v in _pieces(st, p.id)[0].vertices] == [205.0, 205.0]
+    assert dock.provider.ground_change(p.id) == pytest.approx(2.0)   # said, not moved
+
+
+def test_the_topography_box_shows_a_model_top_over_soundings(tmp_path, make_dock):
+    from test_topo_switch import _line_with_elevation_model
+    st, p = _line_with_elevation_model(tmp_path)
+    dock = make_dock(st)
+    dock.provider.context_source = _Source([_sounding(20.0, 213.0)])
+    dock.open_profile(p.id)
+    assert dock.topo_combo.currentData() == "model"
+    assert dock.topo_combo.view().isRowHidden(dock.topo_combo.findData("soundings"))

@@ -205,6 +205,8 @@ INTERP_GROUND = "interp_ground"
 LOCAL_PIECE_IDS = "local_piece_ids"
 #: metadata key: the user kept the elevations while the profile has no heights
 KEPT_LOCAL = "kept_local"
+#: metadata key: frozen version id -> {"ground": record or None, "local": bool}
+FROZEN_GROUNDS = "interp_ground_versions"
 
 
 #: the profile metadata that says how its interpretation hangs on the ground

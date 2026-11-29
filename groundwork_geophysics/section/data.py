@@ -42,7 +42,8 @@ from ..core.trace_section import (BAD_RADAR_VELOCITY, BEYOND_RECORD, C_M_PER_NS,
 from ..store.gpkg_store import ProjectStore
 from .context_cache import GatheredContext
 from .placement_resolve import NO_STATIONS_NOTE, ProfileLayout, Resolution, resolve
-from .topography import (GROUND_CHANGE_M, INTERP_GROUND, KEPT_LOCAL, LOCAL_PIECE_IDS,
+from .topography import (FROZEN_GROUNDS, GROUND_CHANGE_M, INTERP_GROUND, KEPT_LOCAL,
+                         LOCAL_PIECE_IDS,
                          REAL_KINDS, TOPOGRAPHY_SOURCES, Surface, dem_line, flat_line,
                          ground_record, largest_change, local_surface, remembered_ground,
                          sounding_line, station_line, station_marks, topo_set)
@@ -1130,7 +1131,8 @@ class SectionDataProvider:
         return (ground, _array_key(np.asarray(profile.xy, float)),
                 # the remembered ground of the interpretation changes no placement
                 json.dumps({k: v for k, v in profile.metadata.items()
-                            if k not in (INTERP_GROUND, LOCAL_PIECE_IDS, KEPT_LOCAL)},
+                            if k not in (INTERP_GROUND, LOCAL_PIECE_IDS, KEPT_LOCAL,
+                                         FROZEN_GROUNDS)},
                            sort_keys=True, default=str),
                 tuple((s.id, _array_key(s.numbers), _array_key(s.xyz), _array_key(s.chainage),
                        _array_key(s.offset), _array_key(s.inline), float(s.metre0))
@@ -1275,7 +1277,7 @@ class SectionDataProvider:
         self.notify_changed()
         return dz
 
-    def settle_local_interpretation(self, profile_id: str) -> bool:
+    def settle_local_interpretation(self, profile_id: str) -> int:
         """Pieces drawn while the profile had no real heights are re-hung once, keeping
         their depth, from the local surface the profile would have without real heights
         (with its reference shift) onto real ground, now that it has station, DEM, model or
@@ -1284,8 +1286,8 @@ class SectionDataProvider:
         ground becoming the current one; else only the pieces drawn without heights after a
         real ground was remembered (``LOCAL_PIECE_IDS``), onto that remembered ground (a
         difference to the current one is then the user's to decide, ``ground_change``).
-        The only automatic move; each piece moves once. True when it settled. Not
-        undoable."""
+        The only automatic move; each piece moves once. Returns how many pieces moved (0
+        also when only the profile's record was settled). Not undoable."""
         built = self._build(profile_id)
         profile = built.profile
         meta = None if profile is None else profile.metadata
@@ -1305,13 +1307,16 @@ class SectionDataProvider:
             onto = remembered_ground(meta) or real.line
         meta.pop(KEPT_LOCAL, None)
         version = self._current_version()
+        moved = 0
         if version is None or ids == set():
             self.store.save_profile(profile)
-        elif self.store.rehang_pieces(version, profile_id, old.line, onto, profile=profile,
-                                      ids=ids):
-            self.store.rebuild_derived(version, self._chainages())
+        else:
+            moved = self.store.rehang_pieces(version, profile_id, old.line, onto,
+                                             profile=profile, ids=ids)
+            if moved:
+                self.store.rebuild_derived(version, self._chainages())
         self.notify_redraw()
-        return True
+        return moved
 
     # -- the ground line the interpretation hangs on -----------------------------------------
     def interp_ground(self, profile_id: str):
@@ -1319,6 +1324,38 @@ class SectionDataProvider:
         confirmed on (``topography.remembered_ground``); None when none is remembered."""
         profile = self._profile(profile_id)
         return None if profile is None else remembered_ground(profile.metadata)
+
+    def freeze_grounds(self, frozen_id: str) -> None:
+        """Keep each profile's remembered ground (and whether its pieces wait to settle)
+        with the frozen version ``frozen_id``, for Start from This Version."""
+        for profile in self.store.profiles():
+            meta = profile.metadata
+            if INTERP_GROUND not in meta and not meta.get("local_pieces"):
+                continue
+            kept = dict(meta.get(FROZEN_GROUNDS) or {})
+            kept[frozen_id] = {"ground": meta.get(INTERP_GROUND),
+                               "local": bool(meta.get("local_pieces"))}
+            meta[FROZEN_GROUNDS] = kept
+            self.store.save_profile(profile)
+
+    def restore_grounds(self, frozen_id: str) -> None:
+        """After Start from This Version: each profile's remembered ground as it was when
+        ``frozen_id`` was frozen; for an older frozen version without one, the current
+        real ground is remembered silently (as for an older project)."""
+        for profile in self.store.profiles():
+            meta = profile.metadata
+            kept = (meta.get(FROZEN_GROUNDS) or {}).get(frozen_id)
+            for key in (INTERP_GROUND, "local_pieces", LOCAL_PIECE_IDS, KEPT_LOCAL):
+                meta.pop(key, None)
+            if kept is not None:
+                if kept.get("ground") is not None:
+                    meta[INTERP_GROUND] = kept["ground"]
+                if kept.get("local"):
+                    meta["local_pieces"] = True
+            self.store.save_profile(profile)
+            if kept is None:
+                self.remember_ground_if_missing(profile.id)
+        self.notify_changed()
 
     def remember_ground_if_missing(self, profile_id: str) -> bool:
         """An older project (or a profile drawn on before this was kept): when the profile

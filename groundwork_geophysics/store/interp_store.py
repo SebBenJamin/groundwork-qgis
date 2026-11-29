@@ -153,6 +153,22 @@ class InterpStoreMixin:
         piece.vertices = p.vertices
         return p
 
+    def save_pieces(self, pieces: list, profile=None) -> None:
+        """Save ``pieces`` (of writable versions) and, when given, ``profile`` in ONE
+        transaction: a failure leaves all of them as they were."""
+        for piece in pieces:
+            self._writable(piece.version_id)
+        stamp = now()
+        with self._tx() as ds:
+            pl = ds.GetLayerByName("interp_pieces")
+            for piece in pieces:
+                p = normalise(piece)
+                p.created = p.created or stamp
+                p.modified = stamp
+                self._write_piece(pl, p)
+            if profile is not None:
+                self._write_profile(ds, profile)
+
     def delete_piece(self, piece_id: str) -> None:
         with self._tx() as ds:
             pl = ds.GetLayerByName("interp_pieces")

@@ -142,7 +142,9 @@ class VersionBar:
         if not name:
             return
         store.ensure_interpretation()
-        store.freeze_current(name)
+        frozen = store.freeze_current(name)
+        self.ctl.dock.provider.freeze_grounds(frozen.id)
+        self.ctl.undo.clear()                   # its steps belong to what was frozen
         self.refresh(self.combo.currentData() or "")
 
     def start_from(self) -> None:
@@ -157,8 +159,11 @@ class VersionBar:
             name = self.ask_name("Name for the current version before replacing it")
             if not name:
                 return
-            store.freeze_current(name)
+            frozen = store.freeze_current(name)
+            self.ctl.dock.provider.freeze_grounds(frozen.id)
         store.restore_from(vid)
+        self.ctl.dock.provider.restore_grounds(vid)
+        self.ctl.undo.clear()                   # an older step could save replaced pieces
         self.refresh("")
         self.ctl.changed(store.current_version().id)
 

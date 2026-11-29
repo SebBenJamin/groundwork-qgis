@@ -40,6 +40,10 @@ GROUND_QUESTION = ("The ground line of this profile changed since its interpreta
 FOLLOWED = "{n} interpretation pieces moved with the ground line (by up to {x} m)."
 FOLLOWED_ONE = "1 interpretation piece moved with the ground line (by up to {x} m)."
 KEPT = "The interpretation keeps its elevations."
+GROUND_FAILED = "The interpretation could not be saved: {error}. Nothing was changed."
+#: a piece stored at elevations on a profile that lost its heights
+KEEPS_ELEVATIONS = ("This piece keeps the elevations it was drawn at. It can be edited again "
+                    "when the profile has heights.")
 TOOL_STOPPED = ("The ground line changed: choose Follow the New Ground Line or Keep Elevations "
                 "in the Interpretation menu before drawing on.")
 TOOLS = (("pan", "Pan"), ("line", "Line"), ("polygon", "Polygon"), ("point", "Point"),
@@ -447,6 +451,10 @@ class InterpController(QObject):
         (``decide_ground``): cancelled, or after the pieces followed the ground, nothing is
         saved and the piece as it is now is returned."""
         import copy
+        why = self.edit_refusal(old)
+        if why:
+            self.notify(why)
+            return copy.deepcopy(old)
         answer = self.decide_ground()
         if answer is None or answer == "followed":
             fresh = next((p for p in self.current_pieces() if p.id == old.id), None)
@@ -462,6 +470,21 @@ class InterpController(QObject):
         self.dock.provider.store._writable(piece.version_id)
         self.undo.push("Delete piece", (self._feature(piece), piece, self._waits(piece)),
                        (None, None, None))
+
+    def edit_refusal(self, piece) -> str | None:
+        """Why ``piece`` cannot be edited now, or None: on a profile without heights a
+        piece stored at elevations would be pulled onto the flat line."""
+        from .topography import INTERP_GROUND, LOCAL_PIECE_IDS
+        prov = self.dock.provider
+        try:
+            meta = prov.store.profile(piece.profile_id).metadata
+            surface = prov.surface(piece.profile_id)
+        except Exception:                       # cannot tell: the edit goes on as before
+            return None
+        if surface is None or not surface.local or INTERP_GROUND not in meta \
+                or meta.get("local_pieces") or piece.id in (meta.get(LOCAL_PIECE_IDS) or ()):
+            return None
+        return KEEPS_ELEVATIONS
 
     def _agree_ground(self, profile_id: str) -> None:
         """Before a piece is saved with nothing to decide: the current real ground is the
@@ -717,6 +740,8 @@ class InterpController(QObject):
         else:
             meta = {INTERP_GROUND: ground_record(surface.line), KEPT_LOCAL: None}
         self.undo.push_with(self._apply_ground, FOLLOW_TEXT, before, (pid, pieces, meta))
+        if getattr(self, "_ground_failed", False):
+            return 0
         x = fmt_trim(change, 2)
         self.notify(FOLLOWED_ONE.format(x=x) if n == 1 else FOLLOWED.format(n=n, x=x))
         return n
@@ -734,23 +759,28 @@ class InterpController(QObject):
         meta = ({KEPT_LOCAL: True} if surface.local else
                 {INTERP_GROUND: ground_record(surface.line)})
         self.undo.push_with(self._apply_ground, KEEP_TEXT, before, (pid, before[1], meta))
-        self.notify(KEPT)
+        if not getattr(self, "_ground_failed", False):
+            self.notify(KEPT)
 
-    def _apply_ground(self, state: tuple, _other: tuple) -> None:
+    def _apply_ground(self, state: tuple, _other: tuple) -> bool | None:
         """One side of a ground command: the pieces as they were (or moved) and the
         profile's remembered ground and settle marker."""
         import copy
         pid, pieces, meta = state
         store = self.dock.provider.store
-        for p in pieces:
-            store.save_piece(copy.deepcopy(p))
         profile = store.profile(pid)
         for key, value in meta.items():
             if value is None:
                 profile.metadata.pop(key, None)
             else:
                 profile.metadata[key] = copy.deepcopy(value)
-        store.save_profile(profile)
+        self._ground_failed = False
+        try:
+            store.save_pieces(copy.deepcopy(pieces), profile)     # all or nothing
+        except (OSError, ValueError, RuntimeError) as exc:     # a slot never raises: the
+            self._ground_failed = True                         # step is dropped, nothing
+            self.notify(GROUND_FAILED.format(error=exc))      # changed
+            return False
         self.changed(store.current_version().id)
         self.dock._update_info()
 

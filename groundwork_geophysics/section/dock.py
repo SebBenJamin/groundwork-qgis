@@ -48,7 +48,8 @@ HINT_NO_PROFILE = "Choose a profile above, or pick one on the map."
 HINT_NO_PROFILE_LINK = ('Choose a profile above, or <a href="pick">pick one on the map</a>.')
 HINT_HOVER = "Move the mouse over the section to read values."
 MISSING_PROFILE = "Profile not found in the Groundwork project; it may have been deleted."
-SETTLED = "Interpretation on {profile} moved onto the real surface: {n} piece(s)"
+SETTLED = "Interpretation on {profile} moved onto the real surface: {n} pieces"
+SETTLED_ONE = "Interpretation on {profile} moved onto the real surface: 1 piece"
 SETTLE_FAILED = ("Could not move the interpretation on {profile} onto the real surface: "
                  "{error}. It is tried again when the section is refreshed.")
 REFERENCE_FAILED = "Could not save the reference height: {error}. Nothing was changed."
@@ -635,17 +636,16 @@ class SectionDock(QDockWidget):
             return None
         name = profile.name or profile.id
         try:
-            store = self.provider.store
-            version = store.current_version().id if store.has_interpretation() else None
-            n = len(store.pieces(version, profile.id)) if version is not None else 0
-            if not self.provider.settle_local_interpretation(profile.id):
+            n = self.provider.settle_local_interpretation(profile.id)
+            if not n:                           # nothing moved: no message, stack kept
                 return None
             self.interp.undo.clear()
             self._reload_interp_layers()
         except STORE_ERRORS as exc:
             self.interp.undo.clear()
             return SETTLE_FAILED.format(profile=name, error=exc)
-        return SETTLED.format(profile=name, n=n) if n else None
+        return SETTLED_ONE.format(profile=name) if n == 1 else SETTLED.format(profile=name,
+                                                                               n=n)
 
     def _reload_interp_layers(self) -> None:
         """The map's interpretation layers read the rebuilt derived tables again."""

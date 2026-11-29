@@ -135,7 +135,7 @@ def test_dock_settles_on_open_and_says_so(qgis_app, tmp_path, make_dock):
     _heights(st, p)
     dock = make_dock(st)
     dock.open_profile(p.id)
-    assert dock.readout.text() == "Interpretation on D moved onto the real surface: 1 piece(s)"
+    assert dock.readout.text() == "Interpretation on D moved onto the real surface: 1 piece"
     assert _z(st, p.id)[0] == pytest.approx(np.interp(10.0, [0, 30], [100, 101]) - 3.0)
 
 

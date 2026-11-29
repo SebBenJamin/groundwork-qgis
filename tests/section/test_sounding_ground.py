@@ -365,3 +365,46 @@ def test_a_profile_on_its_soundings_takes_part_in_ties(tmp_path):
     assert [t.other_id for t in provider.ties(a.id)] == [b.id]
     provider.context_source = lambda profile: ContextItems()      # local again: no ties
     assert provider.ties(a.id) == []
+
+
+def test_a_really_removed_soundings_layer_makes_the_profile_local_again(qgis_app, tmp_path):
+    import numpy as np
+    from qgis.core import QgsFeature, QgsGeometry, QgsPointXY, QgsProject, QgsVectorLayer
+
+    from groundwork_geophysics.core.context_settings import ContextSettings, SoundingSetting
+    from groundwork_geophysics.core.model import profile_from_polyline
+    from groundwork_geophysics.section.context_layers import ContextGatherer
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.store.gpkg_store import ProjectStore
+    from groundwork_geophysics.ui.context_dialog import write_settings
+    prj = QgsProject()
+    pts = QgsVectorLayer("Point?crs=EPSG:25832&field=id:string&field=elevation:double", "P",
+                         "memory")
+    table = QgsVectorLayer("None?field=id:string&field=top:double&field=resistivity:double",
+                           "T", "memory")
+    for x, z in ((10.0, 213.0), (60.0, 215.0)):
+        f = QgsFeature(pts.fields())
+        f.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(x, 1.0)))
+        f.setAttributes([f"S{x:g}", z])
+        pts.dataProvider().addFeatures([f])
+        for top, value in ((0.0, 30.0), (4.0, 300.0)):
+            row = QgsFeature(table.fields())
+            row.setAttributes([f"S{x:g}", top, value])
+            table.dataProvider().addFeatures([row])
+    prj.addMapLayers([pts, table])
+    write_settings(prj, ContextSettings(soundings=[SoundingSetting(
+        pts.id(), id_field="id", elevation_field="elevation", log_layer_id=table.id(),
+        log_id_field="id", top_field="top", value_field="resistivity", distance=5.0)]))
+    st = ProjectStore.create(tmp_path / "r.gpkg", CRS)
+    p = profile_from_polyline("R", CRS, np.array([[0.0, 0.0], [100.0, 0.0]]))
+    st.save_profile(p)
+    provider = SectionDataProvider(st)
+    g = ContextGatherer(prj, CRS, on_change=provider.notify_changed)
+    try:
+        provider.context_source = g.items_for
+        assert provider.surface(p.id).kind == "soundings"
+        prj.removeMapLayer(pts.id())
+        provider.notify_changed()
+        assert provider.is_local(p.id)
+    finally:
+        g.close()
