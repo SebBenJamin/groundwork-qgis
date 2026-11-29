@@ -503,3 +503,41 @@ def test_the_line_under_the_section_counts_soundings_without_a_pixel(qgis_app, d
     dock._ctx = None
     dock._show_info()
     assert "Zoomed out" not in dock.info.text()
+
+
+def _deep_soundings_profile(store):
+    """A 100 m profile without datasets and six soundings 60 m deep on it."""
+    from groundwork_geophysics.core.model import Profile
+    p = Profile("short", "Short", np.array([[0.0, 500.0], [100.0, 500.0]]), "EPSG:25832")
+    store.save_profile(p)
+    pts = [_sounding(10.0 + 16.0 * i, tops=(0.0, 20.0), values=(10.0, 100.0),
+                     z_top=200.0 + i * 0.5, bottom=60.0, offset=0.5) for i in range(6)]
+    return p, pts
+
+
+@pytest.mark.parametrize("shown_first", [True, False])
+def test_zoom_full_shows_a_short_deep_soundings_section_whole(qgis_app, store_with_model,
+                                                              make_dock, shown_first):
+    from groundwork_geophysics.section.dock import SectionDock  # noqa: F401
+    st = store_with_model[0]
+    p, pts = _deep_soundings_profile(st)
+    dock = make_dock(st)
+    if not shown_first:
+        dock.hide()
+    dock.provider.context_source = _Source(pts, distance=5.0)
+    dock.provider.notify_changed()
+    dock.open_profile(p.id)
+    for _ in range(50):
+        qgis_app.processEvents()
+        if not dock.is_busy():
+            break
+    dock.zoom_full()
+    if not shown_first:
+        dock.show()
+    for _ in range(20):
+        qgis_app.processEvents()
+    d, e = dock.canvas.visibleDistanceRange(), dock.canvas.visibleElevationRange()
+    s0, s1, z0, z1 = dock._fit_extent()          # ground line and column bottoms
+    assert z1 - z0 >= 60.0
+    assert d.lower() <= 10.0 and d.upper() >= 90.0
+    assert e.lower() <= z0 and e.upper() >= z1 + 2.0          # columns whole, room above
