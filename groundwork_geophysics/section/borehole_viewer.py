@@ -89,7 +89,6 @@ class BoreholeCanvas(QWidget):
         self.dropped_labels: list[str] = []   # labels of the last paint left out for want of room
         self.overlapping = False              # last paint: columns overlap at true distance
         self.label_spans: list = []           # last paint: (point, (x0, x1)) of the labels
-        self._label_columns: list = []        # last paint: each label's column (QRectF)
         self._drag = None
         self._press = None
         self.setMouseTracking(True)
@@ -162,14 +161,14 @@ class BoreholeCanvas(QWidget):
             ez = extent_z(points, "elevation", self.viewer.surface_at)
         xs = self._x_layout(points)
         if self.viewer.mode == "even":
-            t = fit((0.0, 1.0), ez, (w - AXIS_PX, h - LABEL_PX), None)
+            t = fit((0.0, 1.0), ez, (w - AXIS_PX, h - self.label_room()), None)
             total = xs[-1] - COLUMN_PX / 2 + self._widths(points)[-1]
             spare = self._even_room() - total             # < 0: start at the left edge
             t = ViewTransform(-(AXIS_PX + max(0.0, spare / 2)), 1.0,
-                              t.z0 + LABEL_PX / t.z_scale, t.z_scale)
+                              t.z0 + self.label_room() / t.z_scale, t.z_scale)
         else:
             pad = max(5.0, 0.05 * (max(xs) - min(xs)))
-            extent_x, size = (min(xs) - pad, max(xs) + pad), (w - AXIS_PX, h - LABEL_PX)
+            extent_x, size = (min(xs) - pad, max(xs) + pad), (w - AXIS_PX, h - self.label_room())
             if self.viewer.is_auto_ve():                  # the exaggeration that fills both ways
                 from .view_fit import AUTO_MAX, AUTO_MIN
                 ve = vertical_exaggeration(fit(extent_x, ez, size, None))
@@ -180,7 +179,7 @@ class BoreholeCanvas(QWidget):
                 self.viewer.ve_spin.setToolTip(VE_TIP)
             t = fit(extent_x, ez, size, ve)
             t = ViewTransform(t.x0 - AXIS_PX / t.x_scale, t.x_scale,
-                              t.z0 + LABEL_PX / t.z_scale, t.z_scale)
+                              t.z0 + self.label_room() / t.z_scale, t.z_scale)
         self.transform = t
 
     # -- painting ------------------------------------------------------------------------------
@@ -289,7 +288,6 @@ class BoreholeCanvas(QWidget):
                 pending.append((p, px, label_y, z_top, highlight))
                 areas.append((area, col))
         self.overlapping = v.mode == "true" and overlaps_neighbours(areas)
-        self._label_columns = [c for _a, c in areas]     # labels stay off the other columns
         self._draw_labels(painter, pending)
         self._axis(painter)
         if v.mode == "true":
@@ -322,11 +320,10 @@ class BoreholeCanvas(QWidget):
         return lines
 
     def _draw_labels(self, painter, pending) -> None:
-        """The columns' labels, in rows so they never overlap (the clicked borehole's
-        first). A label stands only over its own column: centred on it, moved aside only
-        within the room up to the next columns (and right of the axis title), never over
-        another column; a label without such room, or with the room above the columns full,
-        is left out (and named). Columns out of the window get no label and are not named."""
+        """The columns' labels, in rows so they never overlap (the clicked column's first),
+        each centred on its own column, boreholes and soundings alike; only when the room
+        above the columns is full is a label left out. A first label that would run over
+        the axis title starts right of it."""
         v = self.viewer
         fmt = v.font_button.textFormat()
         title_right = 2.0 + _axis_font_metrics(painter).horizontalAdvance(self._axis_title()) + 4
@@ -334,29 +331,17 @@ class BoreholeCanvas(QWidget):
         painter.setFont(fmt.toQFont())
         painter.setPen(QPen(fmt.color()))
         fm = painter.fontMetrics()
-        width = painter.device().width()
         blocks = [(self._label_lines(p, z_top), x, y_top) for p, x, y_top, z_top, _h in pending]
-        wanted = [(x - w / 2 - 3, x + w / 2 + 3) for lines, x, _y in blocks
-                  for w in [max((fm.horizontalAdvance(t) for t in lines), default=0)]]
-        cols = self._label_columns
-        columns = [(c.left(), c.right()) for c in cols]
-        spans = own_column_spans(wanted, columns, title_right)
+        spans = [clear_of_title((x - w / 2 - 3, x + w / 2 + 3), title_right)
+                 for lines, x, _y in blocks
+                 for w in [max((fm.horizontalAdvance(t) for t in lines), default=0)]]
         highlight = next((i for i, item in enumerate(pending) if item[4]), None)
         block = max((len(lines) for lines, _x, _y in blocks), default=1) * fm.height()
-        rows = max(1, int((LABEL_PX - 10) // max(block, 1)))
-        placed = [None] * len(spans)
-        fitting = [i for i, span in enumerate(spans) if span is not None]
-        chosen = choose_viewer_labels([spans[i] for i in fitting],
-                                      fitting.index(highlight) if highlight in fitting else None,
-                                      rows)
-        for i, row in zip(fitting, chosen):
-            placed[i] = row
+        rows = max(1, int((self.label_room() - 10) // max(block, 1)))
         self.dropped_labels = []
         self.label_spans = []                   # (point, (x0, x1)) of each label drawn
-        for (lines, _x, y_top), span, row, item, col in zip(blocks, spans, placed, pending,
-                                                             cols):
-            if col.right() < AXIS_PX or col.left() > width:
-                continue                        # out of the window: neither drawn nor named
+        for (lines, _x, y_top), span, row, item in zip(
+                blocks, spans, choose_viewer_labels(spans, highlight, rows), pending):
             if row is None and lines:
                 self.dropped_labels.append(item[0].label)
             if row is None or not lines:
@@ -369,29 +354,44 @@ class BoreholeCanvas(QWidget):
                 y -= fm.height()
         painter.restore()
 
+    def label_room(self) -> float:
+        """Pixels above the columns for their labels: ``LABEL_PX``; with soundings shown,
+        more when two rows of the labels as set (name, elevation, distance) need it, so a
+        sounding and a borehole close together are both named, one row above the other
+        (a profile with boreholes only keeps the room it always had)."""
+        v = self.viewer
+        if not any(p.kind == "sounding" for p in v.columns):
+            return float(LABEL_PX)
+        from qgis.PyQt.QtGui import QFontMetricsF
+        fm = QFontMetricsF(v.font_button.textFormat().toQFont())
+        lines = sum(1 for key in ("name", "elevation", "distance")
+                    if v.label_check[key].isChecked()
+                    and (key != "elevation" or v.axis == "elevation")) or 1
+        return max(float(LABEL_PX), 10 + 2 * lines * fm.height() + 4)
+
     def _axis_title(self) -> str:
         return "Depth (m)" if self.viewer.axis == "depth" else "Elevation (m)"
 
     def _axis(self, painter) -> None:
         t, v = self.transform, self.viewer
         h = painter.device().height()
-        top_z, bottom_z = t.from_px(0, LABEL_PX)[1], t.from_px(0, h)[1]
+        top_z, bottom_z = t.from_px(0, self.label_room())[1], t.from_px(0, h)[1]
         span = max(top_z - bottom_z, 1e-6)
         step = next((s for s in (0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500)
                      if s * t.z_scale >= 28), 1000)
         painter.save()
         painter.setPen(QPen(QColor(*AXIS_RGB)))
         painter.setFont(_axis_font(painter))
-        painter.drawLine(QPointF(AXIS_PX - 4, LABEL_PX), QPointF(AXIS_PX - 4, h))
+        painter.drawLine(QPointF(AXIS_PX - 4, self.label_room()), QPointF(AXIS_PX - 4, h))
         z = np.floor(top_z / step) * step
         while z >= bottom_z - 1e-9 and span > 0:
             y = t.to_px(0, z)[1]
-            if y >= LABEL_PX:
+            if y >= self.label_room():
                 painter.drawLine(QPointF(AXIS_PX - 8, y), QPointF(AXIS_PX - 4, y))
                 value = -z if v.axis == "depth" else z
                 painter.drawText(QPointF(2, y + 4), tick_text(value))
             z -= step
-        painter.drawText(QPointF(2, LABEL_PX - 6), self._axis_title())
+        painter.drawText(QPointF(2, self.label_room() - 6), self._axis_title())
         painter.restore()
 
     # -- readout -------------------------------------------------------------------------------
@@ -451,7 +451,7 @@ class BoreholeCanvas(QWidget):
         """The borehole whose column (with its label room) is under ``pos``, or ``None``."""
         for p, rect in self.column_rects:
             if rect.left() - 3 <= pos.x() <= rect.right() + 3 and \
-                    rect.top() - LABEL_PX <= pos.y() <= rect.bottom() + 3:
+                    rect.top() - self.label_room() <= pos.y() <= rect.bottom() + 3:
                 return p
         return None
 
@@ -1205,47 +1205,19 @@ def _axis_font_metrics(painter):
     return QFontMetricsF(_axis_font(painter), painter.device())
 
 
-SAME_PLACE_PX = 2.0          # columns whose centres are closer stand at one place (a repeat)
-
-
-def own_column_spans(wanted, columns, left_edge: float = -np.inf) -> list:
-    """Where each column's label may stand: ``wanted`` (x0, x1), centred on its column,
-    moved only as far as needed to stay off every other column (``columns``: the (left,
-    right) of each, in the same order; a column centred within ``SAME_PLACE_PX`` of its own
-    stands at its place and does not count) and right of ``left_edge``, still over its own
-    column's centre; None when there is no such room: a name never stands over a column it
-    does not belong to."""
-    out = []
-    for i, ((x0, x1), (c0, c1)) in enumerate(zip(wanted, columns)):
-        centre = (c0 + c1) / 2
-        lo, hi = left_edge, np.inf
-        for j, (d0, d1) in enumerate(columns):
-            other = (d0 + d1) / 2
-            if j == i or abs(other - centre) < SAME_PLACE_PX:   # itself, or at its place
-                continue
-            if other < centre:
-                lo = max(lo, d1 + 1)
-            else:
-                hi = min(hi, d0 - 1)
-        w = x1 - x0
-        shift = max(0.0, lo - x0) - max(0.0, x1 - hi)
-        span = (x0 + shift, x1 + shift)
-        fits = w <= hi - lo and span[0] <= centre <= span[1]
-        out.append(span if fits else None)
-    return out
+def clear_of_title(span, title_right: float):
+    """A label's (x0, x1) moved right so it starts after the axis title, when it would run
+    over it; else unchanged."""
+    x0, x1 = span
+    return span if x0 >= title_right else (title_right, title_right + (x1 - x0))
 
 
 def overlaps_neighbours(areas) -> bool:
     """Whether a column's drawn area (its curve tracks, layer text) reaches over another
-    column: ``areas`` are (area, column) rectangles; columns at one place (``SAME_PLACE_PX``)
-    do not count."""
-    cols = [(c.left(), c.right()) for _a, c in areas]
-    for a, c in areas:
-        centre = c.center().x()
-        for d0, d1 in cols:
-            if abs((d0 + d1) / 2 - centre) < SAME_PLACE_PX:     # itself, or at its place
-                continue
-            if a.left() < d1 - 1 and a.right() > d0 + 1:
+    column: ``areas`` are (area, column) rectangles."""
+    for i, (a, _c) in enumerate(areas):
+        for j, (_a, d) in enumerate(areas):
+            if i != j and a.left() < d.right() - 1 and a.right() > d.left() + 1:
                 return True
     return False
 

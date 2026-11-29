@@ -952,50 +952,69 @@ def test_a_ticked_layer_text_shows_on_the_sections_sounding_columns(qgis_app):
 
 
 # -- final fix wave B --------------------------------------------------------------------------
-def test_a_name_never_stands_over_a_column_it_does_not_belong_to(fake_dock, qgis_app):
-    # a borehole and a sounding closer together than their labels are wide: no label
-    # reaches over the other column; one left out is named
+def test_a_borehole_and_a_sounding_close_together_are_both_named_in_two_rows(fake_dock,
+                                                                            qgis_app):
+    # closer together than their names are wide (the Erfurt EN-RK 42 / VES 3 case): both
+    # named, one row above the other, each centred on its own column
     from groundwork_geophysics.core.context import ContextItems
     from groundwork_geophysics.core.context_settings import SoundingSetting
-    points = [_bh(10.0, "EN-RK 42 with a long name", 25.0, [(0, 2, "sand", None)],
-                  bid="B", layer_id="L1"),
-              _snd(11.2, "VES 3 with a long name too")]
+    points = [_bh(10.0, "EN-RK 42", 25.0, [(0, 2, "sand", None)], bid="B", layer_id="L1"),
+              _snd(10.6, "VES 3")]
     fake_dock.provider.items["near"] = ContextItems(
         points=points, sounding_views={0: SoundingSetting("S1", method="ves")})
     v = _fresh(fake_dock, qgis_app, pid="near", options={"mode": "true", "axis": "elevation"})
     try:
-        v.canvas.render_image()
+        v.canvas.render_image((800, 500))
         rects = dict((p.label, r) for p, r in v.canvas.column_rects)
-        assert len(rects) == 2 and not rects[points[0].label].intersects(rects[points[1].label])
-        for p, (x0, x1) in v.canvas.label_spans:
-            for other, r in rects.items():
-                if other != p.label:
-                    assert x1 <= r.left() or x0 >= r.right(), (p.label, other)
-        drawn = {p.label for p, _s in v.canvas.label_spans}
-        assert drawn | set(v.canvas.dropped_labels) == set(rects)
-        assert v.canvas.dropped_labels                        # the room is too narrow
+        spans = dict((p.label, s) for p, s in v.canvas.label_spans)
+        assert set(spans) == {"EN-RK 42", "VES 3"} and v.canvas.dropped_labels == []
+        a, b = spans["EN-RK 42"], spans["VES 3"]
+        assert a[1] > b[0]                                    # they would overlap in a row
+        for name, (x0, x1) in spans.items():
+            assert (x0 + x1) / 2 == pytest.approx(rects[name].center().x(), abs=1.0)
     finally:
         v.close()
         v.deleteLater()
 
 
-def test_label_spans_stay_off_other_columns_and_right_of_the_axis_title():
-    from groundwork_geophysics.section.borehole_viewer import own_column_spans
-    columns = [(100.0, 128.0), (140.0, 168.0), (300.0, 328.0), (301.0, 329.0)]
-    wanted = [(84.0, 144.0), (124.0, 184.0), (290.0, 338.0), (291.0, 339.0)]
-    spans = own_column_spans(wanted, columns, left_edge=70.0)
-    assert spans[0] == (79.0, 139.0)              # moved left, off the next column
-    assert spans[1] == (129.0, 189.0)             # moved right, off the one before
-    assert spans[2] == (290.0, 338.0) and spans[3] == (291.0, 339.0)    # at one place
-    assert own_column_spans([(10.0, 60.0)], [(20.0, 48.0)], left_edge=30.0) == [(30.0, 80.0)]
-    squeezed = own_column_spans([(0.0, 20.0), (24.0, 84.0), (80.0, 100.0)],
-                                [(0.0, 28.0), (40.0, 68.0), (80.0, 108.0)])
-    assert squeezed[1] is None                    # 60 px wanted, 50 px between its neighbours
-    # columns overlapping without standing at one place: neither name over the other column
-    assert own_column_spans([(290.0, 338.0), (300.0, 348.0)],
-                            [(300.0, 328.0), (310.0, 338.0)]) == [None, None]
-    # pushed off its own column's centre (the axis title to the left): left out
-    assert own_column_spans([(10.0, 60.0)], [(20.0, 48.0)], left_edge=40.0) == [None]
+def test_a_label_starts_right_of_the_axis_title_and_is_kept_otherwise():
+    from groundwork_geophysics.section.borehole_viewer import clear_of_title
+    assert clear_of_title((10.0, 60.0), 70.0) == (70.0, 120.0)
+    assert clear_of_title((80.0, 120.0), 70.0) == (80.0, 120.0)
+
+
+def test_boreholes_alone_are_labelled_as_before_soundings_came(fake_dock, qgis_app,
+                                                               monkeypatch):
+    """Three boreholes closer than their names, as placed at 768845d (recorded there):
+    with names only all three named, in rows; with names and elevations one row, the first
+    left out and named."""
+    from groundwork_geophysics.core.context import ContextItems
+    from groundwork_geophysics.section import borehole_viewer as bv
+    fake_dock.provider.items["trio"] = ContextItems(points=[
+        _bh(10.0 + 0.5 * i, f"RK 10{i}", 20.0, [(0, 2, "sand", None)]) for i in range(3)])
+    seen = []
+    real = bv.choose_viewer_labels
+    monkeypatch.setattr(bv, "choose_viewer_labels", lambda spans, h=None, rows=1: seen.append(
+        ([tuple(round(v, 1) for v in s) for s in spans], rows, real(spans, h, rows)))
+        or seen[-1][2])
+    recorded = {
+        ("true", False): ([(307.0, 337.0), (332.0, 359.0), (354.0, 384.0)], 3, [0, 1, 0], []),
+        ("even", False): ([(258.5, 288.5), (328.0, 355.0), (394.5, 424.5)], 3, [0, 0, 0], []),
+        ("true", True): ([(306.0, 338.0), (329.5, 361.5), (353.0, 385.0)], 1, [0, None, 0],
+                         ["RK 101"]),
+        ("even", True): ([(257.5, 289.5), (325.5, 357.5), (393.5, 425.5)], 1, [0, 0, 0], [])}
+    for (mode, elevation), (spans, rows, placed, dropped) in recorded.items():
+        v = _fresh(fake_dock, qgis_app, pid="trio", options={
+            "mode": mode, "axis": "elevation",
+            "labels": {"name": True, "elevation": elevation, "distance": False}})
+        try:
+            seen.clear()
+            v.canvas.render_image((800, 500))
+            assert seen[-1] == (spans, rows, placed), (mode, elevation)
+            assert v.canvas.dropped_labels == dropped
+        finally:
+            v.close()
+            v.deleteLater()
 
 
 def test_columns_overlapping_at_true_distance_name_the_way_out(fake_dock, qgis_app):
