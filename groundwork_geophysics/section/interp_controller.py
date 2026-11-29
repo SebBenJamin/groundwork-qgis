@@ -142,13 +142,6 @@ class InterpController(QObject):
         act.triggered.connect(self.export)
         self.buttons["export"] = act
         self.menu.addSeparator()
-        for key, text, slot in (("follow_ground", FOLLOW_TEXT, self.follow_ground),
-                                ("keep_elevations", KEEP_TEXT, self.keep_elevations)):
-            act = self.menu.addAction(text)
-            act.triggered.connect(lambda _=False, fn=slot: fn())
-            self.buttons[key] = act
-        self.menu.aboutToShow.connect(self.refresh_ground)
-        self.menu.addSeparator()
         act = self.menu.addAction("Field Notes…")
         act.setToolTip("The field notes of this profile: add, edit, switch off, delete")
         act.triggered.connect(self.show_field_notes)
@@ -176,6 +169,13 @@ class InterpController(QObject):
         self.menu.addAction(self.versions.restore_button)
         self.menu.addSeparator()
         self.menu.addMenu(self.versions.compare_menu)
+        self.menu.addSeparator()                # when the ground line changed under it
+        for key, text, slot in (("follow_ground", FOLLOW_TEXT, self.follow_ground),
+                                ("keep_elevations", KEEP_TEXT, self.keep_elevations)):
+            act = self.menu.addAction(text)
+            act.triggered.connect(lambda _=False, fn=slot: fn())
+            self.buttons[key] = act
+        self.menu.aboutToShow.connect(self.refresh_ground)
         self.bar.addWidget(self.versions.widget)
         self.buttons["pan"].setChecked(True)
         #: asks whether the interpretation follows a changed ground line: "follow", "keep" or
