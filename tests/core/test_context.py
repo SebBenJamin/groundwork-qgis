@@ -120,3 +120,36 @@ def test_strips_of_orders_by_strip_and_drops_empty():
             BandSegment(0, 10, "a1", strip=0, title="A")]
     assert [(t, [s.label for s in segs]) for t, segs in strips_of(band)] == [
         ("A", ["a1", "a2"]), ("C", ["b2"])]
+
+
+def _sounding(**kw):
+    return ProjectedPoint(20, 1.0, "S1", "sounding", 100.0, entry=0, bid="S1", layer_id="L",
+                          tops=np.array([0.0, 2.0]), values=np.array([10.0, 30.0]),
+                          bottom=2.5, **kw)
+
+
+def test_columns_are_boreholes_and_soundings_and_hidden_by_their_key():
+    from groundwork_geophysics.core.context import borehole_key, column_key, is_column
+    bh = ProjectedPoint(5, 0.0, "B1", "borehole", bid="B1", layer_id="BL")
+    plain = ProjectedPoint(5, 0.0, "W1", "point", bid="W1", layer_id="PL")
+    assert [is_column(p) for p in (bh, _sounding(), plain)] == [True, True, False]
+    assert column_key(_sounding()) == ("L", "S1") and column_key(bh) == ("BL", "B1")
+    assert column_key(plain) is None and column_key(_sounding(method="tem")) == ("L", "S1")
+    no_id = ProjectedPoint(5, 0.0, "S", "sounding", layer_id="L")
+    assert column_key(no_id) is None
+    assert borehole_key is column_key
+
+
+def test_a_point_without_sounding_fields_keeps_the_defaults():
+    p = ProjectedPoint(1, 0.0, "p", "point")
+    assert (p.tops, p.values, p.bottom, p.doi, p.residual, p.method) == (
+        None, None, None, None, None, "")
+
+
+def test_mirrored_keeps_soundings_and_their_views():
+    from groundwork_geophysics.core.context import ContextItems
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    view = SoundingSetting("L", column_px=30)
+    m = ContextItems(points=[_sounding(doi=2.0)], sounding_views={0: view}).mirrored(100)
+    assert m.sounding_views == {0: view} and m.points[0].s == 80
+    assert list(m.points[0].tops) == [0, 2] and m.points[0].doi == 2.0

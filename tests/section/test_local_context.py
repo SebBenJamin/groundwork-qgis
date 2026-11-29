@@ -171,3 +171,43 @@ def test_piece_saves_on_a_local_section_place_nothing(qgis_app, store_with_model
     monkeypatch.setattr(dock.provider, "surface",
                         lambda pid: pytest.fail("surface asked again"))
     dock.interp._mark_local(p.id)                 # already marked: returns at once
+
+
+def _soundings_and_a_borehole():
+    """Six soundings (no heights of their own) and a borehole, on a DEM of one sample."""
+    soundings = [ProjectedPoint(5.0 + 6 * i, 1.0, f"S{i + 1}", "sounding", None, entry=0,
+                                bid=f"S{i + 1}", layer_id="L1", tops=np.array([0.0, 2.0]),
+                                values=np.array([10.0, 20.0]), bottom=2.5) for i in range(6)]
+    items = _items()
+    return replace(items, points=sorted([_borehole(), *soundings], key=lambda p: p.s))
+
+
+@pytest.fixture
+def provider_local(store_with_model):
+    st, p, _ = store_with_model
+    _local(st, p)
+    provider = SectionDataProvider(st)
+    provider.context_source = lambda profile: _soundings_and_a_borehole()
+    assert provider.is_local(p.id)
+    return provider, p.id
+
+
+def test_a_section_without_heights_keeps_its_soundings(provider_local):
+    from groundwork_geophysics.section.data import LOCAL_REASON
+    provider_local, pid = provider_local
+    items = provider_local.drawn_context(pid)
+    assert [p.kind for p in items.points] == ["sounding"] * 6      # the borehole is left out
+    assert items.dem is None
+    snap = provider_local.snapshot(pid)
+    assert [p.kind for p in snap.context.points] == ["sounding"] * 6
+    assert snap.local_reason == LOCAL_REASON                       # the borehole and DEM
+    assert provider_local.profiles_showing_soundings([pid]) == {pid}
+    assert provider_local.profiles_showing_boreholes([pid]) == set()
+
+
+def test_soundings_alone_leave_nothing_out_of_a_local_section():
+    from groundwork_geophysics.section.data import without_heights
+    items = _soundings_and_a_borehole()
+    kept, left_out = without_heights(replace(items, dem=None, points=[
+        p for p in items.points if p.kind == "sounding"]))
+    assert len(kept.points) == 6 and not left_out

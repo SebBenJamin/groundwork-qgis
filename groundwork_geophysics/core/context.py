@@ -69,28 +69,45 @@ class ProjectedPoint:
     s: float
     offset: float      # signed, + = left of the profile
     label: str
-    kind: str          # "point" or "borehole"
+    kind: str          # "point", "borehole" or "sounding"
     z_top: float | None = None    # boreholes: elevation field, else DEM (see z_source)
     log: list[LogInterval] = field(default_factory=list)
     depth: float | None = None    # plain points: stick depth below the surface (m)
-    entry: int = -1               # boreholes: index into ContextSettings.boreholes
+    entry: int = -1               # index into ContextSettings.boreholes (or .soundings)
     z_source: str = ""            # "field", "dem" or "" (then the drawn surface is used)
     z_dem: float | None = None    # DEM at the borehole, sampled even when the field is set
     total_depth: float | None = None
     curves: list[Curve] = field(default_factory=list)
     flagged: bool = False         # elevation field and DEM differ by more than the tolerance
     bid: str = ""                 # boreholes: the id in its layer ("" = none: label is the name)
-    layer_id: str = ""            # boreholes: the borehole layer
+    layer_id: str = ""            # boreholes: the borehole layer (soundings: the point layer)
     x: float | None = None        # boreholes: map position (the 3D view stands them there)
     y: float | None = None
+    #: soundings: layer tops (m below the top, ascending) and one resistivity (ohm.m) each;
+    #: ``bottom`` is where the open last layer is drawn to (the entry's "draw to")
+    tops: np.ndarray | None = None
+    values: np.ndarray | None = None
+    bottom: float | None = None
+    doi: float | None = None
+    residual: float | None = None
+    method: str = ""
 
 
-def borehole_key(point: "ProjectedPoint") -> tuple[str, str] | None:
-    """(layer id, borehole id) - how a borehole is hidden in a profile; ``None`` without an
-    id (its label is then the layer's name, shared by every such borehole)."""
-    if point.kind != "borehole" or not point.bid or not point.layer_id:
+def is_column(point: "ProjectedPoint") -> bool:
+    """Whether ``point`` stands as a column on the section (a borehole or a sounding)."""
+    return point.kind in ("borehole", "sounding")
+
+
+def column_key(point: "ProjectedPoint") -> tuple[str, str] | None:
+    """(layer id, id) - how a borehole or a sounding is hidden in a profile; ``None`` for
+    other points and without an id (a borehole's label is then the layer's name, shared by
+    every such borehole)."""
+    if not is_column(point) or not point.bid or not point.layer_id:
         return None
     return point.layer_id, point.bid
+
+
+borehole_key = column_key
 
 
 def collar_height(field_z: float | None, dem_z: float | None,
@@ -146,6 +163,8 @@ class ContextItems:
     #: section look per borehole entry (``ProjectedPoint.entry``) and the curve styles by key
     borehole_views: dict = field(default_factory=dict)
     curve_styles: dict = field(default_factory=dict)
+    #: sounding entry (``ProjectedPoint.entry`` of a sounding) -> its ``SoundingSetting``
+    sounding_views: dict = field(default_factory=dict)
     #: the profile's field notes that are shown (``core.field_notes.FieldNote``)
     field_notes: list = field(default_factory=list)
     #: note id -> its look from the field-note layers' QGIS styles (``NoteLook``)
@@ -169,6 +188,7 @@ class ContextItems:
                          for t in self.ties), key=lambda t: t.s),
             dem=dem, dem_tolerance=self.dem_tolerance,
             borehole_views=dict(self.borehole_views), curve_styles=dict(self.curve_styles),
+            sounding_views=dict(self.sounding_views),
             field_notes=sorted((_mirrored_note(n, length) for n in self.field_notes),
                                key=lambda n: n.s_from),
             note_looks=dict(self.note_looks))

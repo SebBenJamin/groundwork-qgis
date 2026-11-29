@@ -96,3 +96,56 @@ def make_dock_and_link(make_dock, fake_iface):
     yield factory
     for link in links:
         link.unload()
+
+
+def sounding_layers(project, n, n_layers, spacing=1.0, offset=2.0, gpkg=None,
+                    crs="EPSG:25832", tops=None):
+    """``(points, layers)``: ``n`` soundings "S1" … along y = ``offset`` from x = 0 every
+    ``spacing`` m, each with ``n_layers`` layers (tops 0, 1, 3, 6, … m unless ``tops``,
+    resistivity 10, 11, … ohm.m, the last layer open), elevation 100 + x / 100, a DOI 0.8 x
+    the last top; added to ``project``. As memory layers, or in the real layout written by
+    ``store.soundings_table.write_soundings`` when ``gpkg`` (a path) is given."""
+    import numpy as np
+    from qgis.core import QgsFeature, QgsGeometry, QgsPointXY, QgsVectorLayer
+
+    from groundwork_geophysics.core.soundings import Sounding
+    tops = np.cumsum(np.r_[0, np.arange(1, n_layers)]).astype(float) if tops is None \
+        else np.asarray(tops, float)
+    values = 10.0 + np.arange(len(tops))
+    xs = np.arange(n) * spacing
+    doi = 0.8 * tops[-1] if tops[-1] > 0 else None
+    if gpkg is not None:
+        from osgeo import gdal, ogr, osr
+
+        from groundwork_geophysics.store.soundings_table import write_soundings
+        soundings = [Sounding(f"S{i + 1}", tops, values, doi=doi) for i in range(n)]
+        with gdal.ExceptionMgr(), ogr.ExceptionMgr(), osr.ExceptionMgr():
+            points, table, _ids = write_soundings(gpkg, soundings, [(x, offset) for x in xs],
+                                                  [100.0 + x / 100 for x in xs], "tem", crs)
+        out = (QgsVectorLayer(f"{gpkg}|layername={points}", "Soundings", "ogr"),
+               QgsVectorLayer(f"{gpkg}|layername={table}", "Sounding layers", "ogr"))
+    else:
+        out = (QgsVectorLayer(f"Point?crs={crs}&field=id:string&field=name:string"
+                              "&field=elevation:double&field=doi:double&field=residual:double",
+                              "Soundings", "memory"),
+               QgsVectorLayer("None?field=id:string&field=top:double&field=bottom:double"
+                              "&field=resistivity:double", "Sounding layers", "memory"))
+        feats, rows = [], []
+        bottoms = np.r_[tops[1:], np.nan]
+        for i, x in enumerate(xs):
+            f = QgsFeature(out[0].fields())
+            f.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(float(x), float(offset))))
+            f.setAttributes([f"S{i + 1}", f"S{i + 1}", 100.0 + x / 100, doi, None])
+            feats.append(f)
+            for top, bottom, value in zip(tops, bottoms, values):
+                r = QgsFeature(out[1].fields())
+                r.setAttributes([f"S{i + 1}", float(top),
+                                 None if np.isnan(bottom) else float(bottom), float(value)])
+                rows.append(r)
+        out[0].dataProvider().addFeatures(feats)
+        out[0].updateExtents()
+        out[1].dataProvider().addFeatures(rows)
+    for layer in out:
+        assert layer.isValid()
+        project.addMapLayer(layer)
+    return out

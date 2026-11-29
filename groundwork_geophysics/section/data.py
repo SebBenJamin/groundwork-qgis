@@ -22,7 +22,7 @@ import numpy as np
 from .. import readers
 from ..readers.errors import plain_error
 from ..core.colors import ColorScale
-from ..core.context import ContextItems, borehole_key
+from ..core.context import ContextItems, borehole_key, is_column
 from ..core.coverage import station_coverage
 from ..core.dataset_types import is_radar_kind, is_trace_kind, method_of, station_words
 from ..core.interpolators import Interpolation
@@ -426,7 +426,7 @@ def _layers_for_look(layers: list, look) -> list:
 
 def _context_for_look(context, look):
     points = [p for p in context.points
-              if (p.kind == "borehole" and look.boreholes) or (p.kind != "borehole" and look.context)]
+              if (is_column(p) and look.boreholes) or (not is_column(p) and look.context)]
     if not look.context:
         context = replace(context, crossings=[], band=[], ties=[])
     return replace(context, points=points,
@@ -435,7 +435,7 @@ def _context_for_look(context, look):
 
 def without_heights(context: ContextItems) -> tuple[ContextItems, bool]:
     """``context`` without what needs real elevations (the DEM line, the boreholes) for a
-    local section, and whether anything drawable was left out."""
+    local section, and whether anything drawable was left out. Soundings stay."""
     boreholes = any(p.kind == "borehole" for p in context.points)
     dem = context.dem is not None and bool(np.isfinite(np.asarray(context.dem[1], float)).any())
     return (replace(context, dem=None,
@@ -1714,6 +1714,20 @@ class SectionDataProvider:
                     out.add(profile.id)
         return out
 
+    def profiles_showing_soundings(self, profile_ids) -> set[str]:
+        """Those of ``profile_ids`` whose section draws a sounding: near the line and not
+        hidden there (a local section draws them too)."""
+        out = set()
+        for pid in profile_ids:
+            profile = self._profile(pid)
+            if profile is None:
+                continue
+            hidden = self.hidden_keys(pid)
+            if any(p.kind == "sounding" and borehole_key(p) not in hidden
+                   for p in self._items(profile).points):
+                out.add(pid)
+        return out
+
     def drawn_context(self, profile_id: str, include_hidden: bool = False
                       ) -> ContextItems | None:
         """``context`` as the section draws it: a local section (``is_local``) leaves out
@@ -1725,7 +1739,8 @@ class SectionDataProvider:
         return items
 
     def hidden_keys(self, profile_id: str) -> set[tuple[str, str]]:
-        """(layer id, borehole id) of the boreholes hidden in ``profile_id``'s section."""
+        """(layer id, id) of the boreholes and soundings hidden in ``profile_id``'s
+        section."""
         return self.store.hidden_boreholes(profile_id)
 
     def set_boreholes_hidden(self, profile_id: str, keys, hidden: bool) -> None:
