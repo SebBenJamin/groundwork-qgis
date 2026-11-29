@@ -711,3 +711,66 @@ def test_the_column_menu_comes_with_tools_that_leave_the_right_button_free(qgis_
         dock.canvas.setTool(DrawTool(dock.canvas, kind, lambda *_a: None))
         assert dock._right_button_free() is free
     dock.canvas.setTool(dock._pan_tool)
+
+
+# -- polish item 4: the line under the section ---------------------------------------------------
+def _view(qgis_app, dock, s0=0.0, s1=50.0):
+    dock.fit.user_navigated()
+    dock.canvas.setVisiblePlotRange(s0, s1, 80.0, 105.0)
+    qgis_app.processEvents()
+
+
+def test_three_soundings_at_one_place_are_said_to_stand_there_at_any_zoom(qgis_app, dock):
+    pts = [_sounding(20.0, z_top=101.0) for _ in range(3)] + [_sounding(30.0)]
+    for i, p in enumerate(pts[:3]):
+        p.label = p.bid = f"S{i}"                        # each its own sounding
+    _use(qgis_app, dock, _Source(pts))
+    for s0, s1 in ((0.0, 50.0), (19.9, 20.1)):
+        _view(qgis_app, dock, s0, s1)
+        dock._ctx = None
+        dock._show_info()
+        text = dock.info.text()
+        assert ("1 of 4 soundings stand at the same place as soundings on both sides and are "
+                "not drawn at any zoom.") in text, (s0, text)
+        assert "zoom in to see each" not in text, (s0, text)
+
+
+def test_the_note_counts_again_after_hide_in_section(qgis_app, dock):
+    pts = [_sounding(10.0 + 0.01 * i, z_top=101.0) for i in range(300)]
+    _use(qgis_app, dock, _Source(pts))
+    _view(qgis_app, dock)
+    dock._ctx = None
+    dock._show_info()
+    before = dock.info.text()
+    assert "of 300 soundings share a pixel" in before
+    keys = [("pts", p.bid) for p in pts[1:]]
+    dock._set_hidden(keys, True, "hidden", "soundings")  # as Hide in Section does
+    _settle(qgis_app, dock)
+    assert "Zoomed out" not in dock.info.text()          # one left: nothing shares a pixel
+
+
+def test_the_note_measures_widths_as_painted_and_once_per_view(qgis_app, dock, monkeypatch):
+    from groundwork_geophysics.core.context import ContextItems
+    from groundwork_geophysics.section import sounding_draw
+    from groundwork_geophysics.section.context_render import mm
+    from groundwork_geophysics.section.context_render_points import COLUMN_WIDTH
+    from groundwork_geophysics.section.dock_context import undrawn_note
+    p = _sounding(20.0, z_top=101.0)
+    p.entry = 5                                          # no entry setting: the default width
+    _view(qgis_app, dock)
+    dock._ctx = (ContextItems(points=[p, _sounding(30.0)], sounding_views=_Source([])(None)
+                              .sounding_views), None)
+    seen = []
+    real = sounding_draw.undrawn
+
+    def spy(points, to_px, width_px, within=None):
+        seen.append([width_px(q) for q in points])
+        return real(points, to_px, width_px, within)
+    monkeypatch.setattr(sounding_draw, "undrawn", spy)
+    undrawn_note(dock)
+    undrawn_note(dock)                                   # same context, same view: kept
+    from qgis.core import QgsRenderContext
+    rc = QgsRenderContext()
+    rc.setScaleFactor(dock.logicalDpiX() / 25.4)
+    assert len(seen) == 1
+    assert seen[0][0] == pytest.approx(mm(rc, COLUMN_WIDTH)) and seen[0][0] > 1.0

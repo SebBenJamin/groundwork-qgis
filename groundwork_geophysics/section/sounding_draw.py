@@ -292,6 +292,23 @@ def undrawn(points, to_px, width_px, within: tuple | None = None) -> int:
     return n
 
 
+def stacked(points, within: tuple | None = None) -> int:
+    """How many soundings of ``points`` stand at exactly the chainage of a neighbour on each
+    side (the middle ones of three or more at one place): they have no pixel of their own
+    at any zoom. ``within``: count only those in this stretch of chainage."""
+    n = 0
+    for p, (lo, hi) in _in_view(points, bounds_m(points), within):
+        n += lo is not None and lo == hi == p.s
+    return n
+
+
+def _in_view(points, bounds, within):
+    """(sounding, its bounds) of ``points`` within the stretch ``within`` (all: None)."""
+    for p in points:
+        if p.kind == "sounding" and (within is None or within[0] <= p.s <= within[1]):
+            yield p, bounds.get(id(p)) or (None, None)
+
+
 def open_sides(x_px: float, width_px: float, max_width_px: float | None,
                limits: tuple | None) -> tuple[bool, bool]:
     """Whether the column's left and right sides are its own: not cut half-way to a

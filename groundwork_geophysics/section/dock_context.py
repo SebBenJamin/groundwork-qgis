@@ -85,26 +85,46 @@ UNDRAWN_NOTE = ("Zoomed out: {n} of {total} soundings share a pixel with a neigh
                 "not drawn; zoom in to see each.")
 
 
+STACKED_NOTE = ("{n} of {total} soundings stand at the same place as soundings on both sides "
+                "and are not drawn at any zoom.")
+
+#: (the context, the view) of the last note and the note: worked out once per context and
+#: view, not again for every redraw of an unchanged view
+_NOTE: list = []
+
+
 def undrawn_note(dock) -> str:
     """The line saying how many soundings have no pixel of their own at the section's
-    current zoom (more soundings than pixels); "" when every sounding is drawn."""
-    from .sounding_draw import undrawn
+    current zoom (more soundings than pixels), and how many stand at the same place as their
+    neighbours on both sides (none of their own at any zoom); "" when every sounding is
+    drawn. Widths as painted (``context_render_points.column_px``)."""
+    from qgis.core import QgsRenderContext
+
+    from .context_render_points import column_px
+    from .sounding_draw import stacked, undrawn
     rng, area = dock.canvas.visibleDistanceRange(), dock.canvas.plotArea()
     if dock._profile is None or area.width() <= 0 or rng.upper() <= rng.lower():
         return ""
     context_lines(dock, rng.lower(), 0.0)            # fills the cached context
     ctx = dock._ctx[0] if dock._ctx is not None else None
+    lo, hi, dpi = rng.lower(), rng.upper(), dock.logicalDpiX()
+    view = (lo, hi, area.width(), dpi)
+    if _NOTE and _NOTE[0][0] is ctx and _NOTE[0][1] == view:
+        return _NOTE[0][2]
     points = [p for p in (ctx.points if ctx is not None else []) if p.kind == "sounding"]
-    if not points:
-        return ""
-    per_px = (rng.upper() - rng.lower()) / area.width()
-    lo, hi = rng.lower(), rng.upper()
-
-    def width(p):
-        setting = ctx.sounding_views.get(p.entry)
-        return setting.column_px if setting is not None else 1.0
-    n = undrawn(points, lambda s: (s - lo) / per_px, width, (lo, hi))
-    return UNDRAWN_NOTE.format(n=n, total=len(points)) if n > 0 else ""
+    note = ""
+    if points:
+        per_px = (hi - lo) / area.width()
+        rc = QgsRenderContext()
+        rc.setScaleFactor(dpi / 25.4)
+        n = undrawn(points, lambda s: (s - lo) / per_px, lambda p: column_px(rc, ctx, p),
+                    (lo, hi))
+        same = stacked(points, (lo, hi))
+        parts = ([UNDRAWN_NOTE.format(n=n - same, total=len(points))] if n > same else []) + \
+            ([STACKED_NOTE.format(n=same, total=len(points))] if same else [])
+        note = " · ".join(parts)
+    _NOTE[:] = [(ctx, view, note)]
+    return note
 
 
 def column_hit(dock, s: float, z: float):
