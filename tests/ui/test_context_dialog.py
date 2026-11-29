@@ -600,3 +600,14 @@ def test_clicking_a_row_selects_it(project, fake_iface):
                            QFocusEvent(QEvent.Type.FocusIn, Qt.FocusReason.MouseFocusReason))
     assert dlg.strips.current == 0
     dlg.close()
+
+
+def test_soundings_tab_after_boreholes(project, fake_iface):
+    from groundwork_geophysics.ui.context_dialog import ContextDialog
+    dlg = ContextDialog(fake_iface, project)
+    try:
+        texts = [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())]
+        assert texts.index("Soundings") == texts.index("Boreholes") + 1
+        assert dlg.settings().soundings == []
+    finally:
+        dlg.reject()

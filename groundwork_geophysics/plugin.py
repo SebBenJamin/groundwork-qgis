@@ -893,7 +893,7 @@ class WorkbenchPlugin:
                                exclude=own_layer_ids(self.store, project),
                                current_boreholes=self._current_boreholes,
                                store_path=lambda: None if self.store is None
-                               else self.store.path)
+                               else self.store.path, store=lambda: self.store)
         dialog.applied.connect(self._context_applied)
         dialog.finished.connect(lambda _r, d=dialog: self._context_finished(d))
         self._context_dialog = dialog

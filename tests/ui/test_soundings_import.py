@@ -1,0 +1,455 @@
+"""Import Soundings…: reading the files, positions from the files or a point layer, the
+Groundwork tables added to the project with a resistivity style, the Context Layers entry,
+a profile per line, and the dialog (which never shows to the user here)."""
+import numpy as np
+import pytest
+
+from tests.sounding_files import ipi2win_res, workbench_csv, workbench_xyz
+
+
+def _plan(files, **kw):
+    from groundwork_geophysics.ui.soundings_import import ImportPlan
+    base = dict(files=list(files), reader=None, reader_options={}, method="tem",
+                positions="file", file_crs="", position_layer_id="", position_name_field="",
+                position_elevation_field="", matches={}, elevation="file", append_to=None,
+                profiles_per_line=False)
+    base.update(kw)
+    return ImportPlan(**base)
+
+
+def _names(project):
+    return sorted(layer.name() for layer in project.mapLayers().values())
+
+
+def _settings(buffer=40.0):
+    from groundwork_geophysics.core.context_settings import ContextSettings
+    return ContextSettings(buffer=buffer)
+
+
+def test_a_workbench_file_becomes_two_layers_and_an_entry(project_store, tmp_path):
+    from qgis.core import QgsGraduatedSymbolRenderer
+
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    from groundwork_geophysics.section.borehole_style import load_renderer
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    path = workbench_xyz(tmp_path / "survey.xyz", n_soundings=3, n_layers=4)
+    before = set(_names(prj))
+    settings = _settings(40.0)
+    result = run_import(_plan([path]), st, prj, settings)
+
+    assert set(_names(prj)) - before == {"TEM soundings", "TEM sounding layers"}
+    points = next(lyr for lyr in prj.mapLayers().values() if lyr.name() == "TEM soundings")
+    table = next(lyr for lyr in prj.mapLayers().values() if lyr.name() == "TEM sounding layers")
+    assert result.setting == SoundingSetting(
+        points.id(), id_field="id", name_field="name", elevation_field="elevation",
+        doi_field="doi", residual_field="residual", log_layer_id=table.id(), log_id_field="id",
+        top_field="top", bottom_field="bottom", value_field="resistivity", method="tem",
+        distance=40.0)
+    assert settings.soundings == [result.setting] and result.entry == 0
+    assert result.imported == 3 and result.left_out == [] and result.profiles == []
+    assert result.message == "3 soundings on 1 line imported."
+    assert points.featureCount() == 3 and table.featureCount() == 12
+    assert points.crs().authid() == "EPSG:25832"           # moved into the store's CRS
+    # beside the plugin's other layers (where "LAS curves" goes)
+    group = prj.layerTreeRoot().findGroup("Groundwork")
+    assert group is not None and group.findLayer(points.id()) is not None
+
+    renderer = load_renderer(prj, table.id())
+    assert isinstance(renderer, QgsGraduatedSymbolRenderer)
+    assert renderer.classAttribute() == "resistivity"
+    # 10–42 ohm.m: the decade 10–100 in four classes per decade
+    bounds = [(r.lowerValue(), r.upperValue()) for r in renderer.ranges()]
+    assert len(bounds) == 4
+    assert bounds[0][0] == pytest.approx(10.0) and bounds[-1][1] == pytest.approx(100.0)
+    assert bounds[1][0] == pytest.approx(10 ** 1.25)
+    colours = {r.symbol().color().name() for r in renderer.ranges()}
+    assert len(colours) == 4                                 # the ramp, not one colour
+
+
+def test_the_style_uses_the_sections_resistivity_ramp(project_store, tmp_path):
+    from groundwork_geophysics.core.colors import ColorScale
+    from groundwork_geophysics.section.borehole_style import load_renderer
+    from groundwork_geophysics.section.ramps import ramp_for_cmap
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    result = run_import(_plan([workbench_xyz(tmp_path / "s.xyz")]), st, prj, _settings())
+    ranges = load_renderer(prj, result.setting.log_layer_id).ranges()
+    ramp = ramp_for_cmap(ColorScale().cmap)
+    assert ranges[0].symbol().color().name() == ramp.color(0.0).name()
+    assert ranges[-1].symbol().color().name() == ramp.color(1.0).name()
+
+
+def _points(prj, rows, crs="EPSG:25832"):
+    from qgis.core import QgsFeature, QgsGeometry, QgsPointXY, QgsVectorLayer
+    layer = QgsVectorLayer(f"Point?crs={crs}&field=site:string&field=z:double", "Sites",
+                           "memory")
+    feats = []
+    for name, x, y, z in rows:
+        f = QgsFeature(layer.fields())
+        f.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(x, y)))
+        f.setAttributes([name, z])
+        feats.append(f)
+    layer.dataProvider().addFeatures(feats)
+    prj.addMapLayer(layer)
+    return layer
+
+
+def _ves_files(tmp_path, names):
+    return [ipi2win_res(tmp_path / f"{n}.res", "acueducto_", [100.0, 20.0, 300.0], [2.0, 5.0])
+            for n in names]
+
+
+def test_a_one_sounding_file_is_named_after_the_file(tmp_path):
+    from groundwork_geophysics.ui.soundings_import import read_files
+    soundings, method, crs, notes = read_files(_ves_files(tmp_path, ["SEV1", "SEV2"]), None, {})
+    assert [s.name for s in soundings] == ["SEV1", "SEV2"]     # not the point name inside
+    assert method == "ves" and crs == "" and notes == []
+
+
+def test_a_file_with_several_soundings_keeps_their_names(tmp_path):
+    from groundwork_geophysics.ui.soundings_import import read_files
+    path = workbench_xyz(tmp_path / "s.xyz", header="spia", names=["P1", "P2", "P3"])
+    soundings, method, crs, _notes = read_files([path], None, {})
+    assert [s.name for s in soundings] == ["P1", "P2", "P3"]
+    assert method == "tem" and crs == "EPSG:32632"
+
+
+def test_positions_from_a_layer_leave_out_the_unmatched_and_the_ambiguous(project_store,
+                                                                          tmp_path):
+    from groundwork_geophysics.ui.soundings_import import propose_matches, run_import
+    st, prj = project_store
+    files = _ves_files(tmp_path, ["A", "B", "C", "D"])
+    layer = _points(prj, [("A", 1000.0, 2000.0, 50.0), ("b", 1010.0, 2000.0, 51.0),
+                          ("C", 1020.0, 2000.0, 52.0), ("c ", 1030.0, 2000.0, 53.0)])
+    ids = {f["site"]: f.id() for f in layer.getFeatures()}
+    matches = propose_matches(["A", "B", "C", "D"], layer, "site")
+    assert matches == {"A": ids["A"], "B": ids["b"], "C": None, "D": None}
+    plan = _plan(files, method="ves", positions="layer", position_layer_id=layer.id(),
+                 position_name_field="site", position_elevation_field="z", matches=matches,
+                 elevation="layer")
+    result = run_import(plan, st, prj, _settings())
+    assert result.imported == 2
+    assert result.left_out == [("C", "without a matching point"),
+                               ("D", "without a matching point")]
+    assert result.message == "2 soundings imported; 2 left out: 2 without a matching point."
+    points = prj.mapLayer(result.setting.layer_id)
+    assert points.name() == "VES soundings"
+    got = {f["name"]: (f.geometry().asPoint().x(), f["elevation"]) for f in points.getFeatures()}
+    assert got == {"A": (pytest.approx(1000.0), 50.0), "B": (pytest.approx(1010.0), 51.0)}
+
+
+def test_a_corrected_match_is_used(project_store, tmp_path):
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    layer = _points(prj, [("X", 1000.0, 2000.0, 50.0), ("Y", 1010.0, 2000.0, 51.0)])
+    ids = {f["site"]: f.id() for f in layer.getFeatures()}
+    plan = _plan(_ves_files(tmp_path, ["A"]), method="ves", positions="layer",
+                 position_layer_id=layer.id(), position_name_field="site",
+                 matches={"A": ids["Y"]}, elevation="none")
+    result = run_import(plan, st, prj, _settings())
+    f = next(prj.mapLayer(result.setting.layer_id).getFeatures())
+    assert f.geometry().asPoint().x() == pytest.approx(1010.0) and f["elevation"] is None
+
+
+def test_left_out_soundings_are_counted_by_reason(project_store, tmp_path):
+    from groundwork_geophysics.ui.soundings_import import read_files, run_import
+    st, prj = project_store
+    path = workbench_xyz(tmp_path / "s.xyz", n_soundings=4, header="spia",
+                         names=["V1", "V2", "V3", "V4"], dummy_rows=(2,))
+    _s, _m, _c, notes = read_files([path], None, {})
+    assert notes == ["1 sounding left out: a resistivity is missing"]
+    result = run_import(_plan([path]), st, prj, _settings())
+    assert result.left_out == [("V3", "a resistivity is missing")]
+    assert result.message == ("3 soundings on 1 line imported; 1 left out: "
+                              "1 (V3): a resistivity is missing.")
+
+
+def test_soundings_without_a_position_are_left_out(project_store, tmp_path):
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    files = _ves_files(tmp_path, ["A"]) + [workbench_xyz(tmp_path / "s.xyz", n_soundings=2)]
+    result = run_import(_plan(files), st, prj, _settings())
+    assert result.imported == 2 and result.left_out == [("A", "without a position")]
+    assert result.message == "2 soundings on 1 line imported; 1 left out: 1 without a position."
+
+
+def test_a_file_that_cannot_be_read_is_named_and_the_others_come_in(project_store, tmp_path):
+    from groundwork_geophysics.ui.soundings_import import read_files, run_import
+    st, prj = project_store
+    bad = tmp_path / "broken.xyz"
+    bad.write_text("/ nothing here\n", encoding="ascii")
+    good = workbench_xyz(tmp_path / "s.xyz", n_soundings=2)
+    soundings, _m, _c, notes = read_files([good, bad], None, {})
+    assert len(soundings) == 2 and len(notes) == 1 and notes[0].startswith("broken.xyz: ")
+    result = run_import(_plan([good, bad]), st, prj, _settings())
+    assert result.message.startswith("2 soundings on 1 line imported.")
+    assert "1 file not read: broken.xyz" in result.message
+    with pytest.raises(ValueError, match="broken.xyz"):
+        read_files([bad], None, {})
+
+
+def test_files_in_two_coordinate_systems_are_refused(project_store, tmp_path):
+    from groundwork_geophysics.ui.soundings_import import read_files, run_import
+    st, prj = project_store
+    files = [workbench_xyz(tmp_path / "a.xyz", epsg=32632),
+             workbench_xyz(tmp_path / "b.xyz", epsg=32633)]
+    with pytest.raises(ValueError) as err:
+        read_files(files, None, {})
+    assert str(err.value) == "The files use different coordinate systems; import them separately."
+    with pytest.raises(ValueError):
+        run_import(_plan(files), st, prj, _settings())
+    assert not any(lyr.name().startswith("TEM") for lyr in prj.mapLayers().values())
+
+
+def test_a_file_without_a_crs_takes_the_chosen_one(project_store, tmp_path):
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    path = workbench_csv(tmp_path / "s.csv", n_soundings=2)
+    result = run_import(_plan([path], file_crs="EPSG:25832"), st, prj, _settings())
+    f = next(prj.mapLayer(result.setting.layer_id).getFeatures())
+    assert f.geometry().asPoint().x() == pytest.approx(500000.0)
+    with pytest.raises(ValueError, match="coordinate system"):
+        run_import(_plan([path]), st, prj, _settings())
+
+
+def test_appending_keeps_one_entry_and_adds_rows(project_store, tmp_path):
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    settings = _settings()
+    first = run_import(_plan([workbench_xyz(tmp_path / "a.xyz", n_soundings=3)]), st, prj,
+                       settings)
+    layers = len(prj.mapLayers())
+    second = run_import(_plan([workbench_xyz(tmp_path / "b.xyz", n_soundings=2)], append_to=0),
+                        st, prj, settings)
+    assert len(settings.soundings) == 1 and second.entry == 0
+    assert second.setting == first.setting
+    assert len(prj.mapLayers()) == layers                   # no new layers
+    points = prj.mapLayer(first.setting.layer_id)
+    assert points.featureCount() == 5
+    ids = [f["id"] for f in points.getFeatures()]
+    assert len(set(ids)) == 5                               # repeated names made unique
+    assert prj.mapLayer(first.setting.log_layer_id).featureCount() == 20
+
+
+def test_append_targets_offered_are_store_tables_of_the_method(project_store, tmp_path):
+    from qgis.core import QgsVectorLayer
+
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    from groundwork_geophysics.ui.soundings_import import append_targets, run_import
+    st, prj = project_store
+    settings = _settings()
+    run_import(_plan([workbench_xyz(tmp_path / "a.xyz")]), st, prj, settings)
+    own = QgsVectorLayer("Point?crs=EPSG:25832&field=id:string", "My soundings", "memory")
+    prj.addMapLayer(own)
+    settings.soundings.append(SoundingSetting(own.id(), "id", method="tem"))
+    assert append_targets(settings.soundings, st, prj, "tem") == [0]   # never the user's own
+    assert append_targets(settings.soundings, st, prj, "ves") == []
+
+
+def test_a_profile_for_each_line(project_store, tmp_path):
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    before = len(st.profiles())
+    path = workbench_xyz(tmp_path / "s.xyz", n_soundings=3)
+    result = run_import(_plan([path], profiles_per_line=True), st, prj, _settings())
+    assert result.profiles == ["TEM line 100"]
+    profiles = st.profiles()
+    assert len(profiles) == before + 1
+    made = next(p for p in profiles if p.name == "TEM line 100")
+    (sset,) = st.station_sets(made.id)
+    assert sset.method == "tem"
+    assert np.allclose(sset.xyz[:, 2], [70.0, 70.1, 70.2])  # the soundings' elevations
+    again = run_import(_plan([path], profiles_per_line=True), st, prj, _settings())
+    assert again.profiles == ["TEM line 100 (2)"]           # never two of one name
+
+
+def test_no_profile_when_not_asked(project_store, tmp_path):
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    before = len(st.profiles())
+    run_import(_plan([workbench_xyz(tmp_path / "s.xyz")]), st, prj, _settings())
+    assert len(st.profiles()) == before
+
+
+def test_profiles_for_lines_in_file_order():
+    from groundwork_geophysics.core.soundings import Sounding
+    from groundwork_geophysics.ui.soundings_import import profiles_for_lines
+    tops, values = np.array([0.0, 2.0]), np.array([10.0, 20.0])
+    soundings = [Sounding(n, tops, values, line=line)
+                 for n, line in (("a", "1"), ("b", "2"), ("c", "1"), ("d", "2"), ("e", "3"),
+                                 ("f", ""), ("g", ""))]
+    xy = [(0, 0), (0, 10), (5, 0), (5, 10), (9, 9), (1, 1), (2, 2)]
+    elevations = [10.0, 11.0, 12.0, None, 13.0, 14.0, 15.0]
+    made = profiles_for_lines(soundings, xy, elevations, "ves", "EPSG:25832")
+    assert [p.name for p, _s in made] == ["VES line 1", "VES line 2"]
+    (p1, s1), (p2, s2) = made
+    assert s1.method == "ves" and s1.names == ["a", "c"]
+    assert np.allclose(p1.xy, [[0, 0], [5, 0]])
+    assert s1.xyz[0, 2] == 10.0 and np.isnan(s2.xyz[1, 2])
+
+
+def test_the_line_count_is_said(project_store, tmp_path):
+    from groundwork_geophysics.ui.soundings_import import import_message
+    assert import_message(212, 4, [], []) == "212 soundings on 4 lines imported."
+    assert import_message(1, 0, [], []) == "1 sounding imported."
+    assert import_message(30, 0, [("a", "without a position"), ("b", "without a position"),
+                                  ("VES 7", "a resistivity is zero or negative")], []) == (
+        "30 soundings imported; 3 left out: 2 without a position, "
+        "1 (VES 7): a resistivity is zero or negative.")
+
+
+# -- the dialog -------------------------------------------------------------------------------
+@pytest.fixture
+def make_dialog(qgis_app):
+    from groundwork_geophysics.ui.soundings_import_dialog import SoundingsImportDialog
+    made = []
+
+    def make(project, store, files, entries=()):
+        dlg = SoundingsImportDialog(project, store, list(files), list(entries))
+        made.append(dlg)
+        return dlg
+
+    yield make
+    for dlg in made:
+        dlg.deleteLater()
+    qgis_app.processEvents()
+
+
+def test_ok_waits_for_a_method(project_store, tmp_path, make_dialog):
+    from groundwork_geophysics.ui.soundings_import_dialog import NO_METHOD_TIP
+    st, prj = project_store
+    dlg = make_dialog(prj, st, [workbench_csv(tmp_path / "s.csv")])   # says no method
+    dlg.crs_widget.setCrs(_crs("EPSG:25832"))
+    assert dlg.method_combo.currentData() == ""
+    assert not dlg.ok_button.isEnabled() and dlg.ok_button.toolTip() == NO_METHOD_TIP
+    dlg.method_combo.setCurrentIndex(dlg.method_combo.findData("tem"))
+    assert dlg.ok_button.isEnabled()
+
+
+def _crs(authid):
+    from qgis.core import QgsCoordinateReferenceSystem
+    return QgsCoordinateReferenceSystem(authid)
+
+
+def test_the_method_comes_from_the_file_and_the_format_is_named(project_store, tmp_path,
+                                                                 make_dialog):
+    st, prj = project_store
+    dlg = make_dialog(prj, st, [workbench_xyz(tmp_path / "s.xyz")])
+    assert dlg.method_combo.currentData() == "tem" and dlg.ok_button.isEnabled()
+    assert "Aarhus Workbench / SPIA model" in dlg.file_list.item(0).text()
+    assert dlg.from_files.isChecked() and "EPSG:32632" in dlg.file_crs_label.text()
+    assert not dlg.crs_widget.isVisibleTo(dlg)
+    assert dlg.lines_check.isVisibleTo(dlg) and not dlg.lines_check.isChecked()
+    plan = dlg.plan()
+    assert plan.method == "tem" and plan.positions == "file" and plan.file_crs == "EPSG:32632"
+    assert plan.profiles_per_line is False and plan.append_to is None
+
+
+def test_no_line_numbers_no_profile_tick(project_store, tmp_path, make_dialog):
+    st, prj = project_store
+    dlg = make_dialog(prj, st, _ves_files(tmp_path, ["A"]))
+    assert not dlg.lines_check.isVisibleTo(dlg)
+
+
+def test_positions_from_a_layer_in_the_dialog(project_store, tmp_path, make_dialog):
+    from groundwork_geophysics.ui.soundings_import_dialog import NO_POSITION_TIP
+    st, prj = project_store
+    layer = _points(prj, [("A", 1000.0, 2000.0, 50.0), ("B", 1010.0, 2000.0, 51.0)])
+    dlg = make_dialog(prj, st, _ves_files(tmp_path, ["A", "B", "Z"]))
+    assert not dlg.from_files.isEnabled() and dlg.from_layer.isChecked()   # no coordinates
+    assert dlg.method_combo.currentData() == "ves"
+    dlg.layer_combo.setLayer(layer)
+    dlg.name_combo.setField("site")
+    assert dlg.match_status(0) == "Matched" and dlg.match_status(2) == "No point: left out"
+    assert dlg.ok_button.isEnabled()
+    dlg.set_match(2, next(f.id() for f in layer.getFeatures() if f["site"] == "B"))
+    assert dlg.match_status(2) == "Matched"
+    plan = dlg.plan()
+    assert plan.positions == "layer" and plan.position_layer_id == layer.id()
+    assert plan.position_name_field == "site" and set(plan.matches) == {"A", "B", "Z"}
+    for row in range(3):
+        dlg.set_match(row, None)
+    assert not dlg.ok_button.isEnabled() and dlg.ok_button.toolTip() == NO_POSITION_TIP
+
+
+def test_left_out_soundings_are_listed_before_ok(project_store, tmp_path, make_dialog):
+    st, prj = project_store
+    path = workbench_xyz(tmp_path / "s.xyz", n_soundings=4, header="spia",
+                         names=["V1", "V2", "V3", "V4"], dummy_rows=(2,))
+    dlg = make_dialog(prj, st, [path])
+    assert "V3: a resistivity is missing" in dlg.notes.toPlainText()
+
+
+def test_add_to_offers_entries_of_the_same_method(project_store, tmp_path, make_dialog):
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    settings = _settings()
+    run_import(_plan([workbench_xyz(tmp_path / "a.xyz")]), st, prj, settings)
+    dlg = make_dialog(prj, st, [workbench_xyz(tmp_path / "b.xyz")], settings.soundings)
+    assert [dlg.add_to_combo.itemData(i) for i in range(dlg.add_to_combo.count())] == [None, 0]
+    dlg.add_to_combo.setCurrentIndex(1)
+    assert dlg.plan().append_to == 0
+
+
+@pytest.mark.parametrize("width,height", [(1366, 768), (1280, 690)])
+def test_the_dialog_fits_a_laptop(project_store, tmp_path, make_dialog, width, height):
+    from qgis.PyQt.QtCore import QRect
+    st, prj = project_store
+    _points(prj, [("A", 1000.0, 2000.0, 50.0)])
+    dlg = make_dialog(prj, st, _ves_files(tmp_path, ["A", "B"]))
+    dlg.fit_screen(QRect(0, 0, width, height - 40))       # minus the taskbar
+    assert dlg.height() <= 580 and dlg.minimumSizeHint().height() <= 580
+    assert dlg.width() <= min(1000, width) and dlg.minimumSizeHint().width() <= width
+
+
+# -- Add Data says where soundings go -----------------------------------------------------------
+def test_add_data_points_a_sounding_file_to_the_import(qgis_app, fake_iface, project_store,
+                                                       tmp_path):
+    from groundwork_geophysics.ui.add_data_dialog import SOUNDINGS_HINT, AddDataDialog
+    st, prj = project_store
+    assert SOUNDINGS_HINT == ("This file holds soundings. Import it under Groundwork › "
+                              "Context Layers… › Soundings › Import Soundings…")
+    dlg = AddDataDialog(fake_iface, st, None, project=prj)
+    try:
+        for path in (workbench_xyz(tmp_path / "s.xyz"), _ves_files(tmp_path, ["A"])[0]):
+            dlg.set_file(path)
+            assert dlg.summary_label.text() == SOUNDINGS_HINT
+            assert not dlg.add_button.isEnabled()
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def test_hig_rules_in_the_import_dialogs(project_store, tmp_path, make_dialog):
+    from groundwork_geophysics.ui.soundings_import_dialog import SoundingColumnsDialog
+    from tests.sounding_files import layer_table
+    from tests.ui.test_hig_strings import collect, problems
+    st, prj = project_store
+    _points(prj, [("A", 1000.0, 2000.0, 50.0)])
+    dlg = make_dialog(prj, st, _ves_files(tmp_path, ["A"]) + [workbench_xyz(tmp_path / "s.xyz")])
+    assert not problems(collect(dlg), "Import soundings")
+    path = layer_table(tmp_path / "t.csv", [([10.0, 20.0], [2.0])], names=["S1"])
+    columns = SoundingColumnsDialog(path)
+    try:
+        assert columns.options()["value"] == "Res" and columns.options()["id"] == "Station"
+        assert not problems(collect(columns), "Assign columns")
+    finally:
+        columns.deleteLater()
+
+
+def test_a_table_file_is_imported_once_its_columns_are_assigned(project_store, tmp_path,
+                                                                make_dialog):
+    from groundwork_geophysics.ui.soundings_import import TABLE_WORDS
+    from groundwork_geophysics.ui.soundings_import_dialog import SoundingColumnsDialog
+    from tests.sounding_files import layer_table
+    st, prj = project_store
+    path = layer_table(tmp_path / "t.csv", [([10.0, 20.0], [2.0]), ([30.0, 40.0], [3.0])],
+                       names=["S1", "S2"])
+    dlg = make_dialog(prj, st, [path])
+    assert TABLE_WORDS in dlg.file_list.item(0).text() and dlg.assign_button.isEnabled()
+    assert not dlg.ok_button.isEnabled()
+    dlg.table_options = SoundingColumnsDialog(path).options()
+    dlg._reread()
+    assert "Table of sounding layers" in dlg.file_list.item(0).text()
+    assert dlg.read is not None and [s.name for s in dlg.read.soundings] == ["S1", "S2"]

@@ -76,12 +76,16 @@ def drawn_look(copy: QgsVectorLayer, text_field: str):
 
 class BoreholeStyleDialog(QDialog):
     def __init__(self, project, entry, profile_ids: list[str], on_saved: Callable[[], None],
-                 parent=None, profile_name: str = ""):
+                 parent=None, profile_name: str = "", title: str = "Borehole style"):
+        """``entry``: a borehole entry, or a sounding entry (its layer table; no text
+        field, so it starts from the style kept for the table)."""
         super().__init__(parent)
         self.project, self.entry, self.on_saved = project, entry, on_saved
         self.log_layer = project.mapLayer(entry.log_layer_id)
         if self.log_layer is None:
-            raise ValueError("The interval table of this borehole entry is not in the project.")
+            what = "interval table of this borehole entry" if not hasattr(entry, "value_field") \
+                else "layer table of this sounding entry"
+            raise ValueError(f"The {what} is not in the project.")
         remote = is_remote(self.log_layer)
         self.copy = style_copy(self.log_layer, list(profile_ids) if remote else None,
                                entry.log_id_field)
@@ -89,9 +93,9 @@ class BoreholeStyleDialog(QDialog):
         if stored is not None:
             self.copy.setRenderer(stored)
             handed_over(stored)
-        elif entry.lithology_field:
+        elif getattr(entry, "lithology_field", ""):
             self.copy.setRenderer(drawn_look(self.copy, entry.lithology_field))
-        self.setWindowTitle(f"Borehole style – {self.log_layer.name()}")
+        self.setWindowTitle(f"{title} – {self.log_layer.name()}")
         layout = QVBoxLayout(self)
         self.note = QLabel(f"Classes from the boreholes of {profile_name or 'this profile'} "
                            f"only (live source)." if remote else "")

@@ -100,5 +100,8 @@ def is_radar_kind(kind: str) -> bool:
 
 
 def station_words(method: str) -> tuple[str, str]:
-    """(singular, plural) of what a method's stations are called."""
+    """(singular, plural) of what a method's stations are called; a profile made from TEM or
+    VES soundings (``core.soundings.METHODS``, not offered here) has soundings."""
+    if method in ("tem", "ves"):
+        return ("sounding", "soundings")
     return ("geophone", "geophones") if method in ("srt", "refl") else ("electrode", "electrodes")

@@ -22,7 +22,7 @@ def test_tabs(dialog):
     from qgis.PyQt.QtWidgets import QScrollArea
     tabs = dialog.tabs
     assert [tabs.tabText(i) for i in range(tabs.count())] == [
-        "Lines", "Points", "Boreholes", "Band and DEM"]
+        "Lines", "Points", "Boreholes", "Soundings", "Band and DEM"]
     for i in range(tabs.count()):
         assert isinstance(tabs.widget(i), QScrollArea), tabs.tabText(i)
 

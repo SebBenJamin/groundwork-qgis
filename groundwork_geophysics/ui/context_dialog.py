@@ -89,7 +89,10 @@ class ContextDialog(QDialog):
 
     def __init__(self, iface, project: QgsProject | None = None, parent=None,
                  exclude: set[str] = frozenset(),
-                 current_boreholes=lambda: ([], ""), store_path=lambda: None):
+                 current_boreholes=lambda: ([], ""), store_path=lambda: None,
+                 store=lambda: None):
+        """``store_path`` / ``store``: the open Groundwork project's GeoPackage path and
+        store, or None (Import LAS… and Import Soundings… keep what they read in it)."""
         super().__init__(parent if parent is not None else iface.mainWindow())
         self.setWindowTitle("Context layers")
         self.iface = iface
@@ -123,6 +126,12 @@ class ContextDialog(QDialog):
                                          current_boreholes, self.applied.emit,
                                          store_path=store_path)
         self._add_tab("Boreholes", [self.boreholes])
+
+        from .soundings_tab import SoundingsTab
+        self.soundings = SoundingsTab(self.project, store, self.applied.emit,
+                                      buffer=lambda: self.buffer_spin.value(),
+                                      on_imported=self._soundings_imported)
+        self._add_tab("Soundings", [self.soundings])
 
         self.strips = StripRows(self.project, by_geom["polygon"])
         self.strips.setObjectName("surface_strips")
@@ -213,11 +222,13 @@ class ContextDialog(QDialog):
                 self.point_rows[item.layer_id].load(item.label_field, item.depth_field)
         self.stale_points = [i for i in s.point_layers if i.layer_id not in self.point_rows]
         self.boreholes.load(s.boreholes)
+        self.soundings.load(s.soundings)
         self.strips.load(s.bands)
         keep_missing(self.dem_combo, self.project, s.dem_layer_id)
         self.select_dem(s.dem_layer_id)
         missing = (self.lines.stale_count() + len(self.stale_points) + self.boreholes.missing_count()
-                   + self.strips.missing_count() + (self.dem_combo.currentText() == MISSING))
+                   + self.soundings.missing_count() + self.strips.missing_count()
+                   + (self.dem_combo.currentText() == MISSING))
         self.note.setText(f"{missing} saved layer(s) are not in this project; "
                           "their settings are kept." if missing else "")
         self.buffer_spin.setValue(s.buffer)
@@ -234,11 +245,28 @@ class ContextDialog(QDialog):
             bands=self.strips.settings(),
             dem_layer_id=self.dem_combo.currentData() or "",
             buffer=self.buffer_spin.value(), near_miss=self.near_miss_spin.value(),
-            dem_tolerance=self.dem_tolerance_spin.value())
+            dem_tolerance=self.dem_tolerance_spin.value(),
+            soundings=self.soundings.entries())
 
     def apply(self) -> None:
         write_settings(self.project, self.settings())
         self.applied.emit()
+
+    def _soundings_imported(self, result) -> None:
+        """An import is kept at once (its tables are already in the project): the sounding
+        entries are saved, the other tabs stay as they were saved; the result goes to the
+        message bar."""
+        from qgis.core import Qgis
+
+        from ..ids import NAME
+        saved = read_settings(self.project)
+        saved.soundings = self.soundings.entries()
+        write_settings(self.project, saved)
+        self.applied.emit()
+        bar = self.iface.messageBar() if hasattr(self.iface, "messageBar") else None
+        if bar is not None:
+            level = Qgis.MessageLevel.Warning if result.left_out else Qgis.MessageLevel.Success
+            bar.pushMessage(NAME, result.message, level, 15)
 
     def accept(self):
         self.apply()

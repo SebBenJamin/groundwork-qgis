@@ -38,6 +38,7 @@ from ..core.roles import VERTICAL_KINDS, ModelColumns, guess_model_columns
 from ..ids import LEGACY_ID
 from ..readers import segy
 from ..readers.errors import plain_error
+from ..readers.sounding_base import detect_soundings
 from ..core.coarsen import proposed_block
 from ..readers.text_columns import grid_of_file, map_points
 from ..readers.texttable import TableOptions, TextTable, guess_options, read_table
@@ -57,6 +58,8 @@ from .project_actions import (NotRefreshed, add_data, dataset_options, draft_pro
 from .table_widgets import PreviewTable, TableOptionsBox
 
 CHOOSE_OTHER = "Choose another file, or another format above."
+SOUNDINGS_HINT = ("This file holds soundings. Import it under Groundwork › Context Layers… › "
+                  "Soundings › Import Soundings…")
 MISSING_FILE = "Check the path, or choose another file."
 Z_ITEMS = [("Choose…", None)] + list(VERTICAL_KINDS)
 FILE_FILTER = ("Model and data files (*.dat *.txt *.csv *.xyz *.vtk *.data *.ohm *.sgy "
@@ -325,6 +328,7 @@ class AddDataDialog(QDialog):
         self._profile_id = profile_id
         self._auto_name = ""
         self._file = ""                             # the file set_file last showed
+        self._soundings_file = False                # it holds soundings: imported elsewhere
         self._table = self._table_key = None        # the first rows of a text table
         self._more = False                          # the file has more rows than the sample
         self._sets_for, self._sets = None, []       # station sets of the chosen profile
@@ -688,8 +692,10 @@ class AddDataDialog(QDialog):
         self.file_edit.setText(path)
         self._table = self._table_key = self._result = self._read_key = None
         self._z_preset = self._line_key = self._pending_columns = None
+        self._soundings_file = False
         if path:
             found = readers.detect(path)
+            self._soundings_file = not found and bool(detect_soundings(path))
             self.format_combo.blockSignals(True)
             self.format_combo.setCurrentIndex(
                 self.format_combo.findData(found[0] if found else readers.FALLBACK))
@@ -827,6 +833,13 @@ class AddDataDialog(QDialog):
         self.fit_label.setStyleSheet("")
         self._confirm = []
         problems = []
+        if self._soundings_file and table and not self._files and self._path() == self._file:
+            for w in (self.table_options, self.columns_group, self._preview_group,
+                      self.placement):
+                w.setVisible(False)
+            self._set_addable(False, SOUNDINGS_HINT)
+            self.summary_label.setText(SOUNDINGS_HINT)
+            return
         if table and self._path():
             tab = self._preview()
             self.preview_table.show(tab, self.columns_group.roles_for(tab.n_columns),

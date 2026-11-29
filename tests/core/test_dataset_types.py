@@ -90,3 +90,15 @@ def test_sounding_fill_type():
     assert type_label(FILL_KIND) == "Soundings fill"
     assert is_fill_kind(FILL_KIND) and not is_fill_kind("ert_model")
     assert not is_trace_kind(FILL_KIND)
+
+
+def test_soundings_methods_on_a_station_set():
+    """A profile made from soundings carries "tem" / "ves" on its station set: its stations
+    are soundings, and the profile's method is the set's (not offered in New Profile)."""
+    from groundwork_geophysics.core.dataset_types import METHODS, method_of
+    from groundwork_geophysics.core.layout import kind_text
+    for code in ("tem", "ves"):
+        assert station_words(code) == ("sounding", "soundings")
+        assert method_of([], [code]) == code and method_of(["ert_model"], [code]) == code
+        assert kind_text("spacing", code, "5") == "soundings from a spacing of 5 m"
+        assert code not in {c for _label, c in METHODS}
