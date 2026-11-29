@@ -100,6 +100,37 @@ def test_a_borehole_without_map_position_is_left_out():
     assert borehole_intervals(_borehole(x=None, y=None), None, _colour) == []
 
 
+def _sounding(**kw):
+    base = dict(s=8.0, offset=1.0, label="T1", kind="sounding", z_top=50.0,
+                tops=np.array([0.0, 3.0, 9.5]), values=np.array([80.0, 12.0, 400.0]),
+                bottom=25.0, total_depth=25.0, x=510.0, y=7003.0)
+    base.update(kw)
+    return ProjectedPoint(**base)
+
+
+def test_a_sounding_stands_one_interval_per_layer_the_open_one_to_its_bottom():
+    from groundwork_geophysics.core.view3d import sounding_intervals
+    out = sounding_intervals(_sounding(), None, lambda v: (int(v) % 256, 0, 0),
+                             lambda v: f"{v:g} ohm.m")
+    assert [(i.top, i.bottom, i.z_top, i.z_bottom, i.text) for i in out] == [
+        (0.0, 3.0, 50.0, 47.0, "80 ohm.m"), (3.0, 9.5, 47.0, 40.5, "12 ohm.m"),
+        (9.5, 25.0, 40.5, 25.0, "400 ohm.m")]
+    assert [i.rgb for i in out] == [(80, 0, 0), (12, 0, 0), (144, 0, 0)]
+    assert {(i.x, i.y) for i in out} == {(510.0, 7003.0)}
+
+
+def test_a_sounding_without_height_hangs_from_the_surface_and_clear_layers_are_left_out():
+    from groundwork_geophysics.core.view3d import sounding_intervals
+    out = sounding_intervals(_sounding(z_top=None), 70.0,
+                             lambda v: None if v > 100 else (1, 2, 3))
+    assert [(i.z_top, i.z_bottom) for i in out] == [(70.0, 67.0), (67.0, 60.5)]
+    assert sounding_intervals(_sounding(z_top=None), None, lambda v: (1, 2, 3)) == []
+    assert sounding_intervals(_sounding(x=None), None, lambda v: (1, 2, 3)) == []
+    # a draw-to depth above a layer's top cuts the column there
+    assert [i.bottom for i in sounding_intervals(_sounding(bottom=6.0), None,
+                                                 lambda v: (1, 2, 3))] == [3.0, 6.0]
+
+
 def test_cells_the_section_leaves_out_are_left_out_of_the_curtain():
     rgba = np.array([[10, 20, 30, 0], [158, 1, 66, 255]], dtype=np.uint8)   # NaN: alpha 0
     cells = curtain_cells(_mesh(), L_SHAPE, rgba, None)

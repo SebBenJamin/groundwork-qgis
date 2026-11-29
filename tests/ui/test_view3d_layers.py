@@ -1710,3 +1710,88 @@ def test_a_clouds_signature_follows_the_gridding_method():
     a = SimpleNamespace(mesh=mesh, style=LayerStyle())
     b = SimpleNamespace(mesh=mesh, style=LayerStyle(interpolation=Interpolation(method="idw")))
     assert _cloud_signature(a, profile, None) != _cloud_signature(b, profile, None)
+
+
+# -- soundings stand as columns with the boreholes ---------------------------------------------
+def _sounding(label="T1", x=30.0, y=1.0, s=30.0, z_top=95.0):
+    return ProjectedPoint(s, 1.0, label, "sounding", z_top, entry=0, total_depth=20.0,
+                          bid=label, layer_id="pts", x=x, y=y,
+                          tops=np.array([0.0, 4.0, 11.0]), values=np.array([60.0, 9.0, 250.0]),
+                          bottom=20.0, method="tem")
+
+
+def _with_sounding(provider, **kw):
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    setting = SoundingSetting("pts", log_layer_id="tab", value_field="rho", method="tem")
+    provider.context_source = lambda profile: ContextItems(
+        points=[_borehole(), _sounding(**kw)], sounding_views={0: setting})
+    provider.notify_changed()
+
+
+def test_a_sounding_stands_as_a_column_one_interval_per_layer(setup):
+    from groundwork_geophysics.section.sounding_draw import default_scale
+    from groundwork_geophysics.ui.view3d_layers import _borehole_rows, read_choice
+    st, p, provider, prj = setup
+    _with_sounding(provider)
+    _choose(prj, boreholes=[p.id])
+    rows = [iv for _pid, label, _lid, iv in _borehole_rows(st, provider, prj, read_choice(prj))
+            if label == "T1"]
+    assert [(iv.top, iv.bottom, iv.z_top, iv.z_bottom) for iv in rows] == [
+        (0.0, 4.0, 95.0, 91.0), (4.0, 11.0, 91.0, 84.0), (11.0, 20.0, 84.0, 75.0)]
+    assert [iv.text for iv in rows] == ["60 Ω·m", "9 Ω·m", "250 Ω·m"]
+    assert {(iv.x, iv.y) for iv in rows} == {(30.0, 1.0)}
+    scale = default_scale([60.0, 9.0, 250.0])               # no model, no style: as drawn
+    want = tuple(int(c) for c in scale.rgba([9.0])[0][:3])
+    assert all(abs(a - b) <= 2 for a, b in zip(rows[1].rgb, want))
+
+
+def test_soundings_follow_the_boreholes_tick_and_the_hidden_list(setup):
+    from groundwork_geophysics.ui.view3d_layers import sync
+    st, p, provider, prj = setup
+    _with_sounding(provider)
+    _choose(prj, boreholes=[p.id])
+    lyr = sync(st, provider, prj, create=True)["boreholes"]
+    assert sorted(f["borehole"] for f in lyr.getFeatures()) == ["B1", "B1", "T1", "T1", "T1"]
+    provider.set_boreholes_hidden(p.id, [("pts", "T1")], True)
+    sync(st, provider, prj, boreholes=False)
+    assert sorted(f["borehole"] for f in lyr.getFeatures()) == ["B1", "B1"]
+
+
+def test_show_in_3d_lists_a_profile_with_soundings(setup):
+    from groundwork_geophysics.core.context_settings import ContextSettings, SoundingSetting
+    from groundwork_geophysics.ui.context_dialog import write_settings
+    from groundwork_geophysics.ui.view3d_layers import profiles_with_soundings_of
+    st, p, provider, prj = setup
+    assert profiles_with_soundings_of(provider, [p.id], prj) == set()   # no entry: none
+    write_settings(prj, ContextSettings(soundings=[SoundingSetting("pts")]))
+    _with_sounding(provider)
+    assert profiles_with_soundings_of(provider, [p.id], prj) == {p.id}
+    provider.set_boreholes_hidden(p.id, [("pts", "T1")], True)
+    assert profiles_with_soundings_of(provider, [p.id], prj) == set()
+
+
+def test_show_in_3d_names_soundings_in_its_entry(qgis_app, setup):
+    from groundwork_geophysics.ui.view3d_dialog import BOTH, SOUNDINGS, View3dDialog
+    from groundwork_geophysics.ui.view3d_layers import Choice
+    st, p, _provider, _prj = setup
+    q = profile_from_polyline("P2", CRS, np.array([[0.0, 10.0], [60.0, 10.0]]))
+    st.save_profile(q)
+    dlg = View3dDialog(st, Choice(frozenset(), frozenset()), with_boreholes={p.id},
+                       with_soundings={p.id, q.id})
+    try:
+        texts = {}
+        for i in range(dlg.tree.topLevelItemCount()):
+            top = dlg.tree.topLevelItem(i)
+            texts[top.text(0)] = [top.child(k).text(0) for k in range(top.childCount())]
+        assert BOTH in texts["P1"] and texts["P2"] == [SOUNDINGS]
+    finally:
+        dlg.deleteLater()
+
+
+def test_a_local_profiles_soundings_stay_out_of_3d_as_its_boreholes(setup, monkeypatch):
+    from groundwork_geophysics.ui.view3d_layers import _borehole_rows, read_choice
+    st, p, provider, prj = setup
+    _with_sounding(provider)
+    _choose(prj, boreholes=[p.id])
+    monkeypatch.setattr(provider, "is_local", lambda pid: True)
+    assert _borehole_rows(st, provider, prj, read_choice(prj)) == []

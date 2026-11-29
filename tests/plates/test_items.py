@@ -107,3 +107,102 @@ def test_borehole_legend_lists_curves_shown(qgis_app):
     assert [label for label, _ in rows] == ["GR (API)"]          # only shown, once
     assert rows[0][1].dash == "dot"
     assert curve_rows([a], {}, styles) == []                      # entry not drawn
+
+
+# -- soundings on plates -------------------------------------------------------------------------
+def _sounding_point(entry=0, values=(80.0, 15.0, 300.0)):
+    import numpy as np
+
+    from groundwork_geophysics.core.context import ProjectedPoint
+    return ProjectedPoint(25.0, 0.5, "T1", "sounding", 101.0, entry=entry, total_depth=30.0,
+                          bid="T1", layer_id="pts", tops=np.array([0.0, 4.0, 12.0]),
+                          values=np.array(values), bottom=30.0, method="tem")
+
+
+def _sounding_setting(**kw):
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    return SoundingSetting("pts", log_layer_id="tab", value_field="rho", method="tem", **kw)
+
+
+def test_sounding_rows_name_method_and_unit(qgis_app):
+    from qgis.PyQt.QtGui import QColor
+
+    from groundwork_geophysics.core.colors import ColorScale
+    from groundwork_geophysics.plates.items import sounding_rows
+    from groundwork_geophysics.section.sounding_draw import RendererColours
+    views = {0: _sounding_setting()}
+    rows = sounding_rows([_sounding_point()], views, {})
+    assert [label for label, _ in rows] == ["TEM soundings · Resistivity (Ω·m), 15–300"]
+    assert isinstance(rows[0][1], ColorScale)                     # the default ramp
+    classes = RendererColours(ranges=((0.0, 50.0, (10, 20, 200, 255)),
+                                      (50.0, 5000.0, (200, 30, 10, 255))))
+    rows = sounding_rows([_sounding_point()], views, {0: classes})
+    assert [label for label, _ in rows] == ["TEM soundings · Resistivity (Ω·m)", "0–50",
+                                            "50–5000"]
+    assert rows[0][1] is None and rows[1][1] == QColor(10, 20, 200)
+    one = RendererColours(colour=(1, 150, 2, 255))
+    assert sounding_rows([_sounding_point()], views, {0: one})[0][1] == QColor(1, 150, 2)
+    assert sounding_rows([], views, {}) == []
+
+
+def test_a_shown_resistivity_model_lends_its_scale_bar(qgis_app):
+    from groundwork_geophysics.core.model import Dataset
+    from groundwork_geophysics.core.plates import FrameLook, ModelLook
+    from groundwork_geophysics.plates.items import lends_scale
+    model = Dataset("m", "p", "", "ert_model", "", 0, "", "r2_res_dat", {}, {})
+    speed = Dataset("v", "p", "", "srt_model", "", 0, "", "x", {}, {}, quantity="p_velocity")
+    look = FrameLook([ModelLook("m")])
+    assert lends_scale(_sounding_setting(), look, [model, speed])
+    assert not lends_scale(_sounding_setting(colour="style"), look, [model])
+    assert not lends_scale(_sounding_setting(), FrameLook([ModelLook("v")]), [model, speed])
+    assert not lends_scale(_sounding_setting(), FrameLook([ModelLook("m", visible=False)]),
+                           [model])
+
+
+@pytest.fixture
+def plate_env(qgis_app, store_with_model):
+    """As ``test_build.env``, the profile with one TEM sounding."""
+    from qgis.core import QgsProject
+
+    from groundwork_geophysics.core.context import ContextItems
+    from groundwork_geophysics.plates.items import register_items, set_context_provider
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.ui.project_actions import use_store
+    st, p, _ = store_with_model
+    prj = QgsProject.instance()
+    prj.clear()
+    use_store(st, prj)
+    prov = SectionDataProvider(st)
+    prov.context_source = lambda profile: ContextItems(
+        points=[_sounding_point()], sounding_views={0: _sounding_setting()})
+    register_items()
+    set_context_provider(prov)
+    yield st, p, prov, prj
+    from groundwork_geophysics.plates.sources import detach_frame_items, unregister_frame_sources
+    detach_frame_items(prj)
+    unregister_frame_sources()
+    set_context_provider(None)
+    prj.removeAllMapLayers()
+    prj.clear()
+
+
+def test_a_plate_with_soundings_renders_and_its_legend_names_their_resistivity(plate_env):
+    from qgis.core import QgsLayoutExporter
+
+    from groundwork_geophysics.core.plates import FrameLook, FrameSpec, ModelLook, PlateSpec
+    from groundwork_geophysics.plates.build import create_or_update_plate
+    st, p, prov, prj = plate_env
+    plate = PlateSpec("pl9", "9", "Soundings", "A4_landscape",
+                      [FrameSpec("f1", p.id, FrameLook())])          # columns, no model
+    layout = create_or_update_plate(prj, st, prov, plate)
+    legend = layout.itemById("wb_legend_boreholes")
+    assert any("Resistivity (Ω·m)" in label and label.startswith("TEM soundings")
+               for label, _ in legend.rows())
+    image = QgsLayoutExporter(layout).renderPageToImage(0)
+    assert not image.isNull()
+    # with the profile's resistivity model shown, its colour bar explains the columns
+    plate = PlateSpec("pl9", "9", "Soundings", "A4_landscape",
+                      [FrameSpec("f1", p.id, FrameLook([ModelLook(st.datasets(p.id)[0].id)]))])
+    layout = create_or_update_plate(prj, st, prov, plate)
+    assert not any("Resistivity" in label for label, _ in
+                   layout.itemById("wb_legend_boreholes").rows())

@@ -76,17 +76,22 @@ def fake_dock(qgis_app):
 
     class Dock(QObject):
         profile_changed = pyqtSignal(object)
+        section_view_changed = pyqtSignal()
 
         def __init__(self):
             super().__init__()
             self.provider = Provider()
             self.profile = _Profile("p1", "Transect 3")
             self.hidden_calls = []
+            self.stretch = None                 # what the section shows: (s0, s1)
 
         def current_profile(self):
             return self.profile
 
-        def _set_hidden(self, keys, hidden, message=""):
+        def visible_stretch(self):
+            return self.stretch
+
+        def _set_hidden(self, keys, hidden, message="", what=""):
             """As the section dock: on the undo stack (recorded here)."""
             self.hidden_calls.append((list(keys), hidden))
             self.provider.set_boreholes_hidden(self.profile.id, list(keys), hidden)
@@ -631,3 +636,202 @@ def test_a_label_sits_above_the_curve_headers(fake_dock, qgis_app, monkeypatch):
     assert all(seen[p.label] == pytest.approx(plain[p.label], abs=1)
                for p in v.boreholes if not p.curves and p.label in plain)   # drawn ones
     v.deleteLater()
+
+
+# -- soundings stand with the boreholes --------------------------------------------------------
+SOUNDING_KEY = "tab:rho"
+
+
+def _snd(s, label, z_top=24.0, entry=0, tops=(0.0, 4.0, 12.0), values=(80.0, 15.0, 300.0),
+         bottom=30.0, layer_id="S1"):
+    from groundwork_geophysics.core.context import Curve, ProjectedPoint
+    from groundwork_geophysics.core.soundings import step_curve
+    tops, values = np.array(tops, float), np.array(values, float)
+    depth, steps = step_curve(tops, values, bottom)
+    return ProjectedPoint(s, 0.5, label, "sounding", z_top, entry=entry, total_depth=bottom,
+                          curves=[Curve(SOUNDING_KEY, "Resistivity", "Ω·m", depth, steps)],
+                          bid=label, layer_id=layer_id, tops=tops, values=values,
+                          bottom=bottom, method="tem")
+
+
+def _with_soundings(fake_dock, pid="mix", n=0, step=10.0):
+    """Three boreholes and five soundings (or ``n`` soundings ``step`` m apart)."""
+    from groundwork_geophysics.core.context import ContextItems
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    if n:
+        points = [_snd(step * i, f"T{i}") for i in range(n)]
+    else:
+        points = [_bh(10.0, "RK15", 25.0, [(0, 2, "sand", (200, 20, 20))], bid="RK15",
+                      layer_id="L1"),
+                  _snd(20.0, "S0"), _snd(30.0, "S1"),
+                  _bh(40.0, "RK16", 24.0, [(0, 3, "clay", (20, 20, 200))], bid="RK16",
+                      layer_id="L1"),
+                  _snd(50.0, "S2"), _snd(60.0, "S3"), _snd(70.0, "S4"),
+                  _bh(80.0, "RK19", 23.0, [(0, 1, "peat", None)], bid="RK19", layer_id="L1")]
+    setting = SoundingSetting("S1", log_layer_id="tab", value_field="rho", method="tem")
+    fake_dock.provider.items[pid] = ContextItems(points=points, sounding_views={0: setting})
+    return pid
+
+
+def test_soundings_stand_with_the_boreholes_in_chainage_order(fake_dock, qgis_app):
+    v = _fresh(fake_dock, qgis_app, pid=_with_soundings(fake_dock),
+               options={"mode": "true", "axis": "elevation"})
+    try:
+        assert [p.label for p in v.columns] == ["RK15", "S0", "S1", "RK16", "S2", "S3", "S4",
+                                                "RK19"]
+        v.canvas.render_image()
+        assert [p.label for p, _r in v.canvas.column_rects] == [p.label for p in v.columns]
+        v.show_check["soundings"].setChecked(False)              # Show › Soundings off
+        assert [p.label for p in v.columns] == ["RK15", "RK16", "RK19"]
+        v.canvas.render_image()
+        assert [p.label for p, _r in v.canvas.column_rects] == ["RK15", "RK16", "RK19"]
+        assert v.options()["show"]["soundings"] is False         # remembered as the others
+    finally:
+        v.show_check["soundings"].setChecked(True)
+        v.close()
+        v.deleteLater()
+
+
+def test_a_sounding_column_takes_its_resistivity_colours(fake_dock, qgis_app):
+    from groundwork_geophysics.core.colors import ColorScale
+    from groundwork_geophysics.section.sounding_draw import default_scale
+    v = _fresh(fake_dock, qgis_app, pid=_with_soundings(fake_dock),
+               options={"mode": "even", "axis": "depth"})
+    try:
+        img = v.canvas.render_image()
+        rect = dict((p.label, r) for p, r in v.canvas.column_rects)["S2"]
+        scale = default_scale([80.0, 15.0, 300.0])
+        assert isinstance(scale, ColorScale)
+        y = int(v.canvas.transform.to_px(0.0, -8.0)[1])          # 8 m: the 15 ohm.m layer
+        want = tuple(int(c) for c in scale.rgba([15.0])[0][:3])
+        assert _close(img.pixel(int(rect.center().x()), y), want, tol=6)
+    finally:
+        v.close()
+        v.deleteLater()
+
+
+def test_the_sounding_curve_track_is_logarithmic_without_a_saved_style(fake_dock, qgis_app):
+    v = _fresh(fake_dock, qgis_app, pid=_with_soundings(fake_dock))
+    try:
+        assert v.curve_check(SOUNDING_KEY) is not None
+        assert v.curve_check(SOUNDING_KEY).text() == "Resistivity Ω·m"
+        assert v.curve_styles()[SOUNDING_KEY].log
+        from groundwork_geophysics.core.borehole_curves import CurveStyle
+        fake_dock.provider.items["mix"].curve_styles = {SOUNDING_KEY: CurveStyle(log=False)}
+        assert not v.curve_styles()[SOUNDING_KEY].log             # the user's own style wins
+    finally:
+        v.close()
+        v.deleteLater()
+
+
+def test_a_towed_line_shows_the_soundings_in_view_of_the_section(fake_dock, qgis_app):
+    pid = _with_soundings(fake_dock, n=500, step=2.0)              # 0 .. 998 m
+    fake_dock.stretch = (100.0, 194.0)
+    v = _fresh(fake_dock, qgis_app, pid=pid, options={"mode": "true", "axis": "elevation"})
+    try:
+        assert [p.label for p in v.columns] == [f"T{i}" for i in range(50, 98)]
+        v.canvas.render_image()
+        assert ("Showing the 48 soundings in view of the section (500 on this profile)."
+                in v.status.text())
+        fake_dock.stretch = (500.0, 520.0)                         # the section pans
+        fake_dock.section_view_changed.emit()
+        assert [p.s for p in v.columns] == [500.0 + 2 * i for i in range(11)]
+        assert ("Showing the 11 soundings in view of the section (500 on this profile)."
+                in v.status.text())
+    finally:
+        fake_dock.stretch = None
+        v.close()
+        v.deleteLater()
+
+
+def test_a_few_soundings_are_all_shown_whatever_the_section_shows(fake_dock, qgis_app):
+    pid = _with_soundings(fake_dock, n=60)
+    fake_dock.stretch = (0.0, 5.0)
+    v = _fresh(fake_dock, qgis_app, pid=pid)
+    try:
+        assert len(v.columns) == 60 and "Showing the" not in v.status.text()
+    finally:
+        fake_dock.stretch = None
+        v.close()
+        v.deleteLater()
+
+
+def test_a_framed_sounding_outside_the_sections_view_is_shown(fake_dock, qgis_app):
+    pid = _with_soundings(fake_dock, n=500, step=2.0)
+    fake_dock.stretch = (100.0, 120.0)
+    v = _fresh(fake_dock, qgis_app, pid=pid)
+    try:
+        v.show_profile(pid, (0, "T400"), "sounding")
+        assert any(p.label == "T400" for p in v.columns)
+        assert all(780.0 <= p.s <= 820.0 for p in v.columns)
+    finally:
+        fake_dock.stretch = None
+        v.close()
+        v.deleteLater()
+
+
+def test_a_borehole_click_and_a_sounding_click_frame_their_own_column(fake_dock, qgis_app):
+    """Both entry lists count from 0: borehole entry 0 and sounding entry 0 are not one."""
+    from groundwork_geophysics.section.borehole_draw import HIGHLIGHT_RGB
+    pid = _with_soundings(fake_dock)
+    for p in fake_dock.provider.items[pid].points:
+        p.label = "X" if p.label in ("RK16", "S2") else p.label
+    v = _fresh(fake_dock, qgis_app, pid=pid, options={"mode": "even", "axis": "depth"})
+    try:
+        def framed():
+            img = v.canvas.render_image()
+            out = []
+            for p, rect in v.canvas.column_rects:
+                y = int(rect.center().y())
+                edge = [img.pixel(int(rect.left()) - 1 + dx, y) for dx in range(3)]
+                if any(_close(px, HIGHLIGHT_RGB, tol=40) for px in edge):
+                    out.append(p.kind)
+            return out
+        v.show_profile(pid, (0, "X"), "sounding")
+        assert framed() == ["sounding"]
+        v.show_profile(pid, (0, "X"))                              # a borehole's entry 0
+        assert framed() == ["borehole"]
+    finally:
+        v.close()
+        v.deleteLater()
+
+
+def test_hide_on_a_selected_sounding_reaches_the_section(fake_dock, qgis_app):
+    from groundwork_geophysics.section.dock import HIDE_IN_SECTION
+    v = _fresh(fake_dock, qgis_app, pid=_with_soundings(fake_dock))
+    fake_dock.profile = _Profile("mix", "Line M")
+    try:
+        rects = _rects(v)
+        v.canvas.click_at(rects["S1"].center(), False)
+        v.canvas.click_at(rects["RK16"].center(), True)
+        menu = v.canvas.column_menu(rects["S1"].center())
+        [hide] = [a for a in menu.actions() if a.text() == HIDE_IN_SECTION]
+        hide.trigger()
+        assert fake_dock.provider.hidden_keys("mix") == {("S1", "S1"), ("L1", "RK16")}
+        assert v.show_check["hidden"].text() == "Hidden boreholes and soundings"
+    finally:
+        fake_dock.profile = _Profile("p1", "Transect 3")
+        v.close()
+        v.deleteLater()
+
+
+def test_ticking_the_sounding_curve_draws_it_on_the_section(fake_dock, qgis_app):
+    from qgis.core import QgsProject
+
+    from groundwork_geophysics.core.context_settings import ContextSettings, SoundingSetting
+    from groundwork_geophysics.ui.context_dialog import read_settings, write_settings
+    prj = QgsProject.instance()
+    write_settings(prj, ContextSettings(soundings=[SoundingSetting(
+        "S1", log_layer_id="tab", value_field="rho", method="tem")]))
+    sent = []
+    fake_dock.provider.set_sounding_views = lambda views: sent.append(views)
+    v = _fresh(fake_dock, qgis_app, pid=_with_soundings(fake_dock))
+    try:
+        v.curve_check(SOUNDING_KEY).setChecked(True)
+        assert read_settings(prj).soundings[0].curve
+        assert sent and sent[-1][0].curve
+    finally:
+        write_settings(prj, ContextSettings())
+        del fake_dock.provider.set_sounding_views
+        v.close()
+        v.deleteLater()

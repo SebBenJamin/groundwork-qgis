@@ -56,11 +56,11 @@ def half_widths(ctx, per_px: float, per_mm: float):
     return half
 
 
-def borehole_hit(dock, s: float, z: float):
-    """(entry, label) of the borehole column under (s, z) of the open profile, or ``None``
-    (also on a sounding: the borehole viewer does not show soundings yet)."""
+def column_hit(dock, s: float, z: float):
+    """(kind, entry, label) of the borehole or sounding column under (s, z) of the open
+    profile, or ``None``; ``entry`` indexes the boreholes or the soundings by ``kind``."""
     p = borehole_point(dock, s, z)
-    return None if p is None or p.kind != "borehole" else (p.entry, p.label)
+    return None if p is None else (p.kind, p.entry, p.label)
 
 
 def borehole_point(dock, s: float, z: float):

@@ -323,3 +323,21 @@ def test_labels_of_columns_denser_than_their_labels_are_left_out(qgis_app):
     plan = _plan(_section(sparse))
     assert sorted(lab.text for lab in plan.values()) == ["S45", "S60", "S75"]
     assert _plan(_section(dense)) == {}
+
+
+def test_with_two_models_the_columns_take_the_topmost_as_the_tie_strips(qgis_app):
+    from groundwork_geophysics.section.sounding_draw import sounding_colours
+    below, top = _layer(_scale(1.0, 1000.0)), _layer(_scale(10.0, 100.0))
+    colour_of = sounding_colours(_setting(), [below, top], None)    # drawing order: last on top
+    assert _rgb(colour_of(35.0)) == _scale_rgb(_scale(10.0, 100.0), 35.0)
+
+
+def test_a_sounding_curve_nobody_styled_is_logarithmic_by_default(qgis_app):
+    from qgis.core import QgsProject
+
+    from groundwork_geophysics.core.context_settings import (ContextSettings, SoundingSetting,
+                                                            sounding_curve_key)
+    from groundwork_geophysics.section.borehole_style import default_curve_styles
+    setting = SoundingSetting("pts", log_layer_id="tab", value_field="rho")
+    styles = default_curve_styles(ContextSettings(soundings=[setting]), QgsProject.instance())
+    assert styles[sounding_curve_key(setting)].log

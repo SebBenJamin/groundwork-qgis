@@ -1,10 +1,12 @@
-"""The borehole viewer: the current profile's boreholes side by side, in a window of its own.
+"""The borehole viewer: the current profile's boreholes and soundings side by side, in a
+window of its own.
 
 It shows what the section shows (the same gathered context, so the content is identical),
-drawn with the same borehole drawing and the same QGIS styles. Two spacings (even, or true
-distance with the ground line), elevation or depth, one vertical scale for every column,
-free zoom and pan, display parts to switch on and off. Nothing links boreholes on its own:
-no correlation lines, no fills between columns."""
+drawn with the same borehole and sounding drawing and the same QGIS styles. Two spacings
+(even, or true distance with the ground line), elevation or depth, one vertical scale for
+every column, free zoom and pan, display parts to switch on and off. A towed line (more than
+``SOUNDING_LIMIT`` soundings) is shown where the section shows it, following its view.
+Nothing links columns on its own: no correlation lines, no fills between columns."""
 from __future__ import annotations
 
 import json
@@ -20,15 +22,16 @@ from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayo
                                  QHBoxLayout, QSpinBox,
                                  QLabel, QMenu, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
-from ..core.borehole_curves import data_range
+from ..core.borehole_curves import CurveStyle, data_range
 from ..core.borehole_layout import (ViewTransform, column_depth, even_gap, extent_z, fit,
                                     layout_even,
                                     vertical_exaggeration)
 from ..core.context import borehole_key, collar_height
-from ..core.context_settings import COLUMN_PX_RANGE, OPACITY_RANGE
+from ..core.context_settings import COLUMN_PX_RANGE, OPACITY_RANGE, sounding_curve_key
 from .borehole_draw import (ColumnOptions, SymbolPool, draw_borehole, draw_flag,
                             layer_text_width, shown_curve_keys, text_font,
                             track_header_px)
+from .sounding_draw import EntryColours, column_width_px, draw_sounding, spacing_m, texted
 from ..core.numbers import fmt
 from ..ids import LEGACY_ID
 
@@ -47,7 +50,15 @@ GROUND_RGB = (90, 140, 60)
 AXIS_RGB = (60, 60, 60)
 SHOW = (("lithology", "Lithology", True), ("text", "Layer text", False),
         ("ticks", "Depth ticks", False), ("flags", "Height flags", True),
-        ("hidden", "Hidden boreholes", True))
+        ("soundings", "Soundings", True), ("hidden", "Hidden boreholes", True))
+#: more soundings than this on the profile: only those in the section's view are shown
+SOUNDING_LIMIT = 60
+DROPPED_NAMED = 10           # more labels left out than this are counted, not listed
+IN_VIEW = "Showing the {shown} soundings in view of the section ({total} on this profile)."
+NO_SOUNDINGS_SHOWN = ("This profile has soundings but no boreholes nearby. Tick Show › "
+                      "Soundings to see them here.")
+NONE_IN_VIEW = ("None of the {total} soundings on this profile lies in view of the section. "
+                "Pan or zoom the section to them.")
 HIDDEN_OPACITY = 0.35        # a borehole hidden in the section, still shown here
 BACKGROUND_RGB = (255, 255, 255)
 HIDDEN_MARK = "hidden in section"
@@ -96,7 +107,8 @@ class BoreholeCanvas(QWidget):
         keys = tuple(v.chosen_curves())
         font = self.layer_font() if v.show_check["text"].isChecked() else None
         return [COLUMN_PX + len(shown_curve_keys(p, keys)) * (TRACK_PX + 4)
-                + (layer_text_width(p, font) if font is not None else 0.0) for p in points]
+                + (layer_text_width(texted(p) if p.kind == "sounding" else p, font)
+                   if font is not None else 0.0) for p in points]
 
     def _even_room(self) -> float:
         return max(1.0, self.width() - AXIS_PX - 8.0)
@@ -125,8 +137,8 @@ class BoreholeCanvas(QWidget):
 
     def drawable(self) -> list:
         if self.viewer.axis == "depth":
-            return list(self.viewer.boreholes)
-        return [p for p in self.viewer.boreholes if self._z_top(p) is not None]
+            return list(self.viewer.columns)
+        return [p for p in self.viewer.columns if self._z_top(p) is not None]
 
     def fit_view(self) -> None:
         points = self.drawable()
@@ -178,9 +190,15 @@ class BoreholeCanvas(QWidget):
         """What the empty canvas says: no boreholes on this profile, or all of them hidden;
         "" when some are shown."""
         v = self.viewer
-        if not v.profile_id or v.boreholes:
+        if not v.profile_id or v.columns:
             return ""
-        return ALL_HIDDEN if v.hidden and not v.show_check["hidden"].isChecked() else NO_BOREHOLES
+        if v.hidden and not v.show_check["hidden"].isChecked():
+            return ALL_HIDDEN
+        if v.sounding_total and not v.show_check["soundings"].isChecked():
+            return NO_SOUNDINGS_SHOWN
+        if v.sounding_total:                        # a towed line, none of it in view
+            return NONE_IN_VIEW.format(total=_count(v.sounding_total))
+        return NO_BOREHOLES
 
     def paintEvent(self, _event):
         painter = QPainter(self)
@@ -211,10 +229,12 @@ class BoreholeCanvas(QWidget):
         if v.mode == "true" and v.axis == "elevation":
             self._ground(painter)
         keys = tuple(v.chosen_curves())
-        styles = v.items.curve_styles if v.items is not None else {}
+        styles = v.curve_styles()
         ranges = v.curve_ranges(keys)
         xs = self._x_layout(points)
         header = track_header_px(text_font(painter, rc))   # above a borehole's curve tracks
+        colours = EntryColours(v.items, v.layers) if v.items is not None else None
+        gaps = spacing_m(points) if v.mode == "true" else {}    # a dense line: narrower
         pending = []                      # labels, placed after all columns (no overlaps)
         with SymbolPool(rc) as pool:      # each interval symbol started once per frame
             for p, x in zip(points, xs):
@@ -224,20 +244,28 @@ class BoreholeCanvas(QWidget):
                     y_of = (lambda zt: lambda d: t.to_px(0.0, zt - d)[1])(z_top)
                 else:
                     y_of = lambda d: t.to_px(0.0, -d)[1]
-                drawn = p if v.show_check["lithology"].isChecked() else replace(
-                    p, log=[], total_depth=column_depth(p))
-                highlight = v.highlight is not None and (p.entry, p.label) == v.highlight
+                highlight = v.is_highlight(p)
                 opts = ColumnOptions(width_px=COLUMN_PX, layer_text=v.show_check["text"].isChecked(),
                                      ticks=v.show_check["ticks"].isChecked(), curve_keys=keys,
                                      track_px=TRACK_PX, highlight=highlight,
                                      track_backdrop=BACKGROUND_RGB)
-                area = draw_borehole(painter, rc, px, y_of, drawn, opts, styles, ranges,
+                width = COLUMN_PX
+                if p.kind == "sounding":
+                    gap = gaps.get(id(p))
+                    most = None if gap is None else gap * t.x_scale
+                    width = column_width_px(COLUMN_PX, most)
+                    area = draw_sounding(painter, rc, px, y_of, p, opts, colours(p.entry),
+                                         styles, ranges, most)
+                else:
+                    drawn = p if v.show_check["lithology"].isChecked() else replace(
+                        p, log=[], total_depth=column_depth(p))
+                    area = draw_borehole(painter, rc, px, y_of, drawn, opts, styles, ranges,
                                          pool)
                 if v.is_hidden(p):                # still shown here, faded: a wash of the
                     wash = QColor(*BACKGROUND_RGB)    # background (symbols ignore opacity)
                     wash.setAlphaF(1.0 - HIDDEN_OPACITY)
                     painter.fillRect(area.adjusted(-1, -1, 1, 1), wash)
-                col = QRectF(px - COLUMN_PX / 2, area.top(), COLUMN_PX, area.height())
+                col = QRectF(px - width / 2, area.top(), width, area.height())
                 if borehole_key(p) in v.selected:
                     painter.save()
                     painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -335,7 +363,7 @@ class BoreholeCanvas(QWidget):
 
     # -- readout -------------------------------------------------------------------------------
     def readout_text(self, px: float, py: float) -> list[str]:
-        from .context_readout import curve_lines
+        from .context_readout import curve_lines, sounding_line
         if self.transform is None:
             return []
         for p, rect in self.column_rects:
@@ -353,6 +381,9 @@ class BoreholeCanvas(QWidget):
             if elevation is not None:
                 head += f" · elevation {fmt(elevation, 2)} m"
             lines = [head]
+            if p.kind == "sounding":            # its layer (the curve says the same)
+                layer = sounding_line(p, min(max(depth, 0.0), column_depth(p)))
+                return lines + ([layer] if layer is not None else [])
             lines += [f"{fmt(iv.top, 2)}–{fmt(iv.bottom, 2)} m {iv.text}" for iv in p.log
                       if iv.top <= depth <= iv.bottom]
             return lines + curve_lines(p, depth)
@@ -418,7 +449,8 @@ class BoreholeCanvas(QWidget):
         if key is None:
             action = menu.addAction(HIDE_IN_SECTION)
             action.setEnabled(False)
-            action.setToolTip(NO_ID_TIP)
+            action.setToolTip(NO_ID_TIP.replace("borehole", "sounding")
+                              if point.kind == "sounding" else NO_ID_TIP)
             return menu
         keys = set(v.selected) if key in v.selected else {key}
         hidden = v.dock.provider.hidden_keys(v.profile_id) if v.profile_id else set()
@@ -457,11 +489,18 @@ class BoreholeViewer(QWidget):
         self.dock, self.project = dock, project
         self.profile_id: str | None = None
         self.profile_name = ""
-        self.highlight: tuple | None = None
-        self.selected: set = set()          # (layer id, borehole id) of selected columns
-        self.hidden: set = set()            # ... of the boreholes hidden in the section
+        self.highlight: tuple | None = None   # (entry, label) of the clicked column ...
+        self.highlight_kind = "borehole"      # ... a borehole's or a sounding's entry
+        self.selected: set = set()          # (layer id, id) of selected columns
+        self.hidden: set = set()            # ... of the boreholes and soundings hidden
         self.items = None
+        self.layers: list = []              # the section's layers (sounding colours)
         self.boreholes: list = []
+        self.soundings: list = []           # the shown ones (a towed line: those in view)
+        self.sounding_total = 0             # soundings of the profile, shown or not
+        self.columns: list = []             # boreholes and shown soundings, by chainage
+        self._all_soundings: list = []
+        self.in_view_note = ""
         self.topo = None
         self.mode, self.axis = "true", "elevation"
         self._curve_checks: dict[str, QCheckBox] = {}
@@ -504,9 +543,13 @@ class BoreholeViewer(QWidget):
             show_layout.addWidget(box)
             self.show_check[key] = box
         self.show_check["hidden"].setToolTip(
-            "Boreholes hidden in this profile's section, drawn faded here. Right-click a "
-            "column to hide or show it; Ctrl+click selects several")
+            "Boreholes and soundings hidden in this profile's section, drawn faded here. "
+            "Right-click a column to hide or show it; Ctrl+click selects several")
         self.show_check["hidden"].toggled.connect(lambda _c: self.refresh())
+        self.show_check["soundings"].setToolTip(
+            f"The soundings of this profile as resistivity columns; with more than "
+            f"{SOUNDING_LIMIT}, those in view of the section")
+        self.show_check["soundings"].toggled.connect(lambda _c: self._choose_soundings())
         side.addWidget(show_box)
         self.curves_box = QGroupBox("Curves")
         self.curves_layout = QVBoxLayout(self.curves_box)
@@ -558,8 +601,8 @@ class BoreholeViewer(QWidget):
         # as wide as its content needs (never cut off, no sideways scrolling); it scrolls
         # only up and down
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setMinimumWidth(panel.minimumSizeHint().width()
-                               + scroll.verticalScrollBar().sizeHint().width() + 4)
+        self._side = (scroll, panel)
+        self._fit_side()
 
         self.canvas = BoreholeCanvas(self)
         self.status = QLabel("")
@@ -589,6 +632,8 @@ class BoreholeViewer(QWidget):
         style_btn.clicked.connect(self._style_menu)
         curve_btn.clicked.connect(self._curve_style)
         dock.profile_changed.connect(self._profile_changed)
+        if hasattr(dock, "section_view_changed"):
+            dock.section_view_changed.connect(self._section_view_changed)
         dock.provider.on_change.append(self.refresh)
         geometry = QgsSettings().value(GEOMETRY_KEY)
         if geometry is not None:
@@ -596,14 +641,24 @@ class BoreholeViewer(QWidget):
         else:
             self.resize(1000, 640)
 
+    def _fit_side(self) -> None:
+        """The settings column as wide as its content (its texts can change)."""
+        scroll, panel = self._side
+        scroll.setMinimumWidth(panel.minimumSizeHint().width()
+                               + scroll.verticalScrollBar().sizeHint().width() + 4)
+
     # -- content -------------------------------------------------------------------------------
     def surface_at(self, s: float) -> float | None:
         if self.topo is None or len(self.topo[0]) == 0:
             return None
         return float(np.interp(s, *self.topo))
 
-    def show_profile(self, profile_id: str | None, highlight: tuple | None = None) -> None:
+    def show_profile(self, profile_id: str | None, highlight: tuple | None = None,
+                     kind: str = "borehole") -> None:
+        """Show ``profile_id``'s columns, ``highlight`` (entry, label) framed: of a borehole,
+        or with ``kind`` "sounding" of a sounding (the two count their entries apart)."""
         self.profile_id, self.highlight = profile_id, highlight
+        self.highlight_kind = kind
         profile = self.dock.current_profile()
         self.profile_name = profile.name if profile is not None and \
             profile.id == profile_id else (profile_id or "")
@@ -624,25 +679,95 @@ class BoreholeViewer(QWidget):
             if self.profile_id else None
         self.hidden = provider.hidden_keys(self.profile_id) if self.profile_id else set()
         # a local section's surface is no height: boreholes without a collar stay unhung
+        local = bool(self.profile_id) and provider.is_local(self.profile_id)
         self.topo = provider.topography(self.profile_id) \
-            if self.profile_id and not provider.is_local(self.profile_id) else None
-        self.boreholes = sorted((p for p in (self.items.points if self.items else [])
-                                 if p.kind == "borehole"), key=lambda p: p.s)
+            if self.profile_id and not local else None
+        points = self.items.points if self.items else []
+        self.boreholes = sorted((p for p in points if p.kind == "borehole"), key=lambda p: p.s)
+        soundings = sorted((p for p in points if p.kind == "sounding"), key=lambda p: p.s)
+        if local and soundings:               # as the section: hung from its drawn line
+            soundings = _hung_from(soundings, provider.topography(self.profile_id))
+        self._all_soundings = soundings
+        self.sounding_total = len(soundings)
+        try:                                  # their colour may follow the section's models
+            self.layers = list(provider.layers(self.profile_id)) \
+                if soundings and self.profile_id else []
+        except Exception:                     # none to follow: the layer table's style
+            self.layers = []
         self.canvas.column_rects = []         # the last paint was of other data: its
         self.canvas.dropped_labels = []       # notes go with it
+        from .dock import hidden_words
+        self.show_check["hidden"].setText(
+            "Hidden " + hidden_words(bool(self.boreholes) or not soundings,
+                                     bool(soundings)).lower())
+        self._fit_side()
+        self._pick_soundings()
         self._sync_look()
+
+    # -- soundings -----------------------------------------------------------------------------
+    def _pick_soundings(self) -> None:
+        """The soundings to show: all of them, or of a towed line (more than
+        ``SOUNDING_LIMIT``) those within the stretch the section shows (a framed one outside
+        it moves the stretch onto it); none with Show › Soundings off."""
+        every = self._all_soundings if self.show_check["soundings"].isChecked() else []
+        self.in_view_note = ""
+        if len(every) > SOUNDING_LIMIT:
+            stretch = self._section_stretch()
+            framed = next((p for p in every if self.is_highlight(p)), None)
+            if stretch is not None and framed is not None and \
+                    not stretch[0] <= framed.s <= stretch[1]:
+                half = (stretch[1] - stretch[0]) / 2
+                stretch = (framed.s - half, framed.s + half)
+            if stretch is not None:
+                every = [p for p in every if stretch[0] <= p.s <= stretch[1]]
+                self.in_view_note = IN_VIEW.format(shown=_count(len(every)),
+                                                   total=_count(self.sounding_total))
+        self.soundings = every
+        self.columns = sorted(self.boreholes + self.soundings, key=lambda p: p.s)
+
+    def _section_stretch(self) -> tuple[float, float] | None:
+        stretch = getattr(self.dock, "visible_stretch", None)
+        return stretch() if stretch is not None else None
+
+    def _choose_soundings(self) -> None:
+        self._pick_soundings()
+        self.canvas.column_rects = []
+        self._redraw()
+
+    def _section_view_changed(self) -> None:
+        """The section was zoomed or panned: a towed line follows it."""
+        if self.profile_id is None or self.sounding_total <= SOUNDING_LIMIT or \
+                not self.isVisible():
+            return
+        before = [id(p) for p in self.soundings]
+        self._pick_soundings()
+        if [id(p) for p in self.soundings] != before:
+            self._redraw()
+        else:
+            self.update_notes()
+
+    def is_highlight(self, p) -> bool:
+        """``p`` is the clicked column (a borehole and a sounding entry are told apart)."""
+        return self.highlight is not None and p.kind == self.highlight_kind and \
+            (p.entry, p.label) == tuple(self.highlight)
 
     def is_hidden(self, point) -> bool:
         return borehole_key(point) in self.hidden
 
     def set_hidden(self, keys, hidden: bool, *_args) -> None:
-        """Hide or show boreholes in this profile's section, on the panel's undo stack (as
-        the section's right-click); the viewer follows (refresh)."""
+        """Hide or show boreholes and soundings in this profile's section, on the panel's
+        undo stack (as the section's right-click); the viewer follows (refresh)."""
         if self.profile_id is not None:
             keys = list(keys)
-            message = (f"{len(keys)} borehole(s) hidden in this section" if hidden
-                       else f"{len(keys)} borehole(s) shown again")
-            self.dock._set_hidden(keys, hidden, message)
+            sounding_keys = {borehole_key(p) for p in self._all_soundings}
+            n_s = sum(1 for k in keys if k in sounding_keys)
+            what = " and ".join(w for w, n in (("borehole(s)", len(keys) - n_s),
+                                               ("sounding(s)", n_s)) if n)
+            message = (f"{len(keys)} {what} hidden in this section" if hidden
+                       else f"{len(keys)} {what} shown again")
+            from .dock import hidden_words
+            self.dock._set_hidden(keys, hidden, message,
+                                  what=hidden_words(len(keys) > n_s, n_s > 0).lower())
 
     # -- the look shared with the section (kept in the borehole entries) ------------------
     def _entries(self):
@@ -659,7 +784,8 @@ class BoreholeViewer(QWidget):
             if entries:
                 self.column_spin.setValue(int(entries[0].column_px))
                 self.opacity_spin.setValue(float(entries[0].opacity))
-            self._rebuild_curves({k for b in entries for k in b.section_curves})
+            self._rebuild_curves({k for b in entries for k in b.section_curves}
+                                 | {sounding_curve_key(s) for s in settings.soundings if s.curve})
         finally:
             self._syncing = False
 
@@ -680,8 +806,16 @@ class BoreholeViewer(QWidget):
             b.opacity = round(self.opacity_spin.value(), 2)
             b.section_curves = [k for k in b.section_curves if k not in shown] + [
                 k for k in chosen if k.startswith(prefixes)]
+        ticked = []                               # a sounding's curve onto the section
+        for s in settings.soundings:
+            key = sounding_curve_key(s)
+            if key in shown and s.curve != (key in chosen):
+                s.curve = key in chosen
+                ticked.append(s)
         write_settings(self.project, settings)
         self.dock.provider.set_borehole_views(borehole_views(settings))
+        if ticked and hasattr(self.dock.provider, "set_sounding_views"):
+            self.dock.provider.set_sounding_views(dict(enumerate(settings.soundings)))
         self._redraw(refit=False)
 
     def curve_check(self, key: str):
@@ -692,10 +826,7 @@ class BoreholeViewer(QWidget):
             self.curves_layout.removeWidget(box)
             box.deleteLater()
         self._curve_checks = {}
-        seen = {}
-        for p in self.boreholes:
-            for c in p.curves:
-                seen.setdefault(c.key, f"{c.name} {c.unit}".strip())
+        seen = self._curve_names()
         for key, text in seen.items():
             box = QCheckBox(text)
             box.setChecked(key in keep)
@@ -704,15 +835,33 @@ class BoreholeViewer(QWidget):
             self._curve_checks[key] = box
         self.curves_box.setVisible(bool(seen))
 
+    def _curve_names(self) -> dict:
+        """Curve key -> its shown name, of the profile's boreholes and soundings (a
+        sounding's resistivity curve: "Resistivity Ω·m", once for its entry)."""
+        seen = {}
+        for p in self.boreholes + self._all_soundings:
+            for c in p.curves:
+                seen.setdefault(c.key, f"{c.name} {c.unit}".strip())
+        return seen
+
     def chosen_curves(self) -> list[str]:
         return [k for k, box in self._curve_checks.items() if box.isChecked()]
 
+    def curve_styles(self) -> dict:
+        """The curve styles by key; a sounding's resistivity curve nobody styled is drawn on
+        a logarithmic scale."""
+        styles = dict(self.items.curve_styles) if self.items is not None else {}
+        for p in self._all_soundings:
+            for c in p.curves:
+                styles.setdefault(c.key, CurveStyle(log=True))
+        return styles
+
     def curve_ranges(self, keys) -> dict:
-        styles = self.items.curve_styles if self.items is not None else {}
+        styles = self.curve_styles()
         out = {}
         for key in keys:
             style = styles.get(key)
-            rng = data_range([c for p in self.boreholes for c in p.curves if c.key == key],
+            rng = data_range([c for p in self.columns for c in p.curves if c.key == key],
                              bool(style and style.log))
             if rng is not None:
                 out[key] = rng
@@ -763,23 +912,37 @@ class BoreholeViewer(QWidget):
         self.canvas.update()
 
     def notes(self) -> list[str]:
-        """What the status line says besides the hover readout: boreholes without a height,
-        columns out of view (even spacing), labels left out for want of room."""
-        out = []
-        missing = [p.label for p in self.boreholes
+        """What the status line says besides the hover readout: which soundings of a towed
+        line are shown, columns without a height, columns out of view (even spacing), labels
+        left out for want of room."""
+        out = [self.in_view_note] if self.in_view_note else []
+        missing = [p.label for p in self.columns
                    if self.axis == "elevation" and self.canvas._z_top(p) is None]
         if missing:
             out.append(f"No height: {', '.join(missing)} (shown in depth mode)")
         left, right = self.canvas.off_view()
+        one, many = self._column_words()
         if right:
-            out.append("1 more borehole to the right (drag to see it)" if right == 1 else
-                       f"{right} more boreholes to the right (drag to see them)")
+            out.append(f"1 more {one} to the right (drag to see it)" if right == 1 else
+                       f"{right} more {many} to the right (drag to see them)")
         if left:
-            out.append("1 more borehole to the left" if left == 1 else
-                       f"{left} more boreholes to the left")
-        if self.canvas.dropped_labels:
-            out.append(f"Labels left out: {', '.join(self.canvas.dropped_labels)}")
+            out.append(f"1 more {one} to the left" if left == 1 else
+                       f"{left} more {many} to the left")
+        dropped = self.canvas.dropped_labels
+        if len(dropped) > DROPPED_NAMED:              # a towed line: a count, not a list
+            out.append(f"{len(dropped)} labels left out for want of room (hover a column)")
+        elif dropped:
+            out.append(f"Labels left out: {', '.join(dropped)}")
         return out
+
+    def _column_words(self) -> tuple[str, str]:
+        """What the columns shown are, in one and in many: boreholes, soundings or both."""
+        kinds = {p.kind for p in self.columns}
+        if kinds == {"sounding"}:
+            return "sounding", "soundings"
+        if kinds == {"borehole", "sounding"}:
+            return "column", "columns"
+        return "borehole", "boreholes"
 
     def show_readout(self, lines: list[str]) -> None:
         self._readout = list(lines)
@@ -824,10 +987,7 @@ class BoreholeViewer(QWidget):
 
     def _curve_style(self) -> None:
         from ..ui.curve_style_dialog import CurveStyleDialog
-        names = {}
-        for p in self.boreholes:
-            for c in p.curves:
-                names.setdefault(c.key, f"{c.name} {c.unit}".strip())
+        names = self._curve_names()
         if not names:
             self.status.setText("No curves for these boreholes (Context Layers…).")
             return
@@ -895,10 +1055,14 @@ class BoreholeViewer(QWidget):
     def detach(self) -> None:
         """Stop following the section (the plugin unloads or the project changes)."""
         self._detached = True
-        try:
-            self.dock.profile_changed.disconnect(self._profile_changed)
-        except (TypeError, RuntimeError):
-            pass
+        for signal, slot in ((self.dock.profile_changed, self._profile_changed),
+                             (getattr(self.dock, "section_view_changed", None),
+                              self._section_view_changed)):
+            try:
+                if signal is not None:
+                    signal.disconnect(slot)
+            except (TypeError, RuntimeError):
+                pass
         if self.refresh in self.dock.provider.on_change:
             self.dock.provider.on_change.remove(self.refresh)
 
@@ -910,6 +1074,22 @@ def choose_viewer_labels(spans, highlight=None, rows: int = 1) -> list:
     from .context_render import place_labels
     return place_labels([(a, b, 0 if i == highlight else 1)
                          for i, (a, b) in enumerate(spans)], rows)
+
+
+def _hung_from(soundings: list, line) -> list:
+    """Soundings of a local section with the height of its drawn line (as the section hangs
+    them, ``data.without_heights``): their own heights mean nothing there."""
+    if line is None or not len(line[0]):
+        return [replace(p, z_top=None, z_source="", z_dem=None, flagged=False)
+                for p in soundings]
+    return [replace(p, z_top=float(np.interp(p.s, *line)), z_source="surface", z_dem=None,
+                    flagged=False) for p in soundings]
+
+
+def _count(n: int) -> str:
+    """A count in the user's locale ("3,412", "3.412")."""
+    from qgis.PyQt.QtCore import QLocale
+    return QLocale().toString(int(n))
 
 
 def tick_text(value: float) -> str:

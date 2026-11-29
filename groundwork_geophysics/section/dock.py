@@ -133,6 +133,9 @@ class SectionDock(QDockWidget):
     cursor_left = pyqtSignal()                  # the mouse left the section
     profile_changed = pyqtSignal(object)        # open profile id, or None when closed
     borehole_clicked = pyqtSignal(int, str)     # (borehole entry, label): open the viewer
+    sounding_clicked = pyqtSignal(int, str)     # (sounding entry, label): open the viewer
+    #: the shown stretch of the section changed (zoom, pan, resize): ``visible_stretch()``
+    section_view_changed = pyqtSignal()
     rename_requested = pyqtSignal(str)          # profile id: "Profile Properties…"
     delete_requested = pyqtSignal(str)          # profile id: "Delete Profile…"
     #: (profile id, "look" | "cut" | "uncut" | "dialog"): the 3D button's and profile
@@ -199,6 +202,8 @@ class SectionDock(QDockWidget):
         self.canvas.activeJobCountChanged.connect(self._jobs_changed)
         self.canvas.plotAreaChanged.connect(self._update_guide)
         self.canvas.scaleChanged.connect(self._update_guide)
+        self.canvas.plotAreaChanged.connect(self.section_view_changed)
+        self.canvas.scaleChanged.connect(self.section_view_changed)
         self.canvas.installEventFilter(self)
         self.canvas.viewport().installEventFilter(self)
         self.guide_line = QGraphicsLineItem()
@@ -986,22 +991,28 @@ class SectionDock(QDockWidget):
         return self.readout.text()
 
     def handle_click(self, s: float, z: float, global_point) -> None:
-        """A Pan-mode click at (s, z): on a borehole column alone it opens the borehole
-        viewer; together with an interpretation piece the details show as before, with an
+        """A Pan-mode click at (s, z): on a borehole or sounding column alone it opens the
+        borehole viewer on it; together with an interpretation piece the details show as before, with an
         "Open in borehole viewer" link; anywhere else the details tooltip as before."""
-        from .dock_context import borehole_hit, click_details
+        from .dock_context import click_details, column_hit
         self.hide_details_popup()
-        hit = borehole_hit(self, s, z)
+        hit = column_hit(self, s, z)
         lines = click_details(self, s, z)
         piece = any(line.startswith("Interpretation") for line in lines)
         if hit is not None and not piece:
-            self.borehole_clicked.emit(*hit)
+            self.column_clicked(*hit)
             return
         if hit is not None:
             self._show_popup(lines, hit, global_point)
             return
         if lines and global_point is not None:
             QToolTip.showText(global_point, "\n".join(lines), self.canvas)
+
+    def column_clicked(self, kind: str, entry: int, label: str) -> None:
+        """Open the borehole viewer on a clicked column: a borehole's and a sounding's
+        entry count in their own lists, so each goes out on its own signal."""
+        (self.sounding_clicked if kind == "sounding" else self.borehole_clicked).emit(entry,
+                                                                                       label)
 
     def hide_details_popup(self) -> None:
         if self.details_popup is not None:
@@ -1023,7 +1034,7 @@ class SectionDock(QDockWidget):
 
         def opened(_link, hit=hit):
             popup.hide()
-            self.borehole_clicked.emit(*hit)
+            self.column_clicked(*hit)
 
         popup.linkActivated.connect(opened)
         body = "<br>".join(html.escape(line).replace("  ", "&nbsp;&nbsp;") for line in lines)
@@ -1070,6 +1081,16 @@ class SectionDock(QDockWidget):
 
     def cursor_chainage(self) -> float | None:
         return self._cursor_s
+
+    def visible_stretch(self) -> tuple[float, float] | None:
+        """(s0, s1): the stretch of the open profile the section shows, in forward chainage
+        (as the provider's context); None with no profile open."""
+        if self._profile is None:
+            return None
+        d = self.canvas.visibleDistanceRange()
+        if not d.upper() > d.lower():
+            return None
+        return float(d.lower()), float(d.upper())
 
     def _update_guide(self, *_) -> None:
         s = self._cursor_s

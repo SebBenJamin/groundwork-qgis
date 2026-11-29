@@ -123,9 +123,9 @@ class _SoundingLook:
     sorted by chainage, so a column wholly on its predecessor's pixels is left out."""
 
     def __init__(self, rc, wt, items, host_layers, painter):
-        from .sounding_draw import spacing_m
-        self.rc, self.items, self.layers = rc, items, host_layers
-        self._colours: dict[int, object] = {}
+        from .sounding_draw import EntryColours, spacing_m
+        self.rc, self.items = rc, items
+        self.colours = EntryColours(items, host_layers)      # entry -> colour of a value
         self._last: dict[int, tuple[int, int]] = {}         # entry -> last pixel span drawn
         has = any(p.kind == "sounding" for p in items.points)
         self.gaps = spacing_m(items.points) if has else {}
@@ -133,17 +133,6 @@ class _SoundingLook:
             or 1.0
         clip = painter.clipBoundingRect() if painter.hasClipping() else None
         self.span = None if clip is None or clip.isEmpty() else (clip.left(), clip.right())
-
-    def colours(self, entry: int):
-        if entry not in self._colours:
-            from ..core.context_settings import SoundingSetting
-            from .sounding_draw import sounding_colours
-            setting = self.items.sounding_views.get(entry) or SoundingSetting("")
-            values = [v for p in self.items.points if p.kind == "sounding"
-                      and p.entry == entry and p.values is not None for v in p.values]
-            self._colours[entry] = sounding_colours(
-                setting, self.layers, self.items.sounding_styles.get(entry), values)
-        return self._colours[entry]
 
     def max_width_px(self, p) -> float | None:
         gap = self.gaps.get(id(p))

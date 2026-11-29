@@ -1609,23 +1609,24 @@ def _surface_at(line, s: float) -> float | None:
 
 
 def _borehole_rows(store, provider, project, choice: Choice) -> list[tuple]:
-    from ..core.context import borehole_key
-    from ..core.view3d import borehole_intervals
+    """(profile id, label, source layer name, ``BoreholeInterval``) of the ticked profiles'
+    boreholes and soundings (a sounding: one interval per layer). A local profile shows
+    neither in 3D: its heights mean nothing there."""
+    from ..core.context import is_column
     rows, seen = [], set()
     for profile in store.profiles():
         if profile.id not in choice.boreholes or _is_local(provider, profile.id):
-            continue                                # a local section shows no boreholes
+            continue                                # a local section has no place in 3D
         try:
             items = provider.drawn_context(profile.id)
         except Exception as exc:
             _log(f"3D view: boreholes of '{profile.name}' could not be gathered: {exc}")
             continue
-        line = None
+        line, colours = None, None
         for point in [] if items is None else items.points:
-            if point.kind != "borehole":
+            if not is_column(point):
                 continue
-            key = borehole_key(point) or (round(point.x or 0, 3), round(point.y or 0, 3),
-                                          point.label)
+            key = _column_key(point)
             if key in seen:
                 continue
             seen.add(key)
@@ -1635,9 +1636,43 @@ def _borehole_rows(store, provider, project, choice: Choice) -> list[tuple]:
                 surface = _surface_at(line, point.s)
             source = project.mapLayer(point.layer_id) if point.layer_id else None
             name = source.name() if source is not None else ""
-            for iv in borehole_intervals(point, surface, _interval_colour):
+            if point.kind == "sounding":
+                colours = _sounding_colours(provider, profile.id, items) if colours is None \
+                    else colours
+                intervals = _sounding_intervals(point, surface, colours)
+            else:
+                from ..core.view3d import borehole_intervals
+                intervals = borehole_intervals(point, surface, _interval_colour)
+            for iv in intervals:
                 rows.append((profile.id, point.label, name, iv))
     return rows
+
+
+def _column_key(point) -> tuple:
+    from ..core.context import column_key
+    return (point.kind, column_key(point) or (round(point.x or 0, 3), round(point.y or 0, 3),
+                                              point.label))
+
+
+def _sounding_colours(provider, profile_id: str, items):
+    """The profile's soundings coloured as its section colours them (``EntryColours``)."""
+    from ..section.sounding_draw import EntryColours
+    try:
+        layers = provider.layers(profile_id)
+    except Exception:                       # no models to lend a scale: the layer's style
+        layers = []
+    return EntryColours(items, layers)
+
+
+def _sounding_intervals(point, surface, colours) -> list:
+    from ..core.view3d import sounding_intervals
+    from ..section.sounding_draw import resistivity_text
+    colour_of = colours(point.entry)
+
+    def rgb(value: float) -> tuple | None:
+        c = colour_of(value)
+        return None if c.alpha() == 0 else (c.red(), c.green(), c.blue())
+    return sounding_intervals(point, surface, rgb, resistivity_text)
 
 
 def profiles_with_boreholes(store, provider) -> set:
@@ -1654,6 +1689,20 @@ def profiles_with_boreholes_of(provider, profile_ids) -> set:
         return provider.profiles_showing_boreholes(ids)
     except Exception:                       # cannot tell just now: none is left out
         return set(ids)
+
+
+def profiles_with_soundings_of(provider, profile_ids, project) -> set:
+    """Those of ``profile_ids`` whose section shows soundings and that have a place in 3D
+    (not local); none when the project has no sounding entry (nothing is gathered then)."""
+    from .context_dialog import read_settings
+    ids = list(profile_ids)
+    if not read_settings(project).soundings:
+        return set()
+    try:
+        shown = provider.profiles_showing_soundings(ids)
+    except Exception:                       # cannot tell just now: none is left out
+        shown = set(ids)
+    return {pid for pid in shown if not _is_local(provider, pid)}
 
 
 def _disc(x: float, y: float, z: float, radius: float, sides: int = 16) -> QgsPolygon:

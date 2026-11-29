@@ -1,5 +1,5 @@
 """Plate layout items: a tunable colour bar for one model of one frame, and a legend of the
-borehole classes (and curves) shown in a plate's frames.
+borehole classes (and curves) and the soundings' resistivity shown in a plate's frames.
 
 Both are ordinary layout items: movable, resizable, kept in the project and in templates.
 The colour bar keeps QGIS's own colour-ramp legend settings (orientation, direction, number
@@ -344,6 +344,92 @@ def curve_rows(points, views: dict, styles: dict) -> list[tuple[str, object]]:
     return out
 
 
+def sounding_heading(method: str) -> str:
+    """"TEM soundings · Resistivity (Ω·m)": what a sounding entry's columns show."""
+    from ..core.soundings import method_label
+    name = f"{method_label(method)} soundings" if (method or "").strip() else "Soundings"
+    return f"{name} · Resistivity (Ω·m)"
+
+
+def lends_scale(setting, look, datasets) -> bool:
+    """Whether a frame (its ``FrameLook``) shows a model whose colour scale the entry's
+    columns take, so that model's colour bar on the plate explains them
+    (``sounding_draw.section_scale``)."""
+    from ..core.dataset_types import FILL_KIND, READINGS_KINDS
+    if setting.colour == "style":
+        return False
+    by_id = {d.id: d for d in datasets}
+    for m in look.models:
+        d = by_id.get(m.dataset_id)
+        if d is None or not m.visible:
+            continue
+        if d.kind == FILL_KIND and (d.reader_options or {}).get("layer_id") == setting.layer_id:
+            return True
+        if d.kind != FILL_KIND and d.kind not in READINGS_KINDS and d.quantity == "resistivity":
+            return True
+    return False
+
+
+def sounding_rows(points, views: dict, looks: dict) -> list[tuple[str, object]]:
+    """(label, swatch) naming the resistivity of the soundings ``points`` (those whose colours
+    no model's colour bar explains), once per entry (``views``: entry -> its setting,
+    ``looks``: entry -> its layer style as ``RendererColours``): from a graduated layer
+    style a heading (swatch None) and its classes (a ``QColor`` each); from a one-colour
+    style the heading with that colour; else the heading with the default scale (a
+    ``ColorScale``) over their resistivities."""
+    from qgis.PyQt.QtGui import QColor
+
+    from ..core.numbers import fmt_digits
+    from ..section.sounding_draw import RendererColours, default_scale
+    out: list = []
+    by_entry: dict[int, list] = {}
+    for p in points:
+        if p.kind == "sounding" and p.values is not None:
+            by_entry.setdefault(p.entry, []).extend(float(v) for v in p.values)
+    for entry, values in sorted(by_entry.items()):
+        setting = views.get(entry)
+        if setting is None:
+            continue
+        heading = sounding_heading(setting.method)
+        look = looks.get(entry)
+        look = look if isinstance(look, RendererColours) else RendererColours()
+        if look.ranges:
+            out.append((heading, None))
+            out += [(f"{fmt_digits(lo)}–{fmt_digits(hi)}", QColor(*rgba))
+                    for lo, hi, rgba in look.ranges]
+        elif look.colour is not None:
+            out.append((heading, QColor(*look.colour)))
+        else:                                   # the ramp, its ends named
+            scale = default_scale(values)
+            out.append((f"{heading}, {fmt_digits(scale.vmin)}–{fmt_digits(scale.vmax)}",
+                        scale))
+    return out
+
+
+def _swatch(painter, rect: QRectF, colours) -> None:
+    """A legend swatch: one ``QColor``, or a ``ColorScale`` as a ramp from its low end
+    (left) to its high end (right)."""
+    painter.save()
+    painter.setPen(Qt.PenStyle.NoPen)
+    if isinstance(colours, QColor):
+        painter.setBrush(colours)
+        painter.drawRect(rect)
+    else:
+        t = np.linspace(0.0, 1.0, 25)
+        lo, hi = colours.vmin, colours.vmax
+        values = 10 ** (np.log10(lo) + t * (np.log10(hi) - np.log10(lo))) \
+            if colours.log and lo > 0 and hi > 0 else lo + t * (hi - lo)
+        step = rect.width() / (len(t) - 1)
+        for i, c in enumerate(colours.rgba(values[:-1])):
+            painter.setBrush(QColor(int(c[0]), int(c[1]), int(c[2])))
+            painter.drawRect(QRectF(rect.left() + i * step, rect.top(), step + 0.5,
+                                    rect.height()))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setPen(QPen(QColor(0, 0, 0), 0))
+    painter.drawRect(rect)
+    painter.restore()
+
+
 class BoreholeLegendItem(QgsLayoutItem):
     @staticmethod
     def provider():
@@ -363,7 +449,8 @@ class BoreholeLegendItem(QgsLayoutItem):
         return self.id() or "Borehole legend"
 
     def rows(self) -> list[tuple[str, object]]:
-        """The classes of every interval table shown in the item's frames."""
+        """The classes of every interval table shown in the item's frames, the soundings'
+        resistivity where no model's colour bar explains it, then the curves."""
         from ..section.borehole_style import load_renderer
         from ..ui.context_dialog import read_settings
         from .sources import read_plates
@@ -376,15 +463,25 @@ class BoreholeLegendItem(QgsLayoutItem):
         entries = read_settings(project).boreholes
         by_entry: dict[int, list] = {}
         curves: list = []
+        soundings, sounding_views, sounding_looks = [], {}, {}
         for f in frames:
             if not provider.store_has_profile(f.profile_id):
                 continue
             ctx = provider.drawn_context(f.profile_id)
+            datasets = None
             for p in ctx.points if ctx is not None else []:
                 if p.kind == "borehole" and 0 <= p.entry < len(entries):
                     by_entry.setdefault(p.entry, []).extend(p.log)
+                elif p.kind == "sounding" and p.entry in ctx.sounding_views:
+                    if datasets is None:
+                        datasets = provider.store.datasets(f.profile_id)
+                    # columns coloured by a model shown here: that model's bar explains them
+                    if not lends_scale(ctx.sounding_views[p.entry], f.look, datasets):
+                        soundings.append(p)
             if ctx is not None:
                 curves += curve_rows(ctx.points, ctx.borehole_views, ctx.curve_styles)
+                sounding_views.update(ctx.sounding_views)
+                sounding_looks.update(ctx.sounding_styles)
         out = []
         for entry, intervals in sorted(by_entry.items()):
             layer = project.mapLayer(entries[entry].log_layer_id)
@@ -392,6 +489,7 @@ class BoreholeLegendItem(QgsLayoutItem):
                 continue
             out += legend_rows(intervals, load_renderer(project, entries[entry].log_layer_id),
                                layer.fields())
+        out += sounding_rows(soundings, sounding_views, sounding_looks)
         seen: set = set()
         for label, style in curves:                     # once per curve across frames
             if label not in seen:
@@ -410,8 +508,17 @@ class BoreholeLegendItem(QgsLayoutItem):
             return
         swatch_w, swatch_h, gap = 6.0 * px, max(line_h * 1.2, 3.0 * px), 1.5 * px
         y = 0.0
+        from ..core.colors import ColorScale
         for label, symbol in rows:
-            if isinstance(symbol, CurveStyle):          # a log curve: its line
+            if symbol is None:                          # a heading: its text alone
+                QgsTextRenderer.drawText(QPointF(0, y + swatch_h / 2 + line_h / 3), 0,
+                                         Qgis.TextHorizontalAlignment.Left, [label], rc,
+                                         self.text_format)
+                y += swatch_h + gap
+                continue
+            if isinstance(symbol, (QColor, ColorScale)):    # a sounding's colours
+                _swatch(rc.painter(), QRectF(0, y, swatch_w, swatch_h), symbol)
+            elif isinstance(symbol, CurveStyle):          # a log curve: its line
                 from ..section.borehole_draw import _DASH
                 painter = rc.painter()
                 painter.save()

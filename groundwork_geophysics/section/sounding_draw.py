@@ -125,13 +125,14 @@ def _layer_scale(layer) -> ColorScale | None:
 
 def section_scale(setting, layers) -> ColorScale | None:
     """The section scale a sounding entry's columns take: its own visible fill's, else the
-    first visible resistivity model's (measured data never lend theirs); None without."""
+    topmost visible resistivity model's, as the tie strips take theirs (``layers`` in
+    drawing order, the last on top; measured data never lend theirs); None without."""
     shown = [la for la in (layers or ()) if la.style.visible and la.mesh is not None]
     fills = [la for la in shown if la.dataset.kind == FILL_KIND
              and (la.dataset.reader_options or {}).get("layer_id") == setting.layer_id]
     models = [la for la in shown if getattr(la.mesh, "quantity", "") == "resistivity"
               and la.dataset.kind not in READINGS_KINDS]
-    for la in fills + models:
+    for la in fills[::-1] + models[::-1]:
         scale = _layer_scale(la)
         if scale is not None:
             return scale
@@ -166,6 +167,26 @@ def sounding_colours(setting, layers, renderer, values=()) -> Callable[[float], 
         fixed = QColor(*looks.colour)
         return lambda _value: fixed
     return scale_colours(default_scale(values))
+
+
+class EntryColours:
+    """``sounding_colours`` of each sounding entry of ``items`` (a ``ContextItems``), made
+    once per entry: the section, the viewer, the 3D view and plates colour alike.
+    ``layers``: the profile's section layers the "section" colour takes its scale from."""
+
+    def __init__(self, items, layers=()):
+        self.items, self.layers = items, layers
+        self._colours: dict[int, Callable[[float], QColor]] = {}
+
+    def __call__(self, entry: int) -> Callable[[float], QColor]:
+        if entry not in self._colours:
+            from ..core.context_settings import SoundingSetting
+            setting = self.items.sounding_views.get(entry) or SoundingSetting("")
+            values = [v for p in self.items.points if p.kind == "sounding"
+                      and p.entry == entry and p.values is not None for v in p.values]
+            self._colours[entry] = sounding_colours(
+                setting, self.layers, self.items.sounding_styles.get(entry), values)
+        return self._colours[entry]
 
 
 # -- spacing ----------------------------------------------------------------------------------
@@ -237,6 +258,11 @@ class _Texted:
 
     def __init__(self, log):
         self.log = log
+
+
+def texted(p) -> _Texted:
+    """Sounding ``p``'s layer texts as ``borehole_draw`` reads a borehole's (to measure)."""
+    return _Texted(layer_texts(p))
 
 
 def _px(v: float) -> int:
