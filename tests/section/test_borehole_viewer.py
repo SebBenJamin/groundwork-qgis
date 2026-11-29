@@ -949,3 +949,139 @@ def test_a_ticked_layer_text_shows_on_the_sections_sounding_columns(qgis_app):
     cache.set_sounding_views({0: SoundingSetting("S1", layer_text=True, column_px=22)})
     opts = section_options(None, cache.items(profile), items.points[0])
     assert opts.layer_text and opts.width_px == 22
+
+
+# -- final fix wave B --------------------------------------------------------------------------
+def test_a_name_never_stands_over_a_column_it_does_not_belong_to(fake_dock, qgis_app):
+    # a borehole and a sounding closer together than their labels are wide: no label
+    # reaches over the other column; one left out is named
+    from groundwork_geophysics.core.context import ContextItems
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    points = [_bh(10.0, "EN-RK 42 with a long name", 25.0, [(0, 2, "sand", None)],
+                  bid="B", layer_id="L1"),
+              _snd(11.2, "VES 3 with a long name too")]
+    fake_dock.provider.items["near"] = ContextItems(
+        points=points, sounding_views={0: SoundingSetting("S1", method="ves")})
+    v = _fresh(fake_dock, qgis_app, pid="near", options={"mode": "true", "axis": "elevation"})
+    try:
+        v.canvas.render_image()
+        rects = dict((p.label, r) for p, r in v.canvas.column_rects)
+        assert len(rects) == 2 and not rects[points[0].label].intersects(rects[points[1].label])
+        for p, (x0, x1) in v.canvas.label_spans:
+            for other, r in rects.items():
+                if other != p.label:
+                    assert x1 <= r.left() or x0 >= r.right(), (p.label, other)
+        drawn = {p.label for p, _s in v.canvas.label_spans}
+        assert drawn | set(v.canvas.dropped_labels) == set(rects)
+        assert v.canvas.dropped_labels                        # the room is too narrow
+    finally:
+        v.close()
+        v.deleteLater()
+
+
+def test_label_spans_stay_off_other_columns_and_right_of_the_axis_title():
+    from groundwork_geophysics.section.borehole_viewer import own_column_spans
+    columns = [(100.0, 128.0), (140.0, 168.0), (300.0, 328.0), (305.0, 333.0)]
+    wanted = [(84.0, 144.0), (124.0, 184.0), (290.0, 338.0), (295.0, 343.0)]
+    spans = own_column_spans(wanted, columns, left_edge=70.0)
+    assert spans[0] == (79.0, 139.0)              # moved left, off the next column
+    assert spans[1] == (129.0, 189.0)             # moved right, off the one before
+    assert spans[2] == (290.0, 338.0) and spans[3] == (295.0, 343.0)    # at one place
+    assert own_column_spans([(10.0, 60.0)], [(20.0, 48.0)], left_edge=40.0) == [(40.0, 90.0)]
+    squeezed = own_column_spans([(0.0, 20.0), (24.0, 84.0), (80.0, 100.0)],
+                                [(0.0, 28.0), (40.0, 68.0), (80.0, 108.0)])
+    assert squeezed[1] is None                    # 60 px wanted, 50 px between its neighbours
+
+
+def test_columns_overlapping_at_true_distance_name_the_way_out(fake_dock, qgis_app):
+    from groundwork_geophysics.section.borehole_viewer import OVERLAP_NOTE
+    pid = _with_soundings(fake_dock)
+    v = _fresh(fake_dock, qgis_app, pid=pid, options={"mode": "true", "axis": "elevation"})
+    try:
+        v.resize(500, 400)
+        v.canvas.render_image((300, 300))
+        assert OVERLAP_NOTE not in v.status.text()
+        v.curve_check(SOUNDING_KEY).setChecked(True)              # curve tracks on
+        v.canvas.render_image((300, 300))
+        assert OVERLAP_NOTE in v.status.text() and v.mode == "true"   # not switched
+        v.set_mode("even")
+        v.canvas.render_image((300, 300))
+        assert OVERLAP_NOTE not in v.status.text()
+    finally:
+        v.close()
+        v.deleteLater()
+
+
+def test_the_viewer_first_opens_at_two_thirds_of_the_screen(fake_dock, qgis_app):
+    from qgis.core import QgsProject, QgsSettings
+    from qgis.PyQt.QtWidgets import QApplication
+
+    from groundwork_geophysics.section.borehole_viewer import GEOMETRY_KEY, BoreholeViewer
+    from groundwork_geophysics.ui.dialog_size import window_size
+    from qgis.PyQt.QtCore import QRect, QSize
+    saved = QgsSettings().value(GEOMETRY_KEY)
+    QgsSettings().remove(GEOMETRY_KEY)
+    try:
+        v = BoreholeViewer(fake_dock, QgsProject.instance())
+        screen = QApplication.primaryScreen().availableGeometry()
+        assert v.size() == window_size(screen)
+        v.deleteLater()
+    finally:
+        if saved is not None:
+            QgsSettings().setValue(GEOMETRY_KEY, saved)
+    assert window_size(QRect(0, 0, 1366, 728)) == QSize(910, 560)
+    assert window_size(QRect(0, 0, 1920, 1040)) == QSize(1280, 693)
+    assert window_size(QRect(0, 0, 800, 500)) == QSize(800, 500)
+
+
+def test_title_and_style_button_name_what_the_profile_shows(fake_dock, qgis_app):
+    pid = _with_soundings(fake_dock, n=3)
+    v = _fresh(fake_dock, qgis_app, pid=pid)
+    try:
+        assert v.windowTitle().startswith("Soundings – ")
+        assert v.style_btn.text() == "Soundings Style…"
+        v.show_profile(_with_soundings(fake_dock, pid="both"))
+        assert v.windowTitle().startswith("Boreholes and soundings – ")
+        assert v.style_btn.text() == "Borehole Style…"
+        v.show_profile("p1")
+        assert v.windowTitle().startswith("Boreholes – ")
+    finally:
+        v.close()
+        v.deleteLater()
+
+
+def test_soundings_on_a_profile_without_heights_are_drawn_in_depth(fake_dock, qgis_app):
+    pid = _with_soundings(fake_dock, n=3)
+    fake_dock.provider.is_local = lambda _pid: True
+    v = _fresh(fake_dock, qgis_app, pid=pid, options={"mode": "true", "axis": "elevation"})
+    try:
+        assert v.axis == "depth" and v.axis_combo.currentData() == "depth"
+        assert v.canvas._axis_title() == "Depth (m)"
+        assert all("m" not in line for p in v.columns
+                   for line in v.canvas._label_lines(p, 0.0)[1:])        # no "0.0 m"
+        assert v.options()["axis"] == "elevation"                      # the choice is kept
+        v.axis_combo.setCurrentIndex(v.axis_combo.findData("elevation"))  # asked for
+        assert v.axis == "elevation"
+        v.refresh()
+        assert v.axis == "elevation"
+    finally:
+        del fake_dock.provider.is_local
+        v.close()
+        v.deleteLater()
+
+
+def test_a_framed_sounding_stays_in_view_over_a_refresh(fake_dock, qgis_app):
+    pid = _with_soundings(fake_dock, n=500, step=2.0)
+    fake_dock.stretch = (100.0, 120.0)
+    v = _fresh(fake_dock, qgis_app, pid=pid)
+    try:
+        v.show_profile(pid, (0, "T400"), "sounding")
+        v.refresh()                                     # e.g. a restyle: the section is still
+        assert any(p.label == "T400" for p in v.columns)
+        fake_dock.stretch = (300.0, 330.0)              # the section's view really changes
+        fake_dock.section_view_changed.emit()
+        assert not any(p.label == "T400" for p in v.columns)
+    finally:
+        fake_dock.stretch = None
+        v.close()
+        v.deleteLater()

@@ -107,7 +107,7 @@ def _registered_source_for(provider):
 LOCAL_INFO = "Local section: no heights yet, values are depth below the surface"
 
 
-class _Readout(QLabel):
+class Readout(QLabel):
     """One line under the section. Its text never sizes the panel (a long readout over
     cores or crossings widened the panel, and the locked-scale canvas seemed to zoom in);
     what does not fit is cut off, and the tooltip shows it all."""
@@ -225,10 +225,10 @@ class SectionDock(QDockWidget):
 
         self.layer_list = LayerList()
         self.layer_list.apply_all_requested.connect(self.apply_style_to_all)
-        self.readout = _Readout()
+        self.readout = Readout()
         self._reference_error: str | None = None     # set while a reference step applies
         self.readout.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.info = _Readout(lines=1)           # which electrodes are shown, local section
+        self.info = Readout(lines=1)           # which electrodes are shown, local section
         self.info.hide()
         self.errors = QLabel()
         self.errors.setStyleSheet("color: #c00000;")

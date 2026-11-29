@@ -452,10 +452,16 @@ def without_heights(context: ContextItems) -> tuple[ContextItems, bool]:
     their heights: they hang from the drawn line by depth."""
     boreholes = any(p.kind == "borehole" for p in context.points)
     dem = context.dem is not None and bool(np.isfinite(np.asarray(context.dem[1], float)).any())
-    points = [replace(p, z_top=None, z_source="", z_dem=None, flagged=False)
-              if p.kind == "sounding" else p
+    points = [without_height(p) if p.kind == "sounding" else p
               for p in context.points if p.kind != "borehole"]
     return replace(context, dem=None, points=points), boreholes or dem
+
+
+def without_height(p, z_top: float | None = None):
+    """Sounding ``p`` on a local section: its own height means nothing there; it hangs
+    from ``z_top`` (the drawn line under it; None: from the drawn line by depth)."""
+    return replace(p, z_top=z_top, z_source="" if z_top is None else "surface", z_dem=None,
+                   flagged=False)
 
 
 def _polyline_length(xy: np.ndarray) -> float:
