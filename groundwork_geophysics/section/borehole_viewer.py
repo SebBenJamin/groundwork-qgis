@@ -31,7 +31,8 @@ from ..core.context_settings import COLUMN_PX_RANGE, OPACITY_RANGE, sounding_cur
 from .borehole_draw import (ColumnOptions, SymbolPool, draw_borehole, draw_flag,
                             layer_text_width, shown_curve_keys, text_font,
                             track_header_px)
-from .sounding_draw import EntryColours, column_width_px, draw_sounding, spacing_m, texted
+from .sounding_draw import (EntryColours, bounds_m, column_span, draw_sounding, limits_px,
+                            texted)
 from ..core.numbers import fmt
 from ..ids import LEGACY_ID
 
@@ -243,7 +244,7 @@ class BoreholeCanvas(QWidget):
         xs = self._x_layout(points)
         header = track_header_px(text_font(painter, rc))   # above a borehole's curve tracks
         colours = EntryColours(v.items, v.layers) if v.items is not None else None
-        gaps = spacing_m(points) if v.mode == "true" else {}    # a dense line: narrower
+        bounds = bounds_m(points) if v.mode == "true" else {}   # a dense line: narrower
         pending = []                      # labels, placed after all columns (no overlaps)
         areas = []                        # (drawn area, column) of each column
         with SymbolPool(rc) as pool:      # each interval symbol started once per frame
@@ -259,13 +260,12 @@ class BoreholeCanvas(QWidget):
                                      ticks=v.show_check["ticks"].isChecked(), curve_keys=keys,
                                      track_px=TRACK_PX, highlight=highlight,
                                      track_backdrop=BACKGROUND_RGB)
-                width = COLUMN_PX
+                left, right = px - COLUMN_PX / 2, px + COLUMN_PX / 2
                 if p.kind == "sounding":
-                    gap = gaps.get(id(p))
-                    most = None if gap is None else gap * t.x_scale
-                    width = column_width_px(COLUMN_PX, most)
+                    lims = limits_px(bounds.get(id(p)), lambda s: t.to_px(s, 0.0)[0])
+                    left, right = column_span(px, COLUMN_PX, None, lims)
                     area = draw_sounding(painter, rc, px, y_of, p, opts, colours(p.entry),
-                                         styles, ranges, most)
+                                         styles, ranges, None, lims)
                 else:
                     drawn = p if v.show_check["lithology"].isChecked() else replace(
                         p, log=[], total_depth=column_depth(p))
@@ -275,7 +275,7 @@ class BoreholeCanvas(QWidget):
                     wash = QColor(*BACKGROUND_RGB)    # background (symbols ignore opacity)
                     wash.setAlphaF(1.0 - HIDDEN_OPACITY)
                     painter.fillRect(area.adjusted(-1, -1, 1, 1), wash)
-                col = QRectF(px - width / 2, area.top(), width, area.height())
+                col = QRectF(left, area.top(), right - left, area.height())
                 if borehole_key(p) in v.selected:
                     painter.save()
                     painter.setBrush(Qt.BrushStyle.NoBrush)

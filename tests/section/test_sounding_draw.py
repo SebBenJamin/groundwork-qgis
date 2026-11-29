@@ -235,13 +235,15 @@ def test_dense_line_columns_are_narrow_and_never_share_a_pixel_column(qgis_app):
     from qgis.core import QgsRenderContext
     from qgis.PyQt.QtGui import QImage, QPainter
     from groundwork_geophysics.section.borehole_draw import ColumnOptions
-    from groundwork_geophysics.section.sounding_draw import (draw_sounding, scale_colours,
+    from groundwork_geophysics.section.sounding_draw import (bounds_m, draw_sounding,
+                                                            limits_px, scale_colours,
                                                             spacing_m)
     scale = _scale()
     row = _y(-0.5)
     full = _painted_columns(_img(_results(_section(points), layers=[_layer(scale)])), row)
     gaps = spacing_m(points)
     assert gaps[id(points[15])] == pytest.approx(1.2)
+    bounds = bounds_m(points)
 
     def alone(pts):
         """``pts`` drawn as in the whole line (same widths), without the others."""
@@ -253,7 +255,7 @@ def test_dense_line_columns_are_narrow_and_never_share_a_pixel_column(qgis_app):
             for p in pts:
                 draw_sounding(painter, rc, 10.0 * p.s - 400.0, lambda d: 50.0 + 50.0 * d, p,
                               ColumnOptions(width_px=16), scale_colours(scale), {}, {},
-                              gaps[id(p)] * 10.0)
+                              None, limits_px(bounds[id(p)], lambda s: 10.0 * s - 400.0))
         finally:
             painter.end()
         return _painted_columns(img, row)
@@ -262,7 +264,9 @@ def test_dense_line_columns_are_narrow_and_never_share_a_pixel_column(qgis_app):
     assert evens and odds and not evens & odds
     assert full == evens | odds
     widths = [len(alone([p])) for p in points]
-    assert max(widths) <= 12 and min(widths) >= 1
+    # inside the line 12 px (6 to each neighbour); the end columns reach their full half
+    # width (8 px) on the open side
+    assert max(widths[1:-1]) <= 12 and max(widths) <= 14 and min(widths) >= 1
     lone = _painted_columns(_img(_results(_section([points[15]]), layers=[_layer(scale)])),
                             row)
     assert len(lone) > 10                               # alone it has its full width
@@ -348,7 +352,7 @@ def _plan(items):
 
 def test_labels_of_columns_denser_than_their_labels_are_left_out(qgis_app):
     sparse = [_sounding(s) for s in (45.0, 60.0, 75.0)]          # 150 px apart
-    dense = [_sounding(50.0 + 0.3 * i, label=f"TEM {i}") for i in range(20)]   # 3 px
+    dense = [_sounding(50.0 + 1.5 * i, label=f"TEM {i}") for i in range(20)]   # 15 px
     plan = _plan(_section(sparse))
     assert sorted(lab.text for lab in plan.values()) == ["S45", "S60", "S75"]
     assert _plan(_section(dense)) == {}
@@ -387,12 +391,12 @@ def test_a_smooth_models_many_tops_are_no_snap_targets(qgis_app, dock):
 def test_hover_works_out_the_spacing_once_per_context(qgis_app, monkeypatch):
     from groundwork_geophysics.section import dock_context, sounding_draw
     calls = []
-    real = sounding_draw.spacing_m
-    monkeypatch.setattr(sounding_draw, "spacing_m", lambda pts, *a: calls.append(1) or real(pts))
+    real = sounding_draw.bounds_m
+    monkeypatch.setattr(sounding_draw, "bounds_m", lambda pts, *a: calls.append(1) or real(pts))
     ctx = _section([_sounding(10.0), _sounding(20.0)])
     for _ in range(3):
         half = dock_context.half_widths(ctx, 0.1, 0.4)
-        assert half(ctx.points[0]) > 0
+        assert half(ctx.points[0])[1] > 0
         dock_context.right_extents(ctx, 0.1)(ctx.points[0])
     assert len(calls) == 1
 
@@ -401,3 +405,67 @@ def test_shown_again_counts_each_kind():
     from groundwork_geophysics.section.dock import counted
     assert counted(2, 1) == "2 boreholes and 1 sounding"
     assert counted(1, 0) == "1 borehole" and counted(0, 3) == "3 soundings"
+
+
+# -- follow-up: columns meet on an uneven line; names over their own column ---------------------
+def test_on_an_uneven_line_neighbouring_columns_meet_and_never_share_a_pixel(qgis_app):
+    from qgis.core import QgsRenderContext
+    from qgis.PyQt.QtGui import QImage, QPainter
+    from groundwork_geophysics.section.borehole_draw import ColumnOptions
+    from groundwork_geophysics.section.sounding_draw import (bounds_m, draw_sounding, limits_px,
+                                                            scale_colours)
+    ss = np.cumsum([42.0, 1.2, 1.3, 1.1, 1.4, 1.25, 1.35])   # 11 to 14 px apart, 16 px wide
+    points = [_sounding(float(s), tops=(0.0, 1.0), values=(10.0, 500.0), bottom=2.0, doi=None)
+              for s in ss]
+    scale = _scale()
+    row = _y(-0.5)
+    full = _painted_columns(_img(_results(_section(points), layers=[_layer(scale)])), row)
+    first, last = _x(float(ss[0])), _x(float(ss[-1]))
+    assert set(range(first, last + 1)) <= full                # no white slit between them
+    bounds = bounds_m(points)
+
+    def alone(p):
+        img = QImage(400, 200, QImage.Format.Format_ARGB32)
+        img.fill(0xFFFFFFFF)
+        painter = QPainter(img)
+        try:
+            rc = QgsRenderContext.fromQPainter(painter)
+            draw_sounding(painter, rc, 10.0 * p.s - 400.0, lambda d: 50.0 + 50.0 * d, p,
+                          ColumnOptions(width_px=16), scale_colours(scale), {}, {}, None,
+                          limits_px(bounds[id(p)], lambda s: 10.0 * s - 400.0))
+        finally:
+            painter.end()
+        return _painted_columns(img, row)
+
+    spans = [alone(p) for p in points]
+    assert all(not a & b for i, a in enumerate(spans) for b in spans[i + 1:])
+    assert set().union(*spans) == full
+
+
+def test_names_stand_where_they_have_room_and_one_per_place(qgis_app):
+    """Edwards TEM line 5 at about 1.45 px per metre: the names of the soundings at 0 m and
+    at 242 m (a repeat 2 cm apart) have room over their columns; the dense ones do not."""
+    from qgis.core import QgsRenderContext
+    from qgis.PyQt.QtGui import QImage, QPainter, QTransform
+    from groundwork_geophysics.section.context_render import plan_labels
+    names = ((0.0, "L5-20-1_Project49"), (54.289, "L5-20-2_Project48"),
+             (63.783, "L5-20-3_Project47"), (138.897, "L5-40-1_Project45"),
+             (138.919, "L5-20-4_Project46"), (169.119, "L5-100-1_Project50"),
+             (242.435, "L5-40-2_Project52"), (242.454, "L5-100-1_Project51"),
+             (513.02, "L5-40-3_Project44"), (625.036, "L5-40-4_Project43"))
+    items = _section([_sounding(s, label=name, z_top=735.0) for s, name in names],
+                     column_px=16)
+    img = QImage(1100, 400, QImage.Format.Format_ARGB32)
+    painter = QPainter(img)
+    try:
+        rc = QgsRenderContext.fromQPainter(painter)
+        surface = (np.array([0.0, 625.036]), np.array([735.0, 735.0]))
+        plan = plan_labels(painter, rc, QTransform(1.45, 0.0, 0.0, -1.0, 50.0, 1000.0),
+                           items, surface)
+    finally:
+        painter.end()
+    shown = sorted(lab.text for lab in plan.values())
+    assert {"L5-20-1_Project49", "L5-40-3_Project44"} <= set(shown)
+    assert "L5-40-4_Project43" in shown
+    assert len({"L5-40-2_Project52", "L5-100-1_Project51"} & set(shown)) == 1
+    assert not {"L5-20-2_Project48", "L5-20-3_Project47"} & set(shown)

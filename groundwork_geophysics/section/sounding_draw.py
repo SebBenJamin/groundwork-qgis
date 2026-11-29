@@ -200,17 +200,8 @@ def spacing_m(points, place_m: float = PLACE_M) -> dict:
     ``place_m`` to the next stand at one place (a repeat sounding a few cm off is no
     neighbour that narrows the column; labels pass ``DOUBLE_TOL``). Only soundings are
     listed."""
-    by_entry: dict[int, list] = {}
-    for p in points:
-        if p.kind == "sounding":
-            by_entry.setdefault(p.entry, []).append(p)
     out: dict = {}
-    for group in by_entry.values():
-        ordered = sorted(group, key=lambda q: q.s)
-        s = np.array([q.s for q in ordered], dtype=float)
-        # a new place where the step to the previous sounding is place_m or more
-        place_of = np.r_[0, np.cumsum(np.diff(s) >= place_m - 1e-9)].astype(int)
-        place = np.bincount(place_of, weights=s) / np.bincount(place_of)
+    for ordered, place_of, place in _places(points, place_m):
         count = len(place)
         gaps = np.diff(place)
         near = np.full(count, np.inf)
@@ -220,6 +211,46 @@ def spacing_m(points, place_m: float = PLACE_M) -> dict:
         for q, i in zip(ordered, place_of):
             out[id(q)] = float(near[i]) if np.isfinite(near[i]) else None
     return out
+
+
+def _places(points, place_m: float):
+    """Per entry: (its soundings by chainage, the place index of each, the places' mean
+    chainages); soundings closer than ``place_m`` to the next stand at one place."""
+    by_entry: dict[int, list] = {}
+    for p in points:
+        if p.kind == "sounding":
+            by_entry.setdefault(p.entry, []).append(p)
+    for group in by_entry.values():
+        ordered = sorted(group, key=lambda q: q.s)
+        s = np.array([q.s for q in ordered], dtype=float)
+        # a new place where the step to the previous sounding is place_m or more
+        place_of = np.r_[0, np.cumsum(np.diff(s) >= place_m - 1e-9)].astype(int)
+        yield ordered, place_of, np.bincount(place_of, weights=s) / np.bincount(place_of)
+
+
+def bounds_m(points, place_m: float = PLACE_M) -> dict:
+    """``id(point)`` -> (lo, hi): the chainages half-way to the neighbouring places of the
+    same entry's soundings on the left and on the right (None where there is none). A
+    column reaches at most there on each side, so the columns of a dense line always meet
+    and never overlap, however uneven the spacing. Only soundings are listed."""
+    out: dict = {}
+    for ordered, place_of, place in _places(points, place_m):
+        mids = (place[:-1] + place[1:]) / 2
+        for q, i in zip(ordered, place_of):
+            out[id(q)] = (float(mids[i - 1]) if i > 0 else None,
+                          float(mids[i]) if i < len(mids) else None)
+    return out
+
+
+def limits_px(bounds, to_px) -> tuple | None:
+    """``bounds`` (lo, hi chainage, from ``bounds_m``) in pixels by ``to_px`` (chainage ->
+    x), ordered left to right; None without bounds."""
+    if bounds is None or bounds == (None, None):
+        return None
+    lo, hi = (None if b is None else float(to_px(b)) for b in bounds)
+    if to_px(1.0) < to_px(0.0):                     # chainage runs right to left
+        lo, hi = hi, lo
+    return lo, hi
 
 
 def column_width_px(width_px: float, max_width_px: float | None) -> float:
@@ -234,11 +265,32 @@ def touches(width_px: float, max_width_px: float | None) -> bool:
     return max_width_px is not None and float(max_width_px) < float(width_px)
 
 
-def column_span(x_px: float, width_px: float, max_width_px: float | None) -> tuple[int, int]:
-    """The whole pixel columns ``[left, right)`` a column at ``x_px`` is painted on."""
+def column_span(x_px: float, width_px: float, max_width_px: float | None,
+                limits: tuple | None = None) -> tuple[int, int]:
+    """The whole pixel columns ``[left, right)`` a column at ``x_px`` is painted on; with
+    ``limits`` (left, right pixel x half-way to the neighbours, ``limits_px``) never past
+    them on either side (neighbours share the pixel boundary: they meet, never overlap)."""
     w = column_width_px(width_px, max_width_px)
-    left = _px(x_px - w / 2)
-    return left, max(left + 1, _px(x_px + w / 2))
+    left, right = _px(x_px - w / 2), _px(x_px + w / 2)
+    if limits is not None:
+        lo, hi = limits
+        if lo is not None:
+            left = max(left, _px(lo))
+        if hi is not None:
+            right = min(right, _px(hi))
+    return left, max(left + 1, right)
+
+
+def limited(x_px: float, width_px: float, max_width_px: float | None,
+            limits: tuple | None) -> bool:
+    """Whether the neighbours narrow the column on either side (``touches``, or its span
+    within ``limits`` is narrower than without them)."""
+    if touches(width_px, max_width_px):
+        return True
+    if limits is None:
+        return False
+    return column_span(x_px, width_px, max_width_px, limits) != \
+        column_span(x_px, width_px, max_width_px)
 
 
 # -- drawing ----------------------------------------------------------------------------------
@@ -293,13 +345,16 @@ def _doi(p, bottom: float) -> float | None:
 
 def draw_sounding(painter, rc, x_px: float, y_of_depth: Callable[[float], float], p,
                   opts: ColumnOptions, colour_of: Callable[[float], QColor], styles: dict,
-                  ranges: dict, max_width_px: float | None = None) -> QRectF:
+                  ranges: dict, max_width_px: float | None = None,
+                  limits: tuple | None = None) -> QRectF:
     """Draw sounding ``p``; returns the drawn area (column, tick, track, text) for hit
-    tests. ``max_width_px`` limits the width (the distance to the next sounding)."""
+    tests. ``max_width_px`` limits the width (the distance to the next sounding);
+    ``limits`` (``limits_px``) bound it on each side half-way to its neighbours."""
     layers = _layers(p)
     bottom = layers[-1][1] if layers else float(p.bottom or 0.0)
-    w = column_width_px(opts.width_px, max_width_px)
-    left, right = column_span(x_px, opts.width_px, max_width_px)
+    left, right = column_span(x_px, opts.width_px, max_width_px, limits)
+    w = right - left
+    narrowed = limited(x_px, opts.width_px, max_width_px, limits)
     y_top, y_bottom = _px(y_of_depth(0.0)), _px(y_of_depth(bottom))
     col = QRectF(QPointF(left, min(y_top, y_bottom)), QPointF(right, max(y_top, y_bottom)))
     area = QRectF(col)
@@ -329,13 +384,17 @@ def draw_sounding(painter, rc, x_px: float, y_of_depth: Callable[[float], float]
                 painter.fillRect(QRectF(left, min(ya, yb), right - left, abs(yb - ya)), colour)
         painter.setOpacity(base)
         pen = _pen(rc, OUTLINE_RGB, OUTLINE_MM)
-        if w >= MIN_OUTLINE_PX and not touches(opts.width_px, max_width_px):
+        if w >= MIN_OUTLINE_PX and not narrowed:
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(pen)
             painter.drawRect(col)
         if y_doi is not None:
             # as long as the room beside the column allows (none on a dense line)
             tick = TICK_PX if max_width_px is None else min(TICK_PX, (max_width_px - w) / 2)
+            if limits is not None:
+                room = [left - limits[0] if limits[0] is not None else TICK_PX,
+                        limits[1] - right if limits[1] is not None else TICK_PX]
+                tick = min(tick, *room)
             if tick >= 1.0:
                 y = y_doi
                 painter.setPen(pen)

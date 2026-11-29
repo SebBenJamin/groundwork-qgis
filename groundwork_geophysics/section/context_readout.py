@@ -34,8 +34,11 @@ def _right_of(right_extent_s):
 
 
 def _beside(p, s: float, half, right) -> bool:
-    """``s`` is on the column or on its tracks and text (right of it)."""
-    return p.s - half(p) <= s <= p.s + half(p) + right(p)
+    """``s`` is on the column or on its tracks and text (right of it). ``half(p)`` is one
+    half-width, or a sounding's (left, right) reach."""
+    h = half(p)
+    left, right_h = h if isinstance(h, tuple) else (h, h)
+    return p.s - left <= s <= p.s + right_h + right(p)
 
 
 def _has_column(p) -> bool:

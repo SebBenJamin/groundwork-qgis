@@ -36,13 +36,14 @@ _KEPT: list = []
 
 
 def _kept(ctx) -> tuple[dict, dict]:
-    """The spacing (``sounding_draw.spacing_m``) and a memo of right extents of ``ctx``."""
+    """The bounds of the soundings' columns (``sounding_draw.bounds_m``) and a memo of right
+    extents of ``ctx``."""
     if _KEPT and _KEPT[0][0] is ctx:
         return _KEPT[0][1], _KEPT[0][2]
-    from .sounding_draw import spacing_m
-    gaps = spacing_m(ctx.points) if any(p.kind == "sounding" for p in ctx.points) else {}
-    _KEPT[:] = [(ctx, gaps, {})]
-    return gaps, _KEPT[0][2]
+    from .sounding_draw import bounds_m
+    bounds = bounds_m(ctx.points) if any(p.kind == "sounding" for p in ctx.points) else {}
+    _KEPT[:] = [(ctx, bounds, {})]
+    return bounds, _KEPT[0][2]
 
 
 def right_extents(ctx, per_px: float):
@@ -60,19 +61,19 @@ def right_extents(ctx, per_px: float):
 
 
 def half_widths(ctx, per_px: float, per_mm: float):
-    """A borehole or sounding column's half-width in metres of chainage, per point (as
-    drawn: a sounding of a dense line narrower, ``sounding_draw.column_width_px``)."""
-    from .sounding_draw import column_width_px
-    gaps = _kept(ctx)[0]
+    """A borehole column's half-width in metres of chainage, per point; a sounding's (left,
+    right) reach from its chainage, as drawn: on a dense line no farther than half-way to
+    its neighbours on each side (``sounding_draw.bounds_m``)."""
+    bounds = _kept(ctx)[0]
 
     def half(p):
         if p.kind == "sounding":
             setting = ctx.sounding_views.get(p.entry)
-            gap = gaps.get(id(p))
-            width = column_width_px(setting.column_px if setting is not None
-                                    else COLUMN_MM * per_mm / per_px,
-                                    None if gap is None else gap / per_px)
-            return width / 2 * per_px
+            h = (setting.column_px if setting is not None
+                 else COLUMN_MM * per_mm / per_px) / 2 * per_px
+            lo, hi = bounds.get(id(p)) or (None, None)
+            return (h if lo is None else max(0.5 * per_px, min(h, p.s - lo)),
+                    h if hi is None else max(0.5 * per_px, min(h, hi - p.s)))
         view = ctx.borehole_views.get(p.entry)
         return view.column_px / 2 * per_px if view is not None else COLUMN_MM / 2 * per_mm
     return half

@@ -123,20 +123,19 @@ class _SoundingLook:
     sorted by chainage, so a column wholly on its predecessor's pixels is left out."""
 
     def __init__(self, rc, wt, items, host_layers, painter):
-        from .sounding_draw import EntryColours, spacing_m
-        self.rc, self.items = rc, items
+        from .sounding_draw import EntryColours, bounds_m
+        self.rc, self.items, self.wt = rc, items, wt
         self.colours = EntryColours(items, host_layers)      # entry -> colour of a value
         self._last: dict[int, tuple[int, int]] = {}         # entry -> last pixel span drawn
         has = any(p.kind == "sounding" for p in items.points)
-        self.gaps = spacing_m(items.points) if has else {}
-        self.px_per_m = abs(wt.map(QPointF(1.0, 0.0)).x() - wt.map(QPointF(0.0, 0.0)).x()) \
-            or 1.0
+        self.bounds = bounds_m(items.points) if has else {}
         clip = painter.clipBoundingRect() if painter.hasClipping() else None
         self.span = None if clip is None or clip.isEmpty() else (clip.left(), clip.right())
 
-    def max_width_px(self, p) -> float | None:
-        gap = self.gaps.get(id(p))
-        return None if gap is None else gap * self.px_per_m
+    def limits(self, p) -> tuple | None:
+        """Pixel x half-way to the neighbouring places, left and right (``limits_px``)."""
+        from .sounding_draw import limits_px
+        return limits_px(self.bounds.get(id(p)), lambda s: self.wt.map(QPointF(s, 0.0)).x())
 
     def skipped(self, x: float, p, opts) -> bool:
         """Not drawn: outside the visible stretch, or (a plain column of a line denser than
@@ -148,7 +147,7 @@ class _SoundingLook:
         if opts.layer_text or opts.curve_keys:
             return False
         from .sounding_draw import column_span
-        left, right = column_span(x, opts.width_px, self.max_width_px(p))
+        left, right = column_span(x, opts.width_px, None, self.limits(p))
         last = self._last.get(p.entry)
         if last is not None and last[0] <= left and right <= last[1]:
             return True
@@ -169,7 +168,7 @@ def _draw_all(painter, rc, wt, items, surface, half, ranges, pool, soundings) ->
                 continue
             draw_sounding(painter, rc, x, lambda d, s=p.s, z=z_top: wt.map(QPointF(s, z - d)).y(),
                           p, opts, soundings.colours(p.entry),
-                          items.curve_styles, ranges, soundings.max_width_px(p))
+                          items.curve_styles, ranges, None, soundings.limits(p))
             if p.flagged:
                 draw_flag(painter, x, top.y(), mm(rc, FLAG_MM))
         elif p.kind == "borehole" and column_depth(p) > 0:
