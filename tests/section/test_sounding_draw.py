@@ -226,9 +226,10 @@ def _painted_columns(img, y):
 
 
 def test_dense_line_columns_are_narrow_and_never_share_a_pixel_column(qgis_app):
-    """200 soundings on 400 px: each column at most 2 px wide; no pixel column is painted by
-    two soundings (every second one drawn alone paints none the others paint)."""
-    ss = 40.0 + 0.2 * np.arange(200)                   # 2 px apart (10 px per metre)
+    """30 soundings 12 px apart: each column at most 12 px wide (not its 16); no pixel
+    column is painted by two soundings (every second one drawn alone paints none the others
+    paint). Soundings closer than 1 m stand at one place, so the line is 1.2 m apart."""
+    ss = 40.0 + 1.2 * np.arange(30)                    # 12 px apart (10 px per metre)
     points = [_sounding(float(s), tops=(0.0, 1.0), values=(10.0, 500.0), bottom=2.0,
                         doi=None) for s in ss]
     from qgis.core import QgsRenderContext
@@ -240,7 +241,7 @@ def test_dense_line_columns_are_narrow_and_never_share_a_pixel_column(qgis_app):
     row = _y(-0.5)
     full = _painted_columns(_img(_results(_section(points), layers=[_layer(scale)])), row)
     gaps = spacing_m(points)
-    assert gaps[id(points[100])] == pytest.approx(0.2)
+    assert gaps[id(points[15])] == pytest.approx(1.2)
 
     def alone(pts):
         """``pts`` drawn as in the whole line (same widths), without the others."""
@@ -261,10 +262,38 @@ def test_dense_line_columns_are_narrow_and_never_share_a_pixel_column(qgis_app):
     assert evens and odds and not evens & odds
     assert full == evens | odds
     widths = [len(alone([p])) for p in points]
-    assert max(widths) <= 2 and min(widths) >= 1
-    lone = _painted_columns(_img(_results(_section([points[100]]), layers=[_layer(scale)])),
+    assert max(widths) <= 12 and min(widths) >= 1
+    lone = _painted_columns(_img(_results(_section([points[15]]), layers=[_layer(scale)])),
                             row)
     assert len(lone) > 10                               # alone it has its full width
+
+
+def test_soundings_closer_than_a_metre_stand_at_one_place_for_the_width(qgis_app):
+    # a repeat sounding 6 cm off is no neighbour: the pair keeps the width the next place
+    # allows, and leaves no 1 px slit
+    from groundwork_geophysics.section.sounding_draw import spacing_m
+    a, b = _sounding(50.0), _sounding(50.06)
+    c, d = _sounding(70.0), _sounding(70.9)
+    gaps = spacing_m([a, b, c, d])
+    assert gaps[id(a)] == gaps[id(b)] == pytest.approx(20.42)
+    assert gaps[id(c)] == gaps[id(d)] == pytest.approx(20.42)
+    assert spacing_m([a, b]) == {id(a): None, id(b): None}
+    cols = _painted_columns(_img(_results(_section([a, b], column_px=16),
+                                          layers=[_layer(_scale())])), _y(-0.5))
+    assert len(cols) >= 16
+
+
+def test_a_column_touching_its_neighbours_has_no_outline_a_free_one_keeps_it(qgis_app):
+    from groundwork_geophysics.section.borehole_draw import ColumnOptions
+    from groundwork_geophysics.section.sounding_draw import scale_colours
+    colours = scale_colours(_scale())
+    p = _sounding(doi=None, values=(10.0, 10.0, 10.0))
+    fill = _scale_rgb(_scale(), 10.0)
+    free, _ = _draw(p, ColumnOptions(width_px=16), colours, max_width_px=40.0)
+    limited, _ = _draw(p, ColumnOptions(width_px=16), colours, max_width_px=10.0)
+    assert not _close(free.pixel(92, 100), fill, tol=30)            # the outline at the edge
+    assert all(_close(limited.pixel(x, 100), fill, tol=2) for x in range(95, 105))
+    assert all(_close(limited.pixel(100, y), fill, tol=2) for y in (20, 60, 219))
 
 
 def test_another_entrys_soundings_do_not_narrow_a_column(qgis_app):

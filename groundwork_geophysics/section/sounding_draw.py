@@ -2,7 +2,7 @@
 
 A column at screen position ``x_px``: one box per layer down to the sounding's ``bottom``,
 coloured by its resistivity (``sounding_colours``), paler below the depth of investigation
-with a tick on both sides there; outline, depth ticks, the curve track and layer text through
+with a tick on both sides there; an outline unless its neighbours limit its width, depth ticks, the curve track and layer text through
 the helpers ``draw_borehole`` uses. Widths are screen pixels; ``y_of_depth`` maps depth below
 the top to pixel y. Boxes are drawn on whole pixels without antialiasing, so columns of a
 dense line meet but never share a pixel column."""
@@ -190,10 +190,15 @@ class EntryColours:
 
 
 # -- spacing ----------------------------------------------------------------------------------
-def spacing_m(points) -> dict:
-    """``id(point)`` -> metres along the line to the nearest other sounding of the same
-    entry (soundings within ``DOUBLE_TOL`` stand at one place and are not counted), None
-    when it has no such neighbour. Only soundings are listed."""
+PLACE_M = 1.0               # soundings closer than this stand at one place for the width
+
+
+def spacing_m(points, place_m: float = PLACE_M) -> dict:
+    """``id(point)`` -> metres along the line from its place to the nearest other place of
+    the same entry's soundings, None when there is no other. Soundings closer than
+    ``place_m`` to the next stand at one place (a repeat sounding a few cm off is no
+    neighbour that narrows the column; labels pass ``DOUBLE_TOL``). Only soundings are
+    listed."""
     by_entry: dict[int, list] = {}
     for p in points:
         if p.kind == "sounding":
@@ -202,15 +207,16 @@ def spacing_m(points) -> dict:
     for group in by_entry.values():
         ordered = sorted(group, key=lambda q: q.s)
         s = np.array([q.s for q in ordered], dtype=float)
-        uniq = np.unique(np.round(s / DOUBLE_TOL))                 # places along the line
-        place = uniq * DOUBLE_TOL
+        # a new place where the step to the previous sounding is place_m or more
+        place_of = np.r_[0, np.cumsum(np.diff(s) >= place_m - 1e-9)].astype(int)
+        place = np.bincount(place_of, weights=s) / np.bincount(place_of)
+        count = len(place)
         gaps = np.diff(place)
-        near = np.full(len(place), np.inf)
+        near = np.full(count, np.inf)
         if len(gaps):
             near[:-1] = np.minimum(near[:-1], gaps)
             near[1:] = np.minimum(near[1:], gaps)
-        where = np.searchsorted(uniq, np.round(s / DOUBLE_TOL))
-        for q, i in zip(ordered, where):
+        for q, i in zip(ordered, place_of):
             out[id(q)] = float(near[i]) if np.isfinite(near[i]) else None
     return out
 
@@ -219,6 +225,12 @@ def column_width_px(width_px: float, max_width_px: float | None) -> float:
     """A column's drawn width: ``width_px``, at most ``max_width_px``, never below 1 px."""
     w = float(width_px) if max_width_px is None else min(float(width_px), float(max_width_px))
     return max(1.0, w)
+
+
+def touches(width_px: float, max_width_px: float | None) -> bool:
+    """Whether a column's width is limited by its neighbours: it touches them and is drawn
+    without an outline (a towed line reads as one band, not a fence of outlines)."""
+    return max_width_px is not None and float(max_width_px) < float(width_px)
 
 
 def column_span(x_px: float, width_px: float, max_width_px: float | None) -> tuple[int, int]:
@@ -316,7 +328,7 @@ def draw_sounding(painter, rc, x_px: float, y_of_depth: Callable[[float], float]
                 painter.fillRect(QRectF(left, min(ya, yb), right - left, abs(yb - ya)), colour)
         painter.setOpacity(base)
         pen = _pen(rc, OUTLINE_RGB, OUTLINE_MM)
-        if w >= MIN_OUTLINE_PX:
+        if w >= MIN_OUTLINE_PX and not touches(opts.width_px, max_width_px):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(pen)
             painter.drawRect(col)

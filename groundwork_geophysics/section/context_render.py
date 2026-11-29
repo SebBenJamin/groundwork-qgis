@@ -296,9 +296,11 @@ def _sounding_gaps_px(wt, items) -> dict:
     """``id(sounding)`` -> pixels to the nearest other sounding of its entry (or None)."""
     if not any(p.kind == "sounding" for p in items.points):
         return {}
+    from ..core.soundings import DOUBLE_TOL
     from .sounding_draw import spacing_m
     px_per_m = abs(wt.map(QPointF(1.0, 0.0)).x() - wt.map(QPointF(0.0, 0.0)).x()) or 1.0
-    return {k: None if v is None else v * px_per_m for k, v in spacing_m(items.points).items()}
+    return {k: None if v is None else v * px_per_m
+            for k, v in spacing_m(items.points, DOUBLE_TOL).items()}
 
 
 def _label_priority(item) -> int:

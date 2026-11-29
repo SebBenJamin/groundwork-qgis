@@ -18,6 +18,8 @@ TOPOGRAPHY_SOURCES = ("stations", "dem")
 SURFACE_KINDS = ("stations", "dem", "model", "local_model", "flat")
 #: surface kinds without real heights: shifted by the reference height, local without one
 LOCAL_KINDS = ("local_model", "flat")
+#: station sets an import made from soundings: heights for the ground line, never marks
+SOUNDING_SET_METHODS = ("tem", "ves")
 
 
 @dataclass
@@ -101,8 +103,13 @@ def station_marks(sets: list[StationSet], electrodes=None
     ``[(chainage, label), ...]`` and the measured elevations aligned with them (nan where
     a station has none). The ticks are drawn at the measured heights whatever surface the
     models hang from, so a DEM that disagrees with them shows (spec 4.2). Without a
-    station set, the derived ``electrodes`` (``core.layout.Electrodes``), with no heights."""
-    st = topo_set(sets) or (sets[0] if sets else None)
+    station set, the derived ``electrodes`` (``core.layout.Electrodes``), with no heights.
+    A station set made from soundings (method "tem" or "ves") gives no marks or labels: its
+    heights make the ground line only (``station_line``)."""
+    marked = [s for s in sets if s.method not in SOUNDING_SET_METHODS]
+    if sets and not marked:
+        return [], np.empty(0)
+    st = topo_set(marked) or (marked[0] if marked else None)
     if st is None:
         if electrodes is None:
             return [], np.empty(0)
