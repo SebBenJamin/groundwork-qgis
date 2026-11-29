@@ -453,3 +453,80 @@ def test_a_table_file_is_imported_once_its_columns_are_assigned(project_store, t
     dlg._reread()
     assert "Table of sounding layers" in dlg.file_list.item(0).text()
     assert dlg.read is not None and [s.name for s in dlg.read.soundings] == ["S1", "S2"]
+
+
+def test_appending_to_a_set_in_a_third_crs(project_store, tmp_path):
+    """The entry's tables are in EPSG:32632, the store in EPSG:25832, the file in
+    EPSG:32633: the added sounding lands in the tables' CRS."""
+    from qgis.core import (QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsPointXY,
+                           QgsVectorLayer)
+
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    from groundwork_geophysics.core.soundings import Sounding
+    from groundwork_geophysics.store.soundings_table import write_soundings
+    from groundwork_geophysics.ui.soundings_import import _gdal_errors, run_import
+    st, prj = project_store
+    with _gdal_errors():
+        p, t, _ids = write_soundings(st.path, [Sounding("X", [0.0], [10.0])],
+                                     [(400000.0, 6100000.0)], [None], "tem", "EPSG:32632")
+    points = QgsVectorLayer(f"{st.path}|layername={p}", "Old soundings", "ogr")
+    table = QgsVectorLayer(f"{st.path}|layername={t}", "Old sounding layers", "ogr")
+    for layer in (points, table):
+        prj.addMapLayer(layer)
+    assert points.crs().authid() == "EPSG:32632"
+    settings = _settings()
+    settings.soundings.append(SoundingSetting(points.id(), "id", log_layer_id=table.id(),
+                                              method="tem"))
+    path = workbench_xyz(tmp_path / "b.xyz", n_soundings=1, epsg=32633)
+    result = run_import(_plan([path], append_to=0), st, prj, settings)
+    assert result.entry == 0 and len(settings.soundings) == 1 and points.featureCount() == 2
+    ct = QgsCoordinateTransform(QgsCoordinateReferenceSystem("EPSG:32633"),
+                                QgsCoordinateReferenceSystem("EPSG:32632"), prj)
+    want = ct.transform(QgsPointXY(500000.0, 6200000.0))
+    got = next(f.geometry().asPoint() for f in points.getFeatures() if f["name"] != "X")
+    assert got.x() == pytest.approx(want.x(), abs=0.01)
+    assert got.y() == pytest.approx(want.y(), abs=0.01)
+    assert abs(got.x() - 500000.0) > 1000                    # really moved
+
+
+def test_a_crs_that_cannot_be_written_is_said_plainly(project_store, tmp_path, monkeypatch):
+    from groundwork_geophysics.ui import soundings_import
+    st, prj = project_store
+    monkeypatch.setattr(soundings_import, "_gdal_crs", lambda crs: "USER:100000")
+    with pytest.raises(ValueError) as err:
+        soundings_import.run_import(_plan([workbench_xyz(tmp_path / "s.xyz")]), st, prj,
+                                    _settings())
+    assert "choose a coordinate system with an EPSG code" in str(err.value)
+    assert "GDAL" not in str(err.value)
+
+
+def test_a_failure_after_writing_still_makes_the_entry(project_store, tmp_path, monkeypatch):
+    from groundwork_geophysics.ui import soundings_import
+    st, prj = project_store
+
+    def no_style(*_a, **_k):
+        raise RuntimeError("no style today")
+
+    def no_profiles(*_a, **_k):
+        raise ValueError("the line has no length")
+    monkeypatch.setattr(soundings_import, "default_sounding_style", no_style)
+    monkeypatch.setattr(soundings_import, "profiles_for_lines", no_profiles)
+    settings = _settings()
+    result = soundings_import.run_import(
+        _plan([workbench_xyz(tmp_path / "s.xyz")], profiles_per_line=True), st, prj, settings)
+    assert settings.soundings == [result.setting] and result.imported == 3
+    assert result.message == ("3 soundings on 1 line imported. No style was made for the "
+                              "layers (no style today). No profile was made for the lines: "
+                              "the line has no length")
+
+
+def test_disabled_elevation_choices_say_why(project_store, tmp_path, make_dialog):
+    from qgis.PyQt.QtCore import Qt
+
+    from groundwork_geophysics.ui.soundings_import_dialog import (NO_FILE_HEIGHTS_TIP,
+                                                                  NO_LAYER_HEIGHTS_TIP)
+    st, prj = project_store
+    dlg = make_dialog(prj, st, _ves_files(tmp_path, ["A"]))
+    combo = dlg.elevation_combo
+    assert combo.itemData(0, Qt.ItemDataRole.ToolTipRole) == NO_FILE_HEIGHTS_TIP
+    assert combo.itemData(1, Qt.ItemDataRole.ToolTipRole) == NO_LAYER_HEIGHTS_TIP

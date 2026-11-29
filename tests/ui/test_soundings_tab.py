@@ -170,3 +170,108 @@ def test_hig_rules_in_the_tab(project):
     assert not problems(collect(tab), "Soundings tab")
     tab.load([])
     assert not problems(collect(tab), "Soundings tab, empty")
+
+
+def test_the_entrys_own_search_distance_is_told_apart(project, fake_iface):
+    from qgis.PyQt.QtWidgets import QLabel
+
+    from groundwork_geophysics.ui.context_dialog import ContextDialog
+    from groundwork_geophysics.ui.soundings_tab import DISTANCE_TIP
+    points, table = _layers(project)
+    dlg = ContextDialog(fake_iface, project)
+    try:
+        dlg.soundings.load([_entry(points, table)])
+        texts = [lab.text() for lab in dlg.findChildren(QLabel)]
+        assert texts.count("Search distance for these soundings") == 1
+        assert "Search distance from the line" not in texts
+        assert texts.count("Search distance from the line (m)") == 1      # points, boreholes
+        assert dlg.soundings.groups[0].distance_spin.toolTip() == DISTANCE_TIP == (
+            "Used for these soundings instead of the search distance below, which applies to "
+            "points and boreholes.")
+    finally:
+        dlg.reject()
+
+
+def test_the_list_and_its_buttons_stay_in_view(project, fake_iface):
+    """Only the entry scrolls: the tab never makes the whole page scroll."""
+    from groundwork_geophysics.ui.context_dialog import ContextDialog
+    points, table = _layers(project)
+    dlg = ContextDialog(fake_iface, project)
+    try:
+        dlg.soundings.load([_entry(points, table)])
+        index = [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())].index("Soundings")
+        page = dlg.tabs.widget(index).widget()
+        assert page.minimumSizeHint().height() < 360          # fits a 520 px tall dialog
+        assert dlg.soundings.form_scroll.widget() is dlg.soundings.stack
+    finally:
+        dlg.reject()
+
+
+def _import_into(dlg, tmp_path, monkeypatch, name="s.xyz"):
+    from qgis.PyQt.QtWidgets import QDialog, QFileDialog
+
+    from groundwork_geophysics.ui.soundings_import_dialog import SoundingsImportDialog
+    path = workbench_xyz(tmp_path / name, n_soundings=2)
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames",
+                        staticmethod(lambda *a, **k: ([str(path)], "")))
+    monkeypatch.setattr(SoundingsImportDialog, "exec", lambda self: QDialog.DialogCode.Accepted)
+    return dlg.soundings.import_soundings()
+
+
+@pytest.fixture
+def saved_entry(project, tmp_path):
+    from groundwork_geophysics.ui.context_dialog import read_settings, write_settings
+    from groundwork_geophysics.ui.project_actions import new_store
+    st = new_store(tmp_path / "w.gpkg", "EPSG:25832", project)
+    points, table = _layers(project)
+    settings = read_settings(project)
+    settings.soundings = [_entry(points, table, distance=60.0)]
+    write_settings(project, settings)
+    return st, settings.soundings[0]
+
+
+def test_an_import_does_not_save_a_pending_removal(project, tmp_path, monkeypatch, fake_iface,
+                                                   saved_entry):
+    from groundwork_geophysics.ui.context_dialog import ContextDialog, read_settings
+    st, entry = saved_entry
+    dlg = ContextDialog(fake_iface, project, store=lambda: st)
+    dlg.soundings.remove_current()                              # not applied
+    result = _import_into(dlg, tmp_path, monkeypatch)
+    assert [s.layer_id for s in dlg.soundings.entries()] == [result.setting.layer_id]
+    dlg.reject()
+    assert read_settings(project).soundings == [entry, result.setting]
+
+
+def test_an_import_does_not_save_a_pending_edit(project, tmp_path, monkeypatch, fake_iface,
+                                                saved_entry):
+    from groundwork_geophysics.ui.context_dialog import ContextDialog, read_settings
+    st, entry = saved_entry
+    dlg = ContextDialog(fake_iface, project, store=lambda: st)
+    dlg.soundings.groups[0].distance_spin.setValue(5.0)        # not applied
+    _import_into(dlg, tmp_path, monkeypatch)
+    assert dlg.soundings.entries()[0].distance == 5.0           # still shown, for OK
+    dlg.reject()
+    saved = read_settings(project).soundings
+    assert saved[0] == entry and saved[0].distance == 60.0 and len(saved) == 2
+
+
+def test_adding_to_an_entry_saves_nothing_new(project, tmp_path, monkeypatch, fake_iface,
+                                              saved_entry):
+    from groundwork_geophysics.ui.context_dialog import ContextDialog, read_settings
+    from groundwork_geophysics.ui.soundings_import_dialog import SoundingsImportDialog
+    st, _saved = saved_entry
+    dlg = ContextDialog(fake_iface, project, store=lambda: st)
+    first = _import_into(dlg, tmp_path, monkeypatch, "a.xyz")
+    before = read_settings(project).soundings
+    plan = SoundingsImportDialog.plan
+    monkeypatch.setattr(SoundingsImportDialog, "plan",
+                        lambda self: _with_append(plan(self), first.entry))
+    second = _import_into(dlg, tmp_path, monkeypatch, "b.xyz")
+    assert second.entry == first.entry and second.imported == 2
+    assert read_settings(project).soundings == before
+    dlg.reject()
+
+
+def _with_append(plan, index):
+    plan.append_to = index
+    return plan

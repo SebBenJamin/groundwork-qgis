@@ -9,7 +9,7 @@ from pathlib import Path
 
 from qgis.core import QgsCoordinateReferenceSystem, QgsFieldProxyModel, QgsMapLayerProxyModel
 from qgis.gui import QgsFieldComboBox, QgsMapLayerComboBox, QgsProjectionSelectionWidget
-from qgis.PyQt.QtCore import QRect, QSize
+from qgis.PyQt.QtCore import QRect, QSize, Qt
 from qgis.PyQt.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog,
                                  QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
                                  QHBoxLayout, QHeaderView, QLabel, QListWidget,
@@ -26,6 +26,8 @@ NO_METHOD_TIP = "Choose the method of the soundings: TEM or VES"
 NO_CRS_TIP = "Choose the coordinate system of the positions: the files do not name one"
 NO_POSITION_TIP = "No sounding has a position yet: choose where the positions come from"
 NO_XY_TIP = "The files hold no positions: take them from a point layer"
+NO_FILE_HEIGHTS_TIP = "The files hold no ground elevations"
+NO_LAYER_HEIGHTS_TIP = "Take the positions from a layer and choose its elevation field first"
 MATCHED = "Matched"
 UNMATCHED = "No point: left out"
 AMBIGUOUS = "Several points fit: choose one"
@@ -352,6 +354,8 @@ class SoundingsImportDialog(QDialog):
             has_heights = got is not None and any(s.elevation is not None
                                                   for s in got.soundings)
             self.elevation_combo.model().item(0).setEnabled(has_heights)
+            self.elevation_combo.setItemData(0, "" if has_heights else NO_FILE_HEIGHTS_TIP,
+                                             Qt.ItemDataRole.ToolTipRole)
             if first or (not has_heights and self.elevation_combo.currentData() == "file"):
                 self.elevation_combo.setCurrentIndex(0 if has_heights else 2)
         finally:
@@ -464,6 +468,8 @@ class SoundingsImportDialog(QDialog):
         self.crs_widget.setEnabled(not on_layer)
         layer_heights = on_layer and bool(self.height_combo.currentField())
         self.elevation_combo.model().item(1).setEnabled(layer_heights)
+        self.elevation_combo.setItemData(1, "" if layer_heights else NO_LAYER_HEIGHTS_TIP,
+                                         Qt.ItemDataRole.ToolTipRole)
         if self.elevation_combo.currentData() == "layer" and not layer_heights:
             self.elevation_combo.setCurrentIndex(2)
         for row, name in enumerate(self._names):

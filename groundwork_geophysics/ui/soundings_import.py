@@ -395,13 +395,15 @@ def _add_layer(project, uri: str, name: str):
     from .project_actions import plugin_group
     layer = QgsVectorLayer(uri, name, "ogr")
     if not layer.isValid():
-        raise RuntimeError(f"QGIS cannot open {uri}")
+        raise RuntimeError(f"QGIS cannot open the layer “{name}”")
     project.addMapLayer(layer, False)
     plugin_group(project.layerTreeRoot()).addLayer(layer)
     return layer
 
 
 def _refresh(layer) -> None:
+    if layer is None:
+        return
     layer.dataProvider().reloadData()
     layer.updateExtents()
     layer.triggerRepaint()
@@ -426,20 +428,29 @@ def _write(store, kept, xy, heights, method, crs, tables):
         try:
             osr.SpatialReference().SetFromUserInput(text)
         except RuntimeError:
-            raise ValueError(f"The soundings could not be saved: the coordinate system "
-                             f"{crs.userFriendlyIdentifier()} is not one GDAL can write. Use "
-                             "a Groundwork project with an EPSG coordinate system.") from None
+            raise ValueError(f"The soundings cannot be saved in the Groundwork project in "
+                             f"{crs.userFriendlyIdentifier()}; choose a coordinate system "
+                             "with an EPSG code.") from None
         try:
             return write_soundings(Path(store.path), kept, xy, heights, method, text,
                                    append_to=tables)
         except (ValueError, RuntimeError) as exc:
+            if tables is not None and "coordinate reference system" in str(exc):
+                raise ValueError("The soundings could not be added: the entry's soundings "
+                                 "layer is in another coordinate system than its table in the "
+                                 "Groundwork project.") from None
+            if tables is not None and "not a soundings table" in str(exc):
+                raise ValueError("The soundings could not be added: the entry's layers are no "
+                                 "longer soundings tables of this Groundwork project.") from None
             raise ValueError(f"The soundings could not be saved: {exc}") from None
 
 
 def run_import(plan: ImportPlan, store, project, settings: ContextSettings) -> ImportResult:
     """Import as ``plan`` says into ``store`` and ``project``; ``settings.soundings`` gets
     the new entry (or keeps the one added to). Raises ValueError with a plain message when
-    nothing can be imported."""
+    nothing can be imported. Once the soundings are written, the entry is made whatever
+    follows: a style or profile that fails is said in the message (a retry would write the
+    soundings twice)."""
     got = read_all(plan.files, plan.reader, plan.reader_options)
     kept, xy, heights, left, source = _placed(plan, got.soundings, project, got.crs)
     left_out = list(got.skipped) + left
@@ -461,28 +472,44 @@ def run_import(plan: ImportPlan, store, project, settings: ContextSettings) -> I
             raise ValueError("The soundings can only be added to an entry whose layers were "
                              "imported into this Groundwork project.")
         target = project.mapLayer(entry.layer_id).crs()
-    _points, _layers, ids = _write(store, kept, _moved(xy, source, target, project), heights,
-                                   plan.method, target, tables)
+    point_table, layer_table, ids = _write(store, kept, _moved(xy, source, target, project),
+                                           heights, plan.method, target, tables)
     label = sounding_core.method_label(plan.method)
+    problems = []
     if entry is None:
-        points = _add_layer(project, f"{store.path}|layername={_points}", f"{label} soundings")
-        table = _add_layer(project, f"{store.path}|layername={_layers}",
-                           f"{label} sounding layers")
-        default_sounding_style(table)
+        try:
+            points = _add_layer(project, f"{store.path}|layername={point_table}",
+                                f"{label} soundings")
+            table = _add_layer(project, f"{store.path}|layername={layer_table}",
+                               f"{label} sounding layers")
+        except RuntimeError as exc:
+            raise ValueError(f"The soundings were saved in the Groundwork project (tables "
+                             f"{point_table} and {layer_table}), but {exc}: add them to the "
+                             "project and set up an entry for them; do not import the files "
+                             "again.") from None
         entry = _new_setting(points, table, plan.method, settings.buffer)
         settings.soundings.append(entry)
         index = len(settings.soundings) - 1
+        try:
+            default_sounding_style(table)
+        except Exception as exc:                    # noqa: BLE001 - the entry is kept
+            problems.append(f"No style was made for the layers ({exc}).")
     else:
         index = plan.append_to
         for layer_id in (entry.layer_id, entry.log_layer_id):
             _refresh(project.mapLayer(layer_id))
     made = []
     if plan.profiles_per_line:
-        made = _make_profiles(store, project, kept, _moved(xy, source, store_crs, project),
-                              heights, plan.method)
+        try:
+            made = _make_profiles(store, project, kept, _moved(xy, source, store_crs, project),
+                                  heights, plan.method)
+        except (ValueError, OSError, RuntimeError) as exc:
+            problems.append(f"No profile was made for the lines: {exc}")
     lines = len({(s.line or "").strip() for s in kept} - {""})
     message = import_message(len(ids), lines, left_out, [n for n, _m in got.refused],
                              len(made))
+    if problems:
+        message += " " + " ".join(problems)
     return ImportResult(entry, index, len(ids), left_out, made, message)
 
 

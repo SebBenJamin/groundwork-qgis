@@ -12,7 +12,7 @@ from qgis.gui import QgsDoubleSpinBox, QgsSpinBox
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout,
                                  QLabel, QListWidget, QMessageBox, QPushButton,
-                                 QStackedWidget, QVBoxLayout, QWidget)
+                                 QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 from ..core import soundings as sounding_core
 from ..core.context_settings import (COLUMN_PX_RANGE, MAX_DISTANCE, OPACITY_RANGE,
@@ -30,6 +30,9 @@ STYLE_TIP = "Colour the layers with QGIS's own style editor"
 STYLE_NO_TABLE = "Choose the layer table first"
 DEPTH_TIP = "How deep the open last layer is drawn, in metres below the sounding's top"
 DEPTH_OFF_TIP = "Choose “A depth” to type one"
+DISTANCE_LABEL = "Search distance for these soundings"
+DISTANCE_TIP = ("Used for these soundings instead of the search distance below, which applies "
+                "to points and boreholes.")
 FILE_FILTER = ("Sounding results (*.xyz *.XYZ *.res *.RES *.mdl *.MDL *.csv *.txt *.dat);;"
                "All files (*)")
 COLOURS = (("Scale of the section", "section"), ("QGIS style", "style"))
@@ -79,8 +82,7 @@ class SoundingGroup(QGroupBox):
         self.distance_spin.setDecimals(2)
         self.distance_spin.setSuffix(" m")
         self.distance_spin.setClearValue(25.0)
-        self.distance_spin.setToolTip("Soundings this close to the profile line are drawn on "
-                                      "the section")
+        self.distance_spin.setToolTip(DISTANCE_TIP)
         form = QFormLayout(self)
         form.addRow("Soundings layer", self.layer_combo)
         form.addRow("Sounding id field", self.id_combo)
@@ -93,7 +95,7 @@ class SoundingGroup(QGroupBox):
         form.addRow("Layers: bottom depth field", self.bottom_combo)
         form.addRow("Layers: resistivity field", self.value_combo)
         form.addRow("Method", self.method_combo)
-        form.addRow("Search distance from the line", self.distance_spin)
+        form.addRow(DISTANCE_LABEL, self.distance_spin)
         form.addRow(self._section_box())
         self.layer_combo.currentIndexChanged.connect(lambda _i: self._refill_points())
         self.log_combo.currentIndexChanged.connect(lambda _i: self._refill_log())
@@ -293,7 +295,12 @@ class SoundingsTab(QWidget):
         left.addLayout(buttons)
         left.addWidget(self.import_button)
         right = QVBoxLayout()
-        right.addWidget(self.stack, 1)
+        # only the entry scrolls: the list and its buttons stay in view
+        self.form_scroll = QScrollArea()
+        self.form_scroll.setWidgetResizable(True)
+        self.form_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.form_scroll.setWidget(self.stack)
+        right.addWidget(self.form_scroll, 1)
         right.addWidget(self.empty_label, 1)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
@@ -312,7 +319,7 @@ class SoundingsTab(QWidget):
 
     def _sync(self) -> None:
         empty = not self.groups
-        self.stack.setVisible(not empty)
+        self.form_scroll.setVisible(not empty)
         self.empty_label.setVisible(empty)
         ok = self.store() is not None
         self.import_button.setEnabled(ok)

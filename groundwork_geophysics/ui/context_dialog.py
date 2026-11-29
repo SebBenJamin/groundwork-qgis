@@ -131,7 +131,7 @@ class ContextDialog(QDialog):
         self.soundings = SoundingsTab(self.project, store, self.applied.emit,
                                       buffer=lambda: self.buffer_spin.value(),
                                       on_imported=self._soundings_imported)
-        self._add_tab("Soundings", [self.soundings])
+        self._add_tab("Soundings", [self.soundings], fill=True)
 
         self.strips = StripRows(self.project, by_geom["polygon"])
         self.strips.setObjectName("surface_strips")
@@ -175,15 +175,17 @@ class ContextDialog(QDialog):
         self.stale_points = []
         self._load(read_settings(self.project))
 
-    def _add_tab(self, title: str, widgets: list, form=None) -> None:
-        """A tab whose content scrolls (never taller than the dialog)."""
+    def _add_tab(self, title: str, widgets: list, form=None, fill: bool = False) -> None:
+        """A tab whose content scrolls (never taller than the dialog). ``fill``: the widgets
+        take the tab's whole height (one that scrolls inside itself)."""
         page = QWidget()
         lay = QVBoxLayout(page)
         for w in widgets:
-            lay.addWidget(w)
+            lay.addWidget(w, 1 if fill else 0)
         if form is not None:
             lay.addLayout(form)
-        lay.addStretch(1)
+        if not fill:
+            lay.addStretch(1)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -253,15 +255,16 @@ class ContextDialog(QDialog):
         self.applied.emit()
 
     def _soundings_imported(self, result) -> None:
-        """An import is kept at once (its tables are already in the project): the sounding
-        entries are saved, the other tabs stay as they were saved; the result goes to the
-        message bar."""
+        """An import is kept at once (its tables are already in the project): only its new
+        entry is saved (an import added to an entry changes no setting); the tab's other
+        edits wait for OK or Apply, as every edit does. The result goes to the message bar."""
         from qgis.core import Qgis
 
         from ..ids import NAME
         saved = read_settings(self.project)
-        saved.soundings = self.soundings.entries()
-        write_settings(self.project, saved)
+        if not any(s.layer_id == result.setting.layer_id for s in saved.soundings):
+            saved.soundings.append(result.setting)
+            write_settings(self.project, saved)
         self.applied.emit()
         bar = self.iface.messageBar() if hasattr(self.iface, "messageBar") else None
         if bar is not None:
