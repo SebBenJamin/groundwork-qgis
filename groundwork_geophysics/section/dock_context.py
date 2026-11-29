@@ -71,12 +71,9 @@ def half_widths(ctx, per_px: float, per_mm: float):
             setting = ctx.sounding_views.get(p.entry)
             h = (setting.column_px if setting is not None
                  else COLUMN_MM * per_mm / per_px) / 2 * per_px
+            # as drawn (``sounding_draw.column_span``): only a side facing a neighbour is
+            # limited; a line's free outer side reaches half the column width
             lo, hi = bounds.get(id(p)) or (None, None)
-            # as drawn (``sounding_draw.column_span``): a line's end reaches out as far as in
-            if lo is None and hi is not None and hi - p.s >= per_px:
-                lo = 2 * p.s - hi
-            if hi is None and lo is not None and p.s - lo >= per_px:
-                hi = 2 * p.s - lo
             return (h if lo is None else max(0.5 * per_px, min(h, p.s - lo)),
                     h if hi is None else max(0.5 * per_px, min(h, hi - p.s)))
         view = ctx.borehole_views.get(p.entry)

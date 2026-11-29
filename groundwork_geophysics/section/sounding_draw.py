@@ -2,7 +2,8 @@
 
 A column at screen position ``x_px``: one box per layer down to the sounding's ``bottom``,
 coloured by its resistivity (``sounding_colours``), paler below the depth of investigation
-with a tick on both sides there; an outline unless its neighbours limit its width; depth
+with a tick on both sides there; an outline, which a run of touching columns has only along
+its outer edge (top, bottom and the free ends); depth
 ticks, the curve track and layer text through the helpers ``draw_borehole`` uses.
 Widths are screen pixels; ``y_of_depth`` maps depth below the top to pixel y. Boxes are
 drawn on whole pixels without antialiasing, so columns of a dense line meet but never share
@@ -266,13 +267,8 @@ def column_span(x_px: float, width_px: float, max_width_px: float | None,
     left, right = _px(x_px - w / 2), _px(x_px + w / 2)
     if limits is not None:
         lo, hi = limits
-        # the first and the last column of a line reach outwards as far as inwards, so a
-        # dense line ends evenly; a neighbour within a pixel (a repeat) leaves the outer
-        # side its half width (the two are as wide as one column together)
-        if lo is None and hi is not None and hi - x_px >= 1.0:
-            lo = 2 * x_px - hi
-        if hi is None and lo is not None and x_px - lo >= 1.0:
-            hi = 2 * x_px - lo
+        # only a side facing a neighbour is limited: the free outer side of a line's first
+        # and last column always reaches half the column width, at any zoom
         if lo is not None:
             left = max(left, _px(lo))
         if hi is not None:
@@ -296,16 +292,18 @@ def undrawn(points, to_px, width_px, within: tuple | None = None) -> int:
     return n
 
 
-def limited(x_px: float, width_px: float, max_width_px: float | None,
-            limits: tuple | None) -> bool:
-    """Whether the neighbours narrow the column on either side (``touches``, or its span
-    within ``limits`` is narrower than without them)."""
+def open_sides(x_px: float, width_px: float, max_width_px: float | None,
+               limits: tuple | None) -> tuple[bool, bool]:
+    """Whether the column's left and right sides are its own: not cut half-way to a
+    neighbour by ``limits``. A column narrowed by ``max_width_px`` (``touches``) has
+    neither."""
     if touches(width_px, max_width_px):
-        return True
+        return False, False
     if limits is None:
-        return False
-    return column_span(x_px, width_px, max_width_px, limits) != \
-        column_span(x_px, width_px, max_width_px)
+        return True, True
+    left, right = column_span(x_px, width_px, max_width_px, limits)
+    free_left, free_right = column_span(x_px, width_px, max_width_px)
+    return left == free_left, right == free_right
 
 
 # -- drawing ----------------------------------------------------------------------------------
@@ -358,6 +356,20 @@ def _doi(p, bottom: float) -> float | None:
     return float(d)
 
 
+def _run_outline(painter, col: QRectF, sides: tuple[bool, bool]) -> None:
+    """The outline of a column that touches a neighbour: its top and bottom, and only its
+    free sides, so a run of touching columns (a repeat pair, a towed line) is framed along
+    its outer edge and split by colour alone."""
+    left, right, top, bottom = col.left(), col.right(), col.top(), col.bottom()
+    end = right if sides[1] else right - 1          # the neighbour's line starts at ``right``
+    painter.drawLine(QPointF(left, top), QPointF(end, top))
+    painter.drawLine(QPointF(left, bottom), QPointF(end, bottom))
+    if sides[0]:
+        painter.drawLine(QPointF(left, top), QPointF(left, bottom))
+    if sides[1]:
+        painter.drawLine(QPointF(right, top), QPointF(right, bottom))
+
+
 def draw_sounding(painter, rc, x_px: float, y_of_depth: Callable[[float], float], p,
                   opts: ColumnOptions, colour_of: Callable[[float], QColor], styles: dict,
                   ranges: dict, max_width_px: float | None = None,
@@ -369,7 +381,7 @@ def draw_sounding(painter, rc, x_px: float, y_of_depth: Callable[[float], float]
     bottom = layers[-1][1] if layers else float(p.bottom or 0.0)
     left, right = column_span(x_px, opts.width_px, max_width_px, limits)
     w = right - left
-    narrowed = limited(x_px, opts.width_px, max_width_px, limits)
+    sides = open_sides(x_px, opts.width_px, max_width_px, limits)
     y_top, y_bottom = _px(y_of_depth(0.0)), _px(y_of_depth(bottom))
     if w <= 0:          # no pixel of its own at this zoom: not painted (zooming in shows it)
         return QRectF(QPointF(x_px, min(y_top, y_bottom)), QPointF(x_px, max(y_top, y_bottom)))
@@ -401,10 +413,13 @@ def draw_sounding(painter, rc, x_px: float, y_of_depth: Callable[[float], float]
                 painter.fillRect(QRectF(left, min(ya, yb), right - left, abs(yb - ya)), colour)
         painter.setOpacity(base)
         pen = _pen(rc, OUTLINE_RGB, OUTLINE_MM)
-        if w >= MIN_OUTLINE_PX and not narrowed:
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(pen)
-            painter.drawRect(col)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(pen)
+        if all(sides):
+            if w >= MIN_OUTLINE_PX:
+                painter.drawRect(col)
+        elif not touches(opts.width_px, max_width_px):      # cut half-way to a neighbour
+            _run_outline(painter, col, sides)
         if y_doi is not None:
             # as long as the room beside the column allows (none on a dense line)
             tick = TICK_PX if max_width_px is None else min(TICK_PX, (max_width_px - w) / 2)

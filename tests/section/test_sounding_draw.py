@@ -234,16 +234,19 @@ def test_dense_line_columns_are_narrow_and_never_share_a_pixel_column(qgis_app):
     from qgis.core import QgsRenderContext
     from qgis.PyQt.QtGui import QImage, QPainter
     from groundwork_geophysics.section.borehole_draw import ColumnOptions
-    from groundwork_geophysics.section.sounding_draw import (draw_sounding, scale_colours,
+    from groundwork_geophysics.section.sounding_draw import (bounds_m, draw_sounding,
+                                                            limits_px, scale_colours,
                                                             spacing_m)
     scale = _scale()
     row = _y(-0.5)
     full = _painted_columns(_img(_results(_section(points), layers=[_layer(scale)])), row)
     gaps = spacing_m(points)
     assert gaps[id(points[100])] == pytest.approx(0.2)
+    bounds = bounds_m(points)
 
     def alone(pts):
-        """``pts`` drawn as in the whole line (same widths), without the others."""
+        """``pts`` drawn as in the whole line (the same limit on each side as the section
+        draws them), without the others."""
         img = QImage(400, 200, QImage.Format.Format_ARGB32)
         img.fill(0xFFFFFFFF)
         painter = QPainter(img)
@@ -252,7 +255,7 @@ def test_dense_line_columns_are_narrow_and_never_share_a_pixel_column(qgis_app):
             for p in pts:
                 draw_sounding(painter, rc, 10.0 * p.s - 400.0, lambda d: 50.0 + 50.0 * d, p,
                               ColumnOptions(width_px=16), scale_colours(scale), {}, {},
-                              gaps[id(p)] * 10.0)
+                              None, limits_px(bounds[id(p)], lambda s: 10.0 * s - 400.0))
         finally:
             painter.end()
         return _painted_columns(img, row)
@@ -261,7 +264,9 @@ def test_dense_line_columns_are_narrow_and_never_share_a_pixel_column(qgis_app):
     assert evens and odds and not evens & odds
     assert full == evens | odds
     widths = [len(alone([p])) for p in points]
-    assert max(widths) <= 2 and min(widths) >= 1
+    # inside the line 2 px; the first and the last reach their free outer side's half
+    # column width (8 px) besides
+    assert max(widths[1:-1]) <= 2 and min(widths) >= 1 and max(widths) <= 10
     lone = _painted_columns(_img(_results(_section([points[100]]), layers=[_layer(scale)])),
                             row)
     assert len(lone) > 10                               # alone it has its full width
@@ -463,3 +468,93 @@ def test_soundings_without_a_pixel_of_their_own_are_counted(qgis_app):
     assert undrawn(pts[:2], lambda s: 10.0 * s - 400.0, lambda _p: 16) == 0
     assert undrawn([_sounding(40.0 + i) for i in range(30)], lambda s: 10.0 * s - 400.0,
                    lambda _p: 16) == 0
+
+
+# -- polish: a line's free ends, outlines of touching columns ----------------------------------
+def test_a_pair_at_a_lines_end_keeps_its_outer_half_width_at_any_zoom():
+    """A repeat pair 3 cm apart (the whole line): each outer side reaches half the column
+    width (8 of 16 px) at 10, 100 and 500 px per metre; the two meet half-way."""
+    from groundwork_geophysics.section.sounding_draw import bounds_m, column_span, limits_px
+    a, b = _sounding(60.0), _sounding(60.03)
+    bounds = bounds_m([a, b])
+    for ppm in (10.0, 100.0, 500.0):          # 0.3, 3 and 15 px apart: touching
+        def to_px(s, ppm=ppm):
+            return 200.0 + ppm * (s - 60.0)
+        la, ra = column_span(to_px(a.s), 16, None, limits_px(bounds[id(a)], to_px))
+        lb, rb = column_span(to_px(b.s), 16, None, limits_px(bounds[id(b)], to_px))
+        assert ra == lb, ppm                                   # they meet, never overlap
+        assert la == 192 and rb == round(to_px(b.s) + 8.0), ppm
+        assert rb - la >= 16, ppm
+
+
+def test_hover_takes_the_free_outer_side_as_drawn():
+    from groundwork_geophysics.core.context import ContextItems
+    from groundwork_geophysics.section.dock_context import half_widths
+    a, b = _sounding(60.0), _sounding(60.03)
+    ctx = ContextItems(points=[a, b], sounding_views={0: _setting(column_px=16)})
+    per_px = 0.01                                              # 100 px per metre
+    half = half_widths(ctx, per_px, per_px * 96 / 25.4)
+    assert half(a) == (pytest.approx(0.08), pytest.approx(0.015))
+    assert half(b) == (pytest.approx(0.015), pytest.approx(0.08))
+
+
+def test_a_column_touching_its_neighbours_has_no_outline_a_free_one_keeps_it(qgis_app):
+    """U7, restored: a column of 4 px or more narrowed to its neighbours' spacing has no
+    outline; a free column keeps it."""
+    from groundwork_geophysics.section.borehole_draw import ColumnOptions
+    from groundwork_geophysics.section.sounding_draw import scale_colours
+    colours = scale_colours(_scale())
+    p = _sounding(doi=None, values=(10.0, 10.0, 10.0))
+    fill = _scale_rgb(_scale(), 10.0)
+    free, _ = _draw(p, ColumnOptions(width_px=16), colours, max_width_px=40.0)
+    limited, _ = _draw(p, ColumnOptions(width_px=16), colours, max_width_px=10.0)
+    assert not _close(free.pixel(92, 100), fill, tol=30)            # the outline at the edge
+    assert all(_close(limited.pixel(x, 100), fill, tol=2) for x in range(95, 105))
+    assert all(_close(limited.pixel(100, y), fill, tol=2) for y in (20, 60, 219))
+
+
+def _draw_limited(p, limits):
+    from qgis.core import QgsRenderContext
+    from qgis.PyQt.QtGui import QImage, QPainter
+
+    from groundwork_geophysics.section.borehole_draw import ColumnOptions
+    from groundwork_geophysics.section.sounding_draw import draw_sounding, scale_colours
+    img = QImage(400, 300, QImage.Format.Format_ARGB32)
+    img.fill(0xFFFFFFFF)
+    painter = QPainter(img)
+    try:
+        draw_sounding(painter, QgsRenderContext.fromQPainter(painter), 100.0,
+                      lambda d: 20.0 + 5.0 * d, p, ColumnOptions(width_px=16),
+                      scale_colours(_scale()), {}, {}, None, limits)
+    finally:
+        painter.end()
+    return img
+
+
+def test_a_column_cut_by_neighbours_on_both_sides_has_no_side_lines(qgis_app):
+    """Inside a run of touching columns (cut half-way to each neighbour, 10 of 16 px): no
+    line down either side, only its top and bottom (the run's frame)."""
+    p = _sounding(doi=None, values=(10.0, 10.0, 10.0))
+    fill = _scale_rgb(_scale(), 10.0)
+    img = _draw_limited(p, (95.0, 105.0))
+    assert all(_close(img.pixel(x, 100), fill, tol=2) for x in range(95, 105))
+    assert img.pixel(94, 100) == img.pixel(105, 100) == 0xFFFFFFFF
+    assert all(_close(img.pixel(x, 20), (0, 0, 0), tol=60) for x in range(95, 105))
+    free = _draw_limited(p, (80.0, 120.0))                    # neighbours farther: free
+    assert _close(free.pixel(92, 100), (0, 0, 0), tol=60)
+
+
+def test_a_repeat_pair_reads_as_one_framed_column_split_down_the_middle(qgis_app):
+    a = _sounding(60.0, tops=(0.0,), values=(10.0,), bottom=2.0, doi=None)
+    b = _sounding(60.03, tops=(0.0,), values=(500.0,), bottom=2.0, doi=None)
+    scale = _scale()
+    img = _img(_results(_section([a, b], column_px=16), layers=[_layer(scale)]))
+    mid = _y(-1.0)
+    painted = sorted(_painted_columns(img, mid))
+    dark = [x for x in painted if _close(img.pixel(x, mid), (0, 0, 0), tol=60)]
+    assert dark == [painted[0], painted[-1]]                  # the outer sides only
+    inner = [x for x in painted[1:-1]]
+    assert all(_close(img.pixel(x, mid), _scale_rgb(scale, 10.0), tol=3)
+               or _close(img.pixel(x, mid), _scale_rgb(scale, 500.0), tol=3) for x in inner)
+    top = _y(0.0)
+    assert all(_close(img.pixel(x, top), (0, 0, 0), tol=60) for x in painted)   # one frame
