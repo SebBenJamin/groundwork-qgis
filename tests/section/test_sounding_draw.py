@@ -370,3 +370,34 @@ def test_a_sounding_curve_nobody_styled_is_logarithmic_by_default(qgis_app):
     setting = SoundingSetting("pts", log_layer_id="tab", value_field="rho")
     styles = default_curve_styles(ContextSettings(soundings=[setting]), QgsProject.instance())
     assert styles[sounding_curve_key(setting)].log
+
+
+def test_a_smooth_models_many_tops_are_no_snap_targets(qgis_app, dock):
+    from groundwork_geophysics.core.context import ContextItems
+    smooth = _sounding(20.0, tops=tuple(float(i) for i in range(30)),
+                       values=tuple(10.0 + i for i in range(30)), bottom=40.0, z_top=100.0)
+    few = _sounding(12.0, tops=(0.0, 2.5), values=(10.0, 20.0), bottom=9.0, z_top=100.0)
+    dock.provider.context_source = lambda profile: ContextItems(points=[few, smooth])
+    targets = dock.interp.snap_targets()
+    bounds = set(targets.boundaries)
+    assert {(12.0, 100.0), (12.0, 97.5)} <= bounds and not any(s == 20.0 for s, _z in bounds)
+    assert targets.array("boundaries") is targets.array("boundaries")     # made once
+
+
+def test_hover_works_out_the_spacing_once_per_context(qgis_app, monkeypatch):
+    from groundwork_geophysics.section import dock_context, sounding_draw
+    calls = []
+    real = sounding_draw.spacing_m
+    monkeypatch.setattr(sounding_draw, "spacing_m", lambda pts, *a: calls.append(1) or real(pts))
+    ctx = _section([_sounding(10.0), _sounding(20.0)])
+    for _ in range(3):
+        half = dock_context.half_widths(ctx, 0.1, 0.4)
+        assert half(ctx.points[0]) > 0
+        dock_context.right_extents(ctx, 0.1)(ctx.points[0])
+    assert len(calls) == 1
+
+
+def test_shown_again_counts_each_kind():
+    from groundwork_geophysics.section.dock import counted
+    assert counted(2, 1) == "2 boreholes and 1 sounding"
+    assert counted(1, 0) == "1 borehole" and counted(0, 3) == "3 soundings"

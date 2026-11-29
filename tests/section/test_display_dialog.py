@@ -756,3 +756,21 @@ def test_a_fill_dialog_fits_a_laptop_screen(qgis_app):
     qgis_app.processEvents()
     assert dlg.height() <= 580
     dlg.close()
+
+
+def test_a_fill_reads_linear_and_shows_its_doi_switch_before_the_contours(qgis_app):
+    from groundwork_geophysics.section.scale_dialog import DisplayDialog
+    dlg = DisplayDialog(None, _fill_display_layer())
+    try:
+        assert dlg.method_combo.itemText(dlg.method_combo.findData("linear")) == "Linear"
+        column = dlg._page.layout()
+        order = [column.itemAt(i).widget() for i in range(column.count())]
+        assert order.index(dlg.coverage_group) < order.index(dlg.contours_group)
+    finally:
+        dlg.close()
+    model = DisplayDialog(None, _fill_display_layer(fill=False))
+    try:
+        assert model.method_combo.itemText(model.method_combo.findData("linear")) == \
+            "Linear (mesh)"
+    finally:
+        model.close()

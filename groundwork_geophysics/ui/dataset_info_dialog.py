@@ -31,6 +31,8 @@ HINTS = {"method": "e.g. ERT, seismic refraction", "array": "e.g. dipole-dipole,
 SECTION_LABELS = {"software": "Processing software and settings", "spacing": "Trace spacing"}
 SECTION_HINTS = {"software": "e.g. migrated stack, contractor, year", "spacing": "e.g. 2 m"}
 SECTION_TITLE = "Section"
+#: what a soundings fill does not have (it is made from the soundings, never inverted)
+FILL_HIDDEN = ("array", "spacing", "software")
 #: the reader options edited here: how the samples are read (a change reads the file again)
 #: and how the section is hung (``section.data.HANG_KEYS``; never read again)
 READ_KEYS = ("domain", "sample_step")
@@ -147,9 +149,9 @@ class DatasetInfoDialog(QDialog):
                 w = QLineEdit(info.get(key, ""))
                 w.setPlaceholderText((SECTION_HINTS if trace else {}).get(key, HINTS.get(key, "")))
             form.addRow((SECTION_LABELS if trace else {}).get(key, LABELS[key]), w)
-            if (trace and key == "array") or (fill and key in ("array", "spacing")):
+            if (trace and key == "array") or (fill and key in FILL_HIDDEN):
                 form.labelForField(w).hide()        # a section has no array, a fill neither
-                w.hide()                            # array nor spacing: kept, not shown
+                w.hide()                            # array, spacing nor inversion: kept
             self.fields[key] = w
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)

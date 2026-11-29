@@ -30,18 +30,40 @@ def context_lines(dock, s: float, z: float) -> list[str]:
                         right_extent_s=right_extents(ctx, per_px))
 
 
+#: (the context, its sounding spacing, each point's right extent in px) of the last context
+#: hovered: worked out once per gathered context, not on every mouse move
+_KEPT: list = []
+
+
+def _kept(ctx) -> tuple[dict, dict]:
+    """The spacing (``sounding_draw.spacing_m``) and a memo of right extents of ``ctx``."""
+    if _KEPT and _KEPT[0][0] is ctx:
+        return _KEPT[0][1], _KEPT[0][2]
+    from .sounding_draw import spacing_m
+    gaps = spacing_m(ctx.points) if any(p.kind == "sounding" for p in ctx.points) else {}
+    _KEPT[:] = [(ctx, gaps, {})]
+    return gaps, _KEPT[0][2]
+
+
 def right_extents(ctx, per_px: float):
     """How far a borehole's curve tracks and layer text reach right of its column, in
     metres of chainage, per point (as drawn)."""
     from .context_render_points import right_extent_px
-    return lambda p: right_extent_px(ctx, p) * per_px
+    extents = _kept(ctx)[1]
+
+    def reach(p):
+        px = extents.get(id(p))
+        if px is None:
+            px = extents[id(p)] = right_extent_px(ctx, p)
+        return px * per_px
+    return reach
 
 
 def half_widths(ctx, per_px: float, per_mm: float):
     """A borehole or sounding column's half-width in metres of chainage, per point (as
     drawn: a sounding of a dense line narrower, ``sounding_draw.column_width_px``)."""
-    from .sounding_draw import column_width_px, spacing_m
-    gaps = spacing_m(ctx.points) if any(p.kind == "sounding" for p in ctx.points) else {}
+    from .sounding_draw import column_width_px
+    gaps = _kept(ctx)[0]
 
     def half(p):
         if p.kind == "sounding":

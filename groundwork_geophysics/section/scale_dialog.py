@@ -54,6 +54,7 @@ GAP_TIP = ("Neighbouring soundings up to this far apart are joined; farther ones
 FILL_FADE_TEXT = "Fade below the depth of investigation"
 FILL_NO_DOI_TIP = "These soundings have no depth of investigation (DOI)"
 FILL_CELLS_TEXT = "Cells"
+FILL_LINEAR_TEXT = "Linear"
 LINE_WIDTH_TIP = ("Width of the labelled (major) lines; minor levels are drawn thinner by "
                   "the same ratio as before")
 
@@ -380,7 +381,9 @@ class DisplayDialog(ColorScaleDialog):
             self.coverage_group.setToolTip(FILL_NO_DOI_TIP if self._fill else
                                            "This model file has no coverage or sensitivity")
 
-        boxes = [display, contours, self.coverage_group]
+        # a fill's DOI switch is what is looked for first: above the contours
+        boxes = [display, self.coverage_group, contours] if self._fill else \
+            [display, contours, self.coverage_group]
         #: a trace layer's own controls (None for a model)
         self.amplitudes_group = self.clip_check = self.clip_spin = self.show_muted_check = None
         self._traces = getattr(layer, "traces", None)
@@ -1039,7 +1042,10 @@ class DisplayDialog(ColorScaleDialog):
         self.method_combo = QComboBox()
         self.method_combo.setObjectName("method_combo")
         for m in METHODS:
-            self.method_combo.addItem(METHOD_NAMES[m], m)
+            # a fill has no inversion mesh: its linear interpolation is plain "Linear"
+            name = FILL_LINEAR_TEXT if m == "linear" and getattr(self, "_fill", False) \
+                else METHOD_NAMES[m]
+            self.method_combo.addItem(name, m)
         self.method_combo.setCurrentIndex(max(0, self.method_combo.findData(interp.method)))
         form.addRow("Interpolation", self.method_combo)
 

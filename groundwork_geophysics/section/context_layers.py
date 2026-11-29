@@ -260,6 +260,8 @@ class ContextGatherer:
         self._crs_authid = crs_authid
         self._on_change = on_change
         self._logged: set[tuple[str, str]] = set()
+        #: ids of the layers the last gather skipped (warned in the message log)
+        self.skipped: set[str] = set()
         self._watched: dict[str, QgsMapLayer] = {}
         self._drop_slots: dict[str, Callable[[], None]] = {}
         self._watch_key: tuple = ()
@@ -284,6 +286,7 @@ class ContextGatherer:
         active = active_line_settings(self._project, settings, self._exclude())
         self._last_settings = settings
         self._last_active = frozenset(layer.id() for layer, _s in active)
+        self.skipped = set()
         self._watch(settings, active)
         chain = profile.chainage
         xy = chain.xy
@@ -521,6 +524,7 @@ class ContextGatherer:
             self._warn(layer_id, f"{what} skipped: {exc}")
         except Exception as exc:
             self._warn(layer_id, f"{what} skipped: {type(exc).__name__}: {exc}")
+        self.skipped.add(layer_id)
         return None
 
     def _vector(self, layer_id: str, geometry: str | None, fields: tuple = ()):

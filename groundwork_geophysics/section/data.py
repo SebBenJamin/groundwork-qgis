@@ -75,6 +75,7 @@ FILL_TOO_FEW = ("Fewer than two soundings of this set are on this profile (withi
                 "of the line, not hidden).")
 FILL_GONE = "The soundings this fill was made from are no longer in the project."
 FILL_NO_LAYERS = "The soundings of this set on this profile have no usable layers."
+FILL_UNREADABLE = "The soundings of this set could not be read (see the message log)."
 #: ``Dataset.reader`` of a fill (nothing is read: the provider builds it)
 FILL_READER = "soundings_fill"
 
@@ -849,6 +850,8 @@ class SectionDataProvider:
         self.borehole_source: Callable[[list], dict] | None = None
         #: the same for soundings, from the point layers alone (``sounding_keys``)
         self.sounding_source: Callable[[list], dict] | None = None
+        #: the ids of the layers the last context gather skipped (``ContextGatherer.skipped``)
+        self.skipped_layers: Callable[[], set] | None = None
         self._styles: dict[str, LayerStyle] = dict(styles or {})
         self._failed: set[tuple] = set()        # (dataset id, key) of failed background reads
         self._shown_meshes: dict = {}      # (dataset, read, shown) -> (read mesh, shown mesh)
@@ -1450,6 +1453,10 @@ class SectionDataProvider:
             table = setting.log_layer_id
             if table and self.layer_exists is not None and not self.layer_exists(table):
                 return _Failed(FILL_NO_LAYERS)
+            # the gatherer skipped the entry (a renamed field, a broken layer) and logged why
+            if not points and self.skipped_layers is not None and \
+                    setting.layer_id in self.skipped_layers():
+                return _Failed(FILL_UNREADABLE)
             return _Failed(FILL_TOO_FEW.format(distance=fmt_trim(setting.distance, 2)))
         return mesh, "depth" if local else "elevation"
 

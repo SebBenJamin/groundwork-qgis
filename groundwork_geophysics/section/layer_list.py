@@ -40,6 +40,9 @@ DISPLAY_FIELDS = ("scale", "mode", "contour_step", "contour_major", "contour_min
 DISPLAY_TEXT = "Display…"
 MISFIT_TEXT = "Misfit summary…"
 INFO_TEXT = "Dataset info…"
+NO_DATASETS = "No datasets on this profile"
+NO_DATASETS_COLUMNS = ("No datasets on this profile. Soundings and boreholes shown here come "
+                       "from Context Layers.")
 APPLY_ALL_TEXT = "Apply Style to All Sections"
 APPLY_ALL_TIP = ("Give every other {what} of the project this model's colours, display "
                  "and contours (shown or hidden stays as it is)")
@@ -369,8 +372,9 @@ class LayerList(QWidget):
         self._layers: dict[str, SectionLayer] = {}
         self._rows: dict[str, _LayerRow] = {}
         title = QLabel("<b>Layers</b>")
-        self._empty = QLabel("No datasets on this profile")
+        self._empty = QLabel(NO_DATASETS)
         self._empty.setStyleSheet("color: gray;")
+        self._empty.setWordWrap(True)
         self._box = QWidget()
         self._box_layout = QVBoxLayout(self._box)
         self._box_layout.setContentsMargins(0, 0, 0, 0)
@@ -429,7 +433,13 @@ class LayerList(QWidget):
         for row in self._rows.values():          # one layer: there is no order to change
             row.handle.setVisible(len(self._rows) > 1)
         self._empty.setVisible(not ids)
+        self._empty.setText(NO_DATASETS)
         self._fit_width()
+
+    def set_columns_shown(self, shown: bool) -> None:
+        """A profile without datasets whose section shows soundings or boreholes: the empty
+        text says where those come from."""
+        self._empty.setText(NO_DATASETS_COLUMNS if shown else NO_DATASETS)
 
     def _fit_width(self) -> None:
         """Wide enough for every row's controls (the list never scrolls sideways). The
@@ -643,7 +653,9 @@ class LayerList(QWidget):
         from ..ui.dataset_info_dialog import DatasetInfoDialog
         if self.provider is None:
             return
-        dlg = DatasetInfoDialog(self.provider.store, dataset_id, self, provider=self.provider)
+        from qgis.core import QgsProject
+        dlg = DatasetInfoDialog(self.provider.store, dataset_id, self, provider=self.provider,
+                                project=QgsProject.instance())     # the section's project
         dlg.exec()
         if dlg.moved:
             self.provider.notify_changed()

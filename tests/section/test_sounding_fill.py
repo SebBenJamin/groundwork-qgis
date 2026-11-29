@@ -297,7 +297,8 @@ def test_apply_style_to_all_sections_reaches_other_fills_only(qgis_app, dock):
     model_before = replace(prov.style("d1"))
     prov.set_style(a.id, replace(prov.style(a.id), fill_gap=7.0, mode="smooth"))
     dock.apply_style_to_all(a.id)
-    assert (prov.style(b.id).fill_gap, prov.style(b.id).mode) == (7.0, "smooth")
+    # the look goes over, the gap stays the target's (it suits one set of soundings only)
+    assert (prov.style(b.id).fill_gap, prov.style(b.id).mode) == (None, "smooth")
     assert prov.style("d1") == model_before and prov.style("d1").mode == "cells"
 
 
@@ -417,3 +418,70 @@ def test_the_3d_view_follows_a_gap_edit_and_a_hidden_sounding(prov):
     prov.set_boreholes_hidden(p.id, [("pts", "S45")], True)
     seen.add(_signature(_fill_layer(prov, p.id), p))
     assert len(calls) == 2 and len(seen) == 3
+
+
+# -- final fix wave B ---------------------------------------------------------------------------
+def test_the_info_dialog_of_a_fill_asks_for_no_inversion(qgis_app, prov):
+    from groundwork_geophysics.ui.dataset_info_dialog import DatasetInfoDialog
+    prov, p = prov
+    d = prov.add_fill(p.id, "pts")
+    dlg = DatasetInfoDialog(prov.store, d.id, provider=prov)
+    try:
+        assert dlg.fields["software"].isHidden()
+        assert not dlg.fields["method"].isHidden()
+    finally:
+        dlg.deleteLater()
+
+
+def test_a_skipped_soundings_entry_says_it_could_not_be_read(prov):
+    prov, p = prov
+    prov.add_fill(p.id, "pts")
+    prov.context_source = _Source([])           # a renamed field: the gatherer skipped it
+    prov.skipped_layers = lambda: {"pts"}
+    prov.notify_changed()
+    assert _fill_layer(prov, p.id).error == ("The soundings of this set could not be read "
+                                             "(see the message log).")
+    prov.skipped_layers = lambda: set()
+    prov.notify_changed()
+    assert _fill_layer(prov, p.id).error.startswith("Fewer than two soundings")
+
+
+def test_the_gatherer_names_the_layers_it_skipped(project):
+    from groundwork_geophysics.core.context_settings import ContextSettings, SoundingSetting
+    from groundwork_geophysics.core.model import Profile
+    from test_context_layers import _layer
+    points = _layer(project, "Point", "Soundings", "id:string")
+    g = _gatherer(project, ContextSettings(soundings=[
+        SoundingSetting(points.id(), id_field="renamed", log_layer_id="x")]))
+    try:
+        g.items_for(Profile("p1", "P1", np.array([[0.0, 0.0], [100.0, 0.0]]), AUTH))
+        assert points.id() in g.skipped
+    finally:
+        g.close()
+
+
+def test_the_added_line_goes_when_the_fill_is_restyled(qgis_app, dock, monkeypatch):
+    pts = [_sounding(10.0, z_top=101.0), _sounding(30.0, z_top=101.0)]
+    dock.provider.context_source = _Source(pts)
+    dock.provider.notify_changed()
+    qgis_app.processEvents()
+    dock.add_fill("pts")
+    assert "added" in dock.readout.text()
+    d = dock.provider.fill_of(dock.current_profile_id(), "pts")
+    dock._sync_layers()
+    dock.layer_list.set_display(d.id, mode="smooth")
+    assert "added" not in dock.readout.text()
+
+
+def test_soundings_without_datasets_say_where_they_come_from(qgis_app, dock, monkeypatch):
+    from groundwork_geophysics.section.layer_list import NO_DATASETS, NO_DATASETS_COLUMNS
+    assert NO_DATASETS_COLUMNS == ("No datasets on this profile. Soundings and boreholes shown "
+                                   "here come from Context Layers.")
+    dock.provider.context_source = _Source(_two())
+    monkeypatch.setattr(dock, "_current_layers", lambda: [])
+    dock._sync_layers()
+    assert dock.layer_list._empty.text() == NO_DATASETS_COLUMNS
+    dock.provider.context_source = _Source([])
+    dock.provider.notify_changed()
+    dock._sync_layers()
+    assert dock.layer_list._empty.text() == NO_DATASETS

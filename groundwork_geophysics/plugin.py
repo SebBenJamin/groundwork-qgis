@@ -314,6 +314,8 @@ class WorkbenchPlugin:
             self.provider.context_source = self.gatherer.items_for
             self.provider.borehole_source = self.gatherer.borehole_keys
             self.provider.sounding_source = self.gatherer.sounding_keys
+            gatherer = self.gatherer
+            self.provider.skipped_layers = lambda: gatherer.skipped
             self.provider.layer_exists = lambda layer_id: project.mapLayer(layer_id) is not None
             self.provider.interp_layers = lambda: interp_layers(store, project)
             self.style_watch = StyleWatch(project, partial(_own_styled_layers, store, project),
@@ -369,6 +371,7 @@ class WorkbenchPlugin:
             self.provider.context_source = None
             self.provider.borehole_source = None
             self.provider.sounding_source = None
+            self.provider.skipped_layers = None
         if self.gatherer is not None:
             self.gatherer.close()
             self.gatherer = None

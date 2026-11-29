@@ -836,11 +836,9 @@ class BoreholeViewer(QWidget):
             keys = list(keys)
             sounding_keys = {borehole_key(p) for p in self._all_soundings}
             n_s = sum(1 for k in keys if k in sounding_keys)
-            what = " and ".join(f"{n} {one if n == 1 else many}" for n, one, many in (
-                (len(keys) - n_s, "borehole", "boreholes"), (n_s, "sounding", "soundings"))
-                if n)
+            from .dock import counted, hidden_words
+            what = counted(len(keys) - n_s, n_s)
             message = (f"{what} hidden in this section" if hidden else f"{what} shown again")
-            from .dock import hidden_words
             self.dock._set_hidden(keys, hidden, message,
                                   what=hidden_words(len(keys) > n_s, n_s > 0).lower())
 

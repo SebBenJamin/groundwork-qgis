@@ -52,6 +52,9 @@ def _icon_button(icon_name: str, text: str) -> QToolButton:
 
 #: coverage-edge snap lines per (layer, settings): computing them grids the coverage
 _EDGE_CACHE: dict = {}
+#: soundings with at most this many layers give their layer tops as snap targets (a few-layer
+#: model's boundaries; a smooth model's tops are a grid, not boundaries)
+SNAP_LAYERS = 12
 
 
 def current_author() -> str:
@@ -206,8 +209,10 @@ class InterpController(QObject):
                 continue
             for iv in p.log:
                 bounds += [(p.s, top - iv.top), (p.s, top - iv.bottom)]
-            if p.kind == "sounding" and p.tops is not None:     # its layer tops; the drawn
-                bounds += [(p.s, top - float(d)) for d in p.tops]   # bottom is no boundary
+            # a sounding's layer tops (the drawn bottom is no boundary); a smooth model's many
+            # tops are no boundaries either (and 150,000 of them on a towed line)
+            if p.kind == "sounding" and p.tops is not None and len(p.tops) <= SNAP_LAYERS:
+                bounds += [(p.s, top - float(d)) for d in p.tops]
         targets = SnapTargets(verts, sorted(set(bounds)), surface,
                               lines=self._coverage_edges(surface))
         self._targets = (exclude, targets)

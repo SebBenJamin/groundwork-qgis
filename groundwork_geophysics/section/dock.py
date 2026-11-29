@@ -95,6 +95,12 @@ def hidden_words(boreholes: bool = True, soundings: bool = False) -> str:
     return " and ".join(words) or "Boreholes"
 
 
+def counted(boreholes: int, soundings: int) -> str:
+    """"2 boreholes and 1 sounding": what is counted, per kind (none left out)."""
+    return " and ".join(f"{n} {one if n == 1 else many}" for n, one, many in (
+        (boreholes, "borehole", "boreholes"), (soundings, "sounding", "soundings")) if n)
+
+
 def show_hidden_text(count: int, boreholes: bool = True, soundings: bool = False) -> str:
     return f"Show Hidden {hidden_words(boreholes, soundings)} ({count})"
 
@@ -225,6 +231,9 @@ class SectionDock(QDockWidget):
 
         self.layer_list = LayerList()
         self.layer_list.apply_all_requested.connect(self.apply_style_to_all)
+        self.layer_list.style_changed.connect(self._layers_changed)
+        self.layer_list.dataset_removed.connect(self._layers_changed)
+        self._added_text: str | None = None     # the readout's "… added" line, while news
         self.readout = Readout()
         self._reference_error: str | None = None     # set while a reference step applies
         self.readout.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -720,8 +729,18 @@ class SectionDock(QDockWidget):
     def _sync_layers(self) -> None:
         layers = self._current_layers()
         self.layer_list.set_layers(self.provider, layers)
+        if not layers and self._profile is not None and self.provider is not None:
+            self.layer_list.set_columns_shown(self._shows_columns(self._profile.id))
         from .layer_list import error_line
         self._show_errors([error_line(la) for la in layers if la.error is not None])
+
+    def _shows_columns(self, profile_id: str) -> bool:
+        """Whether the profile's section shows soundings or boreholes."""
+        try:
+            return bool(self.provider.profiles_showing_soundings([profile_id])
+                        or self.provider.profiles_showing_boreholes([profile_id]))
+        except Exception:                       # cannot tell just now: the plain words
+            return False
 
     def info_text(self) -> str:
         return self.info.text()
@@ -911,7 +930,15 @@ class SectionDock(QDockWidget):
         except ValueError as exc:
             self.readout.setText(str(exc))
             return
-        self.readout.setText(f"“{d.name}” added to this profile's layers")
+        self._added_text = f"“{d.name}” added to this profile's layers"
+        self.readout.setText(self._added_text)
+
+    def _layers_changed(self, *_args) -> None:
+        """A layer was restyled or removed: a line saying a fill was added is no news any
+        more."""
+        if getattr(self, "_added_text", None) and self.readout.text() == self._added_text:
+            self.readout.setText("")
+        self._added_text = None
 
     def _show_hidden_menu(self, global_point) -> bool:
         """Off the columns: when boreholes or soundings are hidden in this profile, offer
@@ -928,10 +955,8 @@ class SectionDock(QDockWidget):
         boreholes = len(hidden) - soundings
         menu = QMenu()
         action = menu.addAction(show_hidden_text(len(hidden), boreholes > 0, soundings > 0))
-        what = " and ".join(w for w, n in (("borehole(s)", boreholes), ("sounding(s)", soundings))
-                            if n)
         action.triggered.connect(partial(self._set_hidden, sorted(hidden), False,
-                                         f"{len(hidden)} {what} shown again",
+                                         f"{counted(boreholes, soundings)} shown again",
                                          hidden_words(boreholes > 0, soundings > 0).lower()))
         menu.exec(global_point if global_point is not None else QCursor.pos())
         return True

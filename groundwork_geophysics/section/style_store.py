@@ -169,7 +169,9 @@ def follow_antenna(gain: DisplayGain | None, ratio: float | None) -> DisplayGain
 def applied(source, target, ratio: float | None = None):
     """``target`` (a ``LayerStyle``) with ``source``'s look; whether it is shown stays. With
     an antenna ``ratio`` (``antenna_ratio``) the frequency-bound display options follow the
-    target's antenna (``follow_antenna``)."""
+    target's antenna (``follow_antenna``). A fill's gap stays the target's (a gap that suits
+    one set of soundings fills nothing on another spaced wider)."""
     copy = replace(source, scale=None if source.scale is None else replace(source.scale),
                    gain=follow_antenna(source.gain, ratio))
-    return replace(copy, visible=target.visible)
+    return replace(copy, visible=target.visible,
+                   fill_gap=getattr(target, "fill_gap", None))
