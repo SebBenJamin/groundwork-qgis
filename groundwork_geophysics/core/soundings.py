@@ -37,6 +37,9 @@ class Sounding:
     doi_conservative: float | None = None   # stored only
     residual: float | None = None
     source: str = ""
+    #: the name exactly as the file gave it ("" when it gave none); ``name`` is the shown
+    #: one, which the import may build from the file name
+    name_in_file: str = ""
 
     def __post_init__(self):
         object.__setattr__(self, "tops", np.asarray(self.tops, dtype=float).ravel())

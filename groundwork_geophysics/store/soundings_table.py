@@ -1,9 +1,9 @@
 """Soundings (``core.soundings``) written into a GeoPackage as two tables, as Context Layers'
-sounding entries read them: points (one row per sounding, with its id, name, method, height
-and DOI) and layers (one row per layer: id, top and bottom in metres below the sounding's top,
-resistivity in ohm.m; the open last layer has no bottom). Each import makes new tables
-(``soundings`` + ``soundings_layers``, ``soundings_2`` + ``soundings_2_layers``, …) or adds to
-two such tables; nothing else is changed."""
+sounding entries read them: points (one row per sounding, with its id, name, the name in the
+file, method, height and DOI) and layers (one row per layer: id, top and bottom in metres
+below the sounding's top, resistivity in ohm.m; the open last layer has no bottom). Each
+import makes new tables (``soundings`` + ``soundings_layers``, ``soundings_2`` +
+``soundings_2_layers``, …) or adds to two such tables; nothing else is changed."""
 from __future__ import annotations
 
 import math
@@ -18,6 +18,9 @@ _POINT_FIELDS = (("id", ogr.OFTString), ("name", ogr.OFTString), ("method", ogr.
                  ("line", ogr.OFTString), ("elevation", ogr.OFTReal), ("doi", ogr.OFTReal),
                  ("doi_conservative", ogr.OFTReal), ("residual", ogr.OFTReal),
                  ("source", ogr.OFTString))
+#: the name exactly as the file gave it, for the user (a label in QGIS); read by nothing.
+#: A table written before it existed gets it when soundings are added to it.
+_NAME_IN_FILE = ("name_in_file", ogr.OFTString)
 _LAYER_FIELDS = (("id", ogr.OFTString), ("top", ogr.OFTReal), ("bottom", ogr.OFTReal),
                  ("resistivity", ogr.OFTReal))
 
@@ -43,7 +46,8 @@ def _free_names(ds) -> tuple[str, str]:
 
 
 def _fits(lyr, wanted, geometry: bool) -> bool:
-    """``lyr`` exists, has ``wanted`` fields of those types, and a point geometry or none."""
+    """``lyr`` exists, has ``wanted`` fields of those types, and a point geometry or none
+    (other fields, such as ``name_in_file`` or one the user added, do not matter)."""
     if lyr is None:
         return False
     defn = lyr.GetLayerDefn()
@@ -89,7 +93,8 @@ def _write_points(lyr, soundings, ids, xy, elevations, method):
     for s, uid, (x, y), elevation in zip(soundings, ids, xy, elevations):
         f = ogr.Feature(defn)
         for name, value in (("id", uid), ("name", s.name), ("method", method),
-                            ("line", s.line), ("source", s.source)):
+                            ("line", s.line), ("source", s.source),
+                            ("name_in_file", getattr(s, "name_in_file", ""))):
             f[name] = value or ""
         for name, value in (("elevation", elevation), ("doi", s.doi),
                             ("doi_conservative", s.doi_conservative), ("residual", s.residual)):
@@ -176,10 +181,14 @@ def _write(ds, gpkg, soundings, xy, elevations, method, crs_authid, srs, append_
                 l_lyr = ds.CreateLayer(layers, None, ogr.wkbNone)
                 if p_lyr is None or l_lyr is None:
                     raise OSError(f"cannot write {gpkg}")
-                for lyr, wanted in ((p_lyr, _POINT_FIELDS), (l_lyr, _LAYER_FIELDS)):
+                for lyr, wanted in ((p_lyr, _POINT_FIELDS + (_NAME_IN_FILE,)),
+                                    (l_lyr, _LAYER_FIELDS)):
                     for name, kind in wanted:
                         if lyr.CreateField(ogr.FieldDefn(name, kind)) != 0:
                             raise OSError(f"cannot write {gpkg}")
+            elif p_lyr.GetLayerDefn().GetFieldIndex(_NAME_IN_FILE[0]) < 0:
+                if p_lyr.CreateField(ogr.FieldDefn(*_NAME_IN_FILE)) != 0:   # an older table
+                    raise OSError(f"cannot write {gpkg}")
             _write_points(p_lyr, soundings, ids, xy, elevations, method)
             _write_layers(l_lyr, soundings, ids)
         except BaseException:

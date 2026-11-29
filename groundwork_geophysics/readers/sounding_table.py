@@ -91,11 +91,11 @@ def table_preview(path, rows: int = 5) -> tuple[list[str], list[list[str]], bool
 NOT_TEXT = "not a text file"
 NOT_TABLE = "not a table of soundings"
 _SNIFF_BYTES = 65536
-_HEADER_LINES = 20
 
 
 def _sniffed_text(raw: bytes) -> str | None:
-    """The start of a file as text, None when it holds NUL bytes or does not decode."""
+    """The start of a file as text, decoded as the reader decodes it (``decode_bytes``); None
+    when it holds NUL bytes. A read that ends inside a character drops that character."""
     if b"\0" in raw:
         return None
     for cut in range(4):                        # the read may end inside a character
@@ -103,16 +103,14 @@ def _sniffed_text(raw: bytes) -> str | None:
             return raw[:len(raw) - cut].decode("utf-8-sig")
         except UnicodeDecodeError:
             continue
-    try:
-        return raw.decode("cp1252")
-    except UnicodeDecodeError:
-        return None
+    return decode_bytes(raw)
 
 
 def table_problem(path) -> str | None:
     """Why the file cannot be a table of soundings (``NOT_TEXT``, ``NOT_TABLE``), else None:
-    a table has a line of column names and, below it, at least two rows of numbers with the
-    same number of cells."""
+    a table has a line of column names, found as the reader finds it (the first line with
+    the most common number of cells, not mostly numbers), and below it at least one row of
+    numbers (one sounding is a table too) no wider than that line."""
     try:
         with open(path, "rb") as fh:
             raw = fh.read(_SNIFF_BYTES)
@@ -130,13 +128,15 @@ def table_problem(path) -> str | None:
 
     def numbers(c):
         return sum(np.isfinite(_number(x, decimal)) for x in c)
-    for at, header in enumerate(cells[:_HEADER_LINES]):
-        if len(header) < 2 or numbers(header) * 2 >= len(header):
-            continue
-        counts = Counter(len(c) for c in cells[at + 1:]
-                         if 2 <= len(c) <= len(header) and numbers(c) * 2 >= len(c))
-        if counts and max(counts.values()) >= 2:
-            return None
+    tally = Counter(len(c) for c in cells)
+    common = max(tally, key=lambda n: (tally[n], n))
+    at = next(i for i, c in enumerate(cells) if len(c) >= common)
+    header = cells[at]
+    if len(header) < 2 or numbers(header) * 2 > len(header):
+        return NOT_TABLE
+    rows = (c for s, c in zip(lines[at + 1:], cells[at + 1:]) if not s.startswith(("#", "//")))
+    if any(2 <= len(c) <= len(header) and numbers(c) * 2 >= len(c) for c in rows):
+        return None
     return NOT_TABLE
 
 
@@ -246,7 +246,8 @@ class SoundingTableReader(SoundingReader):
             if reason:
                 skipped.append((name, reason))
                 continue
-            soundings.append(Sounding(name, tops, values, source=fname, **place))
+            soundings.append(Sounding(name, tops, values, source=fname, **place,
+                                      name_in_file=name if cols["id"] is not None else ""))
         return SoundingFile(soundings, skipped=skipped)
 
     def _per_sounding(self, path: Path, table: _Table, cols: dict, chosen: dict) -> SoundingFile:
@@ -270,7 +271,8 @@ class SoundingTableReader(SoundingReader):
                              f"{what} columns")
         soundings, skipped = [], []
         for row_no, row in enumerate(table.rows, start=1):
-            name = (row[cols["name"]].strip() if cols["name"] is not None else "") or str(row_no)
+            in_file = row[cols["name"]].strip() if cols["name"] is not None else ""
+            name = in_file or str(row_no)
             cells = [row[i] for i in value_cols]
             filled = [i for i, c in enumerate(cells) if c.strip()]
             n_row = filled[-1] + 1 if filled else 0
@@ -293,7 +295,8 @@ class SoundingTableReader(SoundingReader):
             if reason:
                 skipped.append((name, reason))
                 continue
-            soundings.append(Sounding(name, tops, values, source=fname, **scalars))
+            soundings.append(Sounding(name, tops, values, source=fname, name_in_file=in_file,
+                                      **scalars))
         return SoundingFile(soundings, skipped=skipped)
 
 

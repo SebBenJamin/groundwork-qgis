@@ -210,3 +210,15 @@ def test_only_a_text_table_with_rows_of_numbers_is_offered(tmp_path):
     assert table_problem(zipped) == NOT_TEXT
     assert table_problem(readme) == NOT_TABLE and table_problem(ert) == NOT_TABLE
     assert table_problem(layer_table(tmp_path / "t.csv", [A, B], names=["S1", "S2"])) is None
+
+
+def test_a_table_of_one_sounding_with_one_row_is_a_table(tmp_path):
+    # a header line and one row of numbers: one sounding; decoded and its header found as
+    # the reader does (a Latin-1 header after a title line)
+    from groundwork_geophysics.readers.sounding_table import NOT_TABLE, table_problem
+    one = tmp_path / "one.csv"
+    one.write_bytes("Survey Süd\nPunkt;Mächtigkeit;Widerstand\nV1;2,5;40\n".encode("latin-1"))
+    assert table_problem(one) is None
+    names = tmp_path / "names.csv"
+    names.write_text("Punkt;Mächtigkeit;Widerstand\n", encoding="utf-8")
+    assert table_problem(names) == NOT_TABLE                 # no row of numbers

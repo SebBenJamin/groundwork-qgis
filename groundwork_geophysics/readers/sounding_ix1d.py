@@ -112,7 +112,7 @@ class Ix1dMdlReader(SoundingReader):
                 values = np.where(values > 0, 1000.0 / values, values)
             notes.append("Conductivity (mS/m) was converted to resistivity.")
         placed = not (northing == 0 and easting == 0)
-        s = from_thicknesses(name or path.stem, values, thicknesses,
+        s = from_thicknesses(name or path.stem, values, thicknesses, name_in_file=name or "",
                              x=easting if placed else None, y=northing if placed else None,
                              elevation=elevation, source=fname)
         return SoundingFile([s], notes=notes)

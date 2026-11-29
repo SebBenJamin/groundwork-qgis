@@ -49,7 +49,7 @@ def test_three_soundings_make_a_point_and_a_layer_table(qgis_app, tmp_path):
     assert ids == ["A", "A (2)", "B"]
     names, rows, srs = _rows(gpkg, points)
     assert names == ["id", "name", "method", "line", "elevation", "doi", "doi_conservative",
-                     "residual", "source"]
+                     "residual", "source", "name_in_file"]
     assert [r["id"] for r in rows] == ids and [r["name"] for r in rows] == ["A", "A", "B"]
     assert [r["xy"] for r in rows] == xy
     assert srs.GetAuthorityCode(None) == "25832"
@@ -170,3 +170,33 @@ def test_a_failing_first_write_leaves_no_file(qgis_app, tmp_path, monkeypatch):
         soundings_table.write_soundings(gpkg, _three(), [(0.0, 0.0)] * 3, [None] * 3, "tem",
                                         "NOT:A-CRS")
     assert not gpkg.exists()
+
+
+def test_the_name_in_the_file_is_kept_beside_the_shown_name(qgis_app, tmp_path):
+    from groundwork_geophysics.store.soundings_table import write_soundings
+    gpkg = tmp_path / "p.gpkg"
+    soundings = [_sounding("VES 3", [0.0], [5.0], name_in_file="1"),
+                 _sounding("VES 4", [0.0], [6.0])]
+    points, _layers, _ids = write_soundings(gpkg, soundings, [(0.0, 0.0), (1.0, 0.0)],
+                                            [None, None], "ves", "EPSG:25832")
+    _names, rows, _srs = _rows(gpkg, points)
+    assert [(r["name"], r["name_in_file"]) for r in rows] == [("VES 3", "1"), ("VES 4", "")]
+
+
+def test_adding_to_a_table_written_before_the_name_in_file_adds_the_column(qgis_app,
+                                                                         tmp_path):
+    from osgeo import ogr
+
+    from groundwork_geophysics.store.soundings_table import write_soundings
+    gpkg = tmp_path / "p.gpkg"
+    points, layers, _ids = write_soundings(gpkg, _three(), [(0.0, 0.0), (1.0, 0.0),
+                                                           (2.0, 0.0)], [None] * 3, "tem",
+                                           "EPSG:25832")
+    ds = ogr.Open(str(gpkg), 1)                        # as an older version wrote it
+    ds.ExecuteSQL(f'ALTER TABLE "{points}" DROP COLUMN name_in_file')
+    ds = None
+    assert "name_in_file" not in _rows(gpkg, points)[0]
+    write_soundings(gpkg, [_sounding("C", [0.0], [3.0], name_in_file="c-1")], [(3.0, 0.0)],
+                    [None], "tem", "EPSG:25832", append_to=(points, layers))
+    _names, rows, _srs = _rows(gpkg, points)
+    assert [r["name_in_file"] for r in rows] == [None, None, None, "c-1"]

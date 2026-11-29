@@ -241,7 +241,7 @@ class WorkbenchXyzReader(SoundingReader):
 
         rows = csv.reader(data) if comma else (ln.split() for ln in data)
         width = len(cols)
-        tokens_kept, names, line_texts, skipped = [], [], [], []
+        tokens_kept, names, line_texts, skipped, given = [], [], [], [], []
         for row_no, (raw, tokens) in enumerate(zip(data, rows), start=1):
             if raw.lstrip().startswith("/"):
                 continue
@@ -251,6 +251,7 @@ class WorkbenchXyzReader(SoundingReader):
             name = (_field(tokens, i_name) or "").strip()
             if _number(name) is not None and _is_dummy(_number(name), dummy):
                 name = ""
+            in_file = name
             if not name:
                 record = _text(_field(tokens, i_record), dummy) or str(row_no)
                 name = f"{line}/{record}" if line else record
@@ -262,6 +263,7 @@ class WorkbenchXyzReader(SoundingReader):
                 continue
             tokens_kept.append([tokens[i] for i in numeric])
             names.append(name)
+            given.append(in_file)
             line_texts.append(line)
 
         a, misfit = _floats(tokens_kept, len(numeric))
@@ -294,5 +296,5 @@ class WorkbenchXyzReader(SoundingReader):
             kw = {k: (float(extras[i, j]) if np.isfinite(extras[i, j]) else None)
                   for j, k in enumerate(scalar_names)}
             soundings.append(Sounding(name, tops[i], values[i], line=line_texts[i], crs=crs,
-                                      source=fname, **kw))
+                                      source=fname, name_in_file=given[i], **kw))
         return SoundingFile(soundings, method=method, crs=crs, skipped=skipped, notes=notes)

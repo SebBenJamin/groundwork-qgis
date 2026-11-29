@@ -74,5 +74,5 @@ class Ipi2WinResReader(SoundingReader):
             raise ValueError(f"{fname}: not an IPI2Win result this reader knows")
         name, values, thicknesses, error = parsed
         s = from_thicknesses(name or path.stem, values, thicknesses, residual=error,
-                             source=fname)
+                             source=fname, name_in_file=name or "")
         return SoundingFile([s], method="ves")
