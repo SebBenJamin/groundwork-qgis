@@ -498,3 +498,37 @@ def test_two_thousand_of_ten_thousand_soundings_gather_quickly(two_thousand_of_t
     assert len(pts) == 2000 and dt < 5.0
     assert pts[0].label == "S1" and pts[-1].label == "S2000"
     assert all(len(p.tops) == 30 for p in pts)
+
+
+def test_the_soundings_near_lines_are_found_from_the_points_alone(gatherer_with, line_profile):
+    # Show in 3D asks every profile whether its section shows soundings: only the point
+    # layer is read, once for all profiles, each entry by its own search distance
+    from groundwork_geophysics.core.model import Profile
+    g, points, table = gatherer_with(distance=45.0)
+    other = Profile("p2", "P2", np.array([[0.0, 70.0], [100.0, 70.0]]), AUTH)
+    far = Profile("p3", "P3", np.array([[0.0, 900.0], [100.0, 900.0]]), AUTH)
+    asked = []
+    real = table.getFeatures
+    table.getFeatures = lambda *a: asked.append(a) or real(*a)
+    requests = []
+    real_points = points.getFeatures
+    points.getFeatures = lambda *a: requests.append(a) or real_points(*a)
+    g._band = lambda *a, **k: asked.append("band") or []
+    keys = g.sounding_keys([line_profile, other, far])
+    assert {k: sorted(v) for k, v in keys.items()} == {
+        "p1": [(points.id(), "a"), (points.id(), "b")],
+        "p2": [(points.id(), "a"), (points.id(), "c")], "p3": []}
+    assert asked == [] and len(requests) == 1
+
+
+def test_profiles_showing_soundings_take_the_light_path_before_a_gather(store_with_model):
+    from groundwork_geophysics.section.data import SectionDataProvider
+    st, p, _ = store_with_model
+    provider = SectionDataProvider(st)
+    gathered = []
+    provider.context_source = lambda profile: gathered.append(profile.id)
+    provider.sounding_source = lambda profiles: {q.id: [("L1", "S1")] for q in profiles}
+    assert provider.profiles_showing_soundings([p.id, "no such"]) == {p.id}
+    assert gathered == []
+    provider.set_boreholes_hidden(p.id, [("L1", "S1")], True)
+    assert provider.profiles_showing_soundings([p.id]) == set()

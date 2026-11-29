@@ -347,6 +347,29 @@ class ContextGatherer:
                               for (f, _xy), _so in _project(p.chainage.xy, found, pad)]
         return out
 
+    def sounding_keys(self, profiles: list[Profile]) -> dict[str, list]:
+        """Per profile id: ``borehole_key`` of each sounding within its entry's search
+        distance of the line (None for one without an id), read from the point layers alone
+        (no layer tables, DEM, strips or crossing lines), one request per entry for all
+        ``profiles``: the light path ``borehole_keys`` is for boreholes."""
+        out: dict[str, list] = {p.id: [] for p in profiles}
+        if not profiles:
+            return out
+        xy_all = np.vstack([p.chainage.xy for p in profiles])
+        for sd in read_settings(self._project).soundings:
+            def found_near(sd=sd):
+                layer = self._vector(sd.layer_id, "point", (sd.id_field,))
+                pad = sd.distance
+                box = QgsRectangle(xy_all[:, 0].min() - pad, xy_all[:, 1].min() - pad,
+                                   xy_all[:, 0].max() + pad, xy_all[:, 1].max() + pad)
+                return self._point_features(layer, box, (sd.id_field,))
+            found = self._try(sd.layer_id, "sounding layer", found_near) or []
+            for p in profiles:
+                out[p.id] += [(sd.layer_id, _id_text(f[sd.id_field]))
+                              if sd.id_field and _id_text(f[sd.id_field]) else None
+                              for (f, _xy), _so in _project(p.chainage.xy, found, sd.distance)]
+        return out
+
     def close(self) -> None:
         self._closed = True
         self._timer.stop()

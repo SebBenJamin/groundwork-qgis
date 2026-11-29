@@ -841,6 +841,8 @@ class SectionDataProvider:
         #: an id)}, read from the borehole layers alone (``ContextGatherer.borehole_keys``);
         #: None: the whole context is gathered instead
         self.borehole_source: Callable[[list], dict] | None = None
+        #: the same for soundings, from the point layers alone (``sounding_keys``)
+        self.sounding_source: Callable[[list], dict] | None = None
         self._styles: dict[str, LayerStyle] = dict(styles or {})
         self._failed: set[tuple] = set()        # (dataset id, key) of failed background reads
         self._shown_meshes: dict = {}      # (dataset, read, shown) -> (read mesh, shown mesh)
@@ -1871,16 +1873,27 @@ class SectionDataProvider:
 
     def profiles_showing_soundings(self, profile_ids) -> set[str]:
         """Those of ``profile_ids`` whose section draws a sounding: near the line and not
-        hidden there (a local section draws them too)."""
-        out = set()
+        hidden there (a local section draws them too). A profile whose context is not
+        gathered yet is answered from the point layers alone (``sounding_source``), all such
+        profiles in one go, as ``profiles_showing_boreholes`` does."""
+        out, light = set(), []
         for pid in profile_ids:
             profile = self._profile(pid)
             if profile is None:
+                continue
+            if self.sounding_source is not None and not self._gathered.has(pid):
+                light.append(profile)
                 continue
             hidden = self.hidden_keys(pid)
             if any(p.kind == "sounding" and borehole_key(p) not in hidden
                    for p in self._items(profile).points):
                 out.add(pid)
+        if light:
+            keys = self.sounding_source(light)
+            for profile in light:
+                hidden = self.hidden_keys(profile.id)
+                if any(k is None or k not in hidden for k in keys.get(profile.id, [])):
+                    out.add(profile.id)
         return out
 
     def drawn_context(self, profile_id: str, include_hidden: bool = False
