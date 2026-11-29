@@ -824,7 +824,7 @@ def test_ticking_the_sounding_curve_draws_it_on_the_section(fake_dock, qgis_app)
     write_settings(prj, ContextSettings(soundings=[SoundingSetting(
         "S1", log_layer_id="tab", value_field="rho", method="tem")]))
     sent = []
-    fake_dock.provider.set_sounding_views = lambda views: sent.append(views)
+    fake_dock.provider.set_sounding_views = lambda views, redraw=True: sent.append(views)
     v = _fresh(fake_dock, qgis_app, pid=_with_soundings(fake_dock))
     try:
         v.curve_check(SOUNDING_KEY).setChecked(True)
@@ -835,3 +835,117 @@ def test_ticking_the_sounding_curve_draws_it_on_the_section(fake_dock, qgis_app)
         del fake_dock.provider.set_sounding_views
         v.close()
         v.deleteLater()
+
+
+# -- review round 1 ----------------------------------------------------------------------------
+def test_after_opening_on_a_framed_sounding_the_viewer_follows_the_section(fake_dock,
+                                                                          qgis_app):
+    pid = _with_soundings(fake_dock, n=500, step=2.0)
+    fake_dock.stretch = (100.0, 120.0)
+    v = _fresh(fake_dock, qgis_app, pid=pid)
+    try:
+        v.show_profile(pid, (0, "T400"), "sounding")             # a click: opens on it
+        assert all(780.0 <= p.s <= 820.0 for p in v.columns)
+        fake_dock.stretch = (300.0, 330.0)                         # then the section pans
+        fake_dock.section_view_changed.emit()
+        assert [p.s for p in v.columns] == [300.0 + 2 * i for i in range(16)]
+        v.refresh()                                                # a data change: still
+        assert [p.s for p in v.columns][0] == 300.0
+    finally:
+        fake_dock.stretch = None
+        v.close()
+        v.deleteLater()
+
+
+def test_a_towed_line_without_a_section_view_shows_the_limit_with_a_note(fake_dock,
+                                                                         qgis_app):
+    from groundwork_geophysics.section.borehole_viewer import SOUNDING_LIMIT
+    pid = _with_soundings(fake_dock, n=500, step=2.0)
+    v = _fresh(fake_dock, qgis_app, pid=pid)
+    try:
+        assert len(v.columns) == SOUNDING_LIMIT and v.columns[0].s == 0.0
+        v.canvas.render_image()
+        assert "Showing 60 of the 500 soundings on this profile." in v.status.text()
+        v.show_profile(pid, (0, "T300"), "sounding")
+        assert any(p.label == "T300" for p in v.columns) and len(v.columns) == 60
+    finally:
+        v.close()
+        v.deleteLater()
+
+
+def test_many_labels_left_out_are_counted(fake_dock, qgis_app):
+    pid = _with_soundings(fake_dock, n=500, step=2.0)
+    fake_dock.stretch = (0.0, 118.0)                               # 60 columns, little room
+    v = _fresh(fake_dock, qgis_app, pid=pid, options={"mode": "true", "axis": "elevation",
+                                                       "labels": {"name": True,
+                                                                  "elevation": True}})
+    try:
+        v.resize(700, 500)
+        v.canvas.render_image((600, 400))
+        dropped = v.canvas.dropped_labels
+        assert len(dropped) > 10
+        assert f"{len(dropped)} labels left out for want of room (hover a column)" \
+            in v.status.text()
+        assert "Labels left out:" not in v.status.text()
+    finally:
+        fake_dock.stretch = None
+        v.close()
+        v.deleteLater()
+
+
+def test_the_status_line_never_resizes_the_canvas(viewer):
+    from qgis.PyQt.QtWidgets import QSizePolicy
+    assert viewer.status.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Ignored
+    height = viewer.status.height()
+    viewer.show_readout(["a very long readout " * 30])
+    assert viewer.status.height() == height and "a very long" in viewer.status.toolTip()
+
+
+def _soundings_only(prj, **kw):
+    from groundwork_geophysics.core.context_settings import ContextSettings, SoundingSetting
+    from groundwork_geophysics.ui.context_dialog import write_settings
+    write_settings(prj, ContextSettings(soundings=[SoundingSetting(
+        "S1", log_layer_id="tab", value_field="rho", method="tem", **kw)]))
+
+
+def test_column_opacity_and_layer_text_reach_the_soundings_entries(fake_dock, qgis_app):
+    from qgis.core import QgsProject
+
+    from groundwork_geophysics.ui.context_dialog import read_settings, write_settings
+    from groundwork_geophysics.core.context_settings import ContextSettings
+    prj = QgsProject.instance()
+    _soundings_only(prj)
+    sent = []
+    fake_dock.provider.set_sounding_views = lambda views, redraw=True: sent.append(views)
+    pid = _with_soundings(fake_dock, n=5)
+    v = _fresh(fake_dock, qgis_app, pid=pid)
+    try:
+        v.show_check["text"].setChecked(True)
+        v.column_spin.setValue(22)
+        v.opacity_spin.setValue(0.7)
+        s = read_settings(prj).soundings[0]
+        assert (s.layer_text, s.column_px, s.opacity) == (True, 22, pytest.approx(0.7))
+        assert sent[-1][0].layer_text and sent[-1][0].column_px == 22   # the section's look
+        v.refresh()                                                # kept across a refresh
+        assert v.show_check["text"].isChecked() and v.column_spin.value() == 22
+    finally:
+        write_settings(prj, ContextSettings())
+        del fake_dock.provider.set_sounding_views
+        v.close()
+        v.deleteLater()
+
+
+def test_a_ticked_layer_text_shows_on_the_sections_sounding_columns(qgis_app):
+    """The patched look reaches the cached context the section draws from."""
+    from groundwork_geophysics.core.context import ContextItems
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    from groundwork_geophysics.section.context_cache import GatheredContext
+    from groundwork_geophysics.section.context_render_points import section_options
+    cache = GatheredContext()
+    cache.source = lambda profile: ContextItems(points=[_snd(5.0, "S0")],
+                                                sounding_views={0: SoundingSetting("S1")})
+    profile = _Profile("p", "P")
+    items = cache.items(profile)
+    cache.set_sounding_views({0: SoundingSetting("S1", layer_text=True, column_px=22)})
+    opts = section_options(None, cache.items(profile), items.points[0])
+    assert opts.layer_text and opts.width_px == 22

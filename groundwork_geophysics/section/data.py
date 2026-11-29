@@ -901,11 +901,12 @@ class SectionDataProvider:
         self._gathered.set_borehole_views(views)
         self.notify_redraw()
 
-    def set_sounding_views(self, views: dict) -> None:
-        """Only the soundings' look changed (the viewer ticked a sounding curve onto the
-        section): patch the cached context and redraw."""
+    def set_sounding_views(self, views: dict, redraw: bool = True) -> None:
+        """Only the soundings' look changed (the viewer's column, opacity, layer text or a
+        curve ticked onto the section): patch the cached context and (``redraw``) redraw."""
         self._gathered.set_sounding_views(views)
-        self.notify_redraw()
+        if redraw:
+            self.notify_redraw()
 
     def notify_redraw(self, ties: bool = False) -> None:
         """Only what is drawn changed (a style, the interpretation): keep the gathered

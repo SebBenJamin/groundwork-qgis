@@ -150,7 +150,7 @@ def default_scale(values) -> ColorScale:
 
 def sounding_colours(setting, layers, renderer, values=()) -> Callable[[float], QColor]:
     """The colour of a resistivity in a sounding entry's columns. "section": the scale of
-    the entry's visible fill, else of the first visible resistivity layer; without one, and
+    the entry's visible fill, else of the topmost visible resistivity layer; without one, and
     for "style", the layer table's renderer (a ``QgsFeatureRenderer`` or its
     ``RendererColours``): a graduated one by value, any other its first symbol's colour;
     without a usable renderer the default resistivity scale over ``values`` (the gathered

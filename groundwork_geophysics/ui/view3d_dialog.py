@@ -20,7 +20,8 @@ from .view3d_layers import (Choice, auto_borehole_width, auto_station_size, in_3
 
 TITLE = "Show in 3D"
 INTRO = ("Tick what to show in the 3D view and choose how each model stands there: models "
-         "as curtains under their profile, boreholes as columns at their position.")
+         "as curtains under their profile, boreholes and soundings as columns at their "
+         "position.")
 HEADERS = ("Show", "Show As")
 BOREHOLES = "Boreholes"
 BOREHOLES_TIP = "The boreholes this profile's section shows, at their map position"

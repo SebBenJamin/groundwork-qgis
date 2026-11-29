@@ -206,3 +206,17 @@ def test_a_plate_with_soundings_renders_and_its_legend_names_their_resistivity(p
     layout = create_or_update_plate(prj, st, prov, plate)
     assert not any("Resistivity" in label for label, _ in
                    layout.itemById("wb_legend_boreholes").rows())
+
+
+def test_the_legend_heading_names_soundings(plate_env):
+    from groundwork_geophysics.core.plates import FrameLook, FrameSpec, PlateSpec
+    from groundwork_geophysics.plates.build import create_or_update_plate
+    st, p, prov, prj = plate_env
+    plate = PlateSpec("pl8", "8", "Soundings", "A4_landscape",
+                      [FrameSpec("f1", p.id, FrameLook())])
+    layout = create_or_update_plate(prj, st, prov, plate)
+    title = layout.itemById("wb_legend_boreholes_title")
+    assert title.text() == "Soundings"
+    title.setText("Profile columns")                               # the user's own words
+    create_or_update_plate(prj, st, prov, plate)
+    assert title.text() == "Profile columns"

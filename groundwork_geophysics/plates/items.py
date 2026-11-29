@@ -406,6 +406,13 @@ def sounding_rows(points, views: dict, looks: dict) -> list[tuple[str, object]]:
     return out
 
 
+def sounding_row(symbol) -> bool:
+    """A legend row of ``sounding_rows`` (a heading, a colour or a ramp), not a borehole
+    class or curve."""
+    from ..core.colors import ColorScale
+    return symbol is None or isinstance(symbol, (QColor, ColorScale))
+
+
 def _swatch(painter, rect: QRectF, colours) -> None:
     """A legend swatch: one ``QColor``, or a ``ColorScale`` as a ramp from its low end
     (left) to its high end (right)."""

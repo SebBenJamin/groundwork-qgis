@@ -468,6 +468,25 @@ def _write_text(label, text: str) -> bool:
     return False
 
 
+TEMPLATE_LEGEND_TITLE = "Boreholes"        # the templates' own text over the borehole legend
+
+
+def _update_legend_title(label, legend) -> None:
+    """The heading over the borehole legend names what it lists: "Boreholes", "Soundings"
+    or "Boreholes and soundings" (a user's own text is kept)."""
+    if not isinstance(label, QgsLayoutItemLabel):
+        return
+    from .items import sounding_row
+    rows = legend.rows()
+    soundings = any(sounding_row(symbol) for _label, symbol in rows)
+    boreholes = any(not sounding_row(symbol) for _label, symbol in rows)
+    text = "Boreholes and soundings" if soundings and boreholes else \
+        "Soundings" if soundings else TEMPLATE_LEGEND_TITLE
+    if label.customProperty(WRITTEN) is None and label.text() == TEMPLATE_LEGEND_TITLE:
+        label.setCustomProperty(WRITTEN, TEMPLATE_LEGEND_TITLE)    # the template's, not an edit
+    _write_text(label, text)
+
+
 def _went_stale(label, text: str) -> bool:
     """A kept edit whose plugin text has changed since the plugin last wrote it."""
     last = label.customProperty(WRITTEN)
@@ -734,6 +753,7 @@ def _build_plate(project, store, provider, plate) -> QgsPrintLayout:
     if bl is not None and hasattr(bl, "frame_ids"):
         bl.frame_ids = [f.frame_id for f in plate.frames if f.look.boreholes]
         bl.refresh()
+        _update_legend_title(layout.itemById("wb_legend_boreholes_title"), bl)
     stale = []
     notes = layout.itemById("wb_field_notes")
     if isinstance(notes, QgsLayoutItemLabel):

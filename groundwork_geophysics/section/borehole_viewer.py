@@ -55,6 +55,8 @@ SHOW = (("lithology", "Lithology", True), ("text", "Layer text", False),
 SOUNDING_LIMIT = 60
 DROPPED_NAMED = 10           # more labels left out than this are counted, not listed
 IN_VIEW = "Showing the {shown} soundings in view of the section ({total} on this profile)."
+SOME_SHOWN = "Showing {shown} of the {total} soundings on this profile."
+HIDDEN_LONGEST = "Hidden boreholes and soundings"
 NO_SOUNDINGS_SHOWN = ("This profile has soundings but no boreholes nearby. Tick Show › "
                       "Soundings to see them here.")
 NONE_IN_VIEW = ("None of the {total} soundings on this profile lies in view of the section. "
@@ -501,6 +503,7 @@ class BoreholeViewer(QWidget):
         self.columns: list = []             # boreholes and shown soundings, by chainage
         self._all_soundings: list = []
         self.in_view_note = ""
+        self._frame_once = False            # show_profile: the framed sounding sets the view
         self.topo = None
         self.mode, self.axis = "true", "elevation"
         self._curve_checks: dict[str, QCheckBox] = {}
@@ -576,11 +579,11 @@ class BoreholeViewer(QWidget):
         font_row.addWidget(self.font_button, 1)
         label_layout.addLayout(font_row)
         side.addWidget(label_box)
-        # how the section draws the columns: written to the borehole entries, so the
+        # how the section draws the columns: written to the borehole and soundings entries, so the
         # section follows (with layer text and the curves ticked above)
         section_box = QGroupBox("On the section")
-        section_box.setToolTip("Applies to every borehole entry; layer text and ticked curves "
-                               "are drawn on the section too")
+        section_box.setToolTip("Applies to every borehole and soundings entry; layer text and "
+                               "ticked curves are drawn on the section too")
         section_form = QFormLayout(section_box)
         self.column_spin = QSpinBox()
         self.column_spin.setRange(*COLUMN_PX_RANGE)
@@ -601,11 +604,17 @@ class BoreholeViewer(QWidget):
         # as wide as its content needs (never cut off, no sideways scrolling); it scrolls
         # only up and down
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._side = (scroll, panel)
-        self._fit_side()
+        # as wide as its longest texts: "Hidden boreholes and soundings" must not widen
+        # the column (and shrink the canvas) when a profile with soundings opens
+        hidden_box = self.show_check["hidden"]
+        hidden_box.setText(HIDDEN_LONGEST)
+        scroll.setMinimumWidth(panel.minimumSizeHint().width()
+                               + scroll.verticalScrollBar().sizeHint().width() + 4)
+        hidden_box.setText("Hidden boreholes")
 
         self.canvas = BoreholeCanvas(self)
-        self.status = QLabel("")
+        from .dock import _Readout
+        self.status = _Readout(2)             # never resizes the canvas; tooltip: all of it
         self.status.setWordWrap(True)
         middle = QHBoxLayout()
         middle.addWidget(scroll)
@@ -641,12 +650,6 @@ class BoreholeViewer(QWidget):
         else:
             self.resize(1000, 640)
 
-    def _fit_side(self) -> None:
-        """The settings column as wide as its content (its texts can change)."""
-        scroll, panel = self._side
-        scroll.setMinimumWidth(panel.minimumSizeHint().width()
-                               + scroll.verticalScrollBar().sizeHint().width() + 4)
-
     # -- content -------------------------------------------------------------------------------
     def surface_at(self, s: float) -> float | None:
         if self.topo is None or len(self.topo[0]) == 0:
@@ -662,7 +665,11 @@ class BoreholeViewer(QWidget):
         profile = self.dock.current_profile()
         self.profile_name = profile.name if profile is not None and \
             profile.id == profile_id else (profile_id or "")
-        self._pull()
+        self._frame_once = True               # a towed line: open on the framed sounding,
+        try:                                  # then follow the section
+            self._pull()
+        finally:
+            self._frame_once = False
         self.setWindowTitle(f"Boreholes – {self.profile_name}")
         self._redraw()
 
@@ -700,20 +707,22 @@ class BoreholeViewer(QWidget):
         self.show_check["hidden"].setText(
             "Hidden " + hidden_words(bool(self.boreholes) or not soundings,
                                      bool(soundings)).lower())
-        self._fit_side()
         self._pick_soundings()
         self._sync_look()
 
     # -- soundings -----------------------------------------------------------------------------
     def _pick_soundings(self) -> None:
         """The soundings to show: all of them, or of a towed line (more than
-        ``SOUNDING_LIMIT``) those within the stretch the section shows (a framed one outside
-        it moves the stretch onto it); none with Show › Soundings off."""
+        ``SOUNDING_LIMIT``) those within the stretch the section shows (when the viewer
+        opens on a framed one outside it, the stretch moves onto it that once); without a
+        stretch the ``SOUNDING_LIMIT`` nearest the framed one or the line's start. None with
+        Show › Soundings off."""
         every = self._all_soundings if self.show_check["soundings"].isChecked() else []
         self.in_view_note = ""
         if len(every) > SOUNDING_LIMIT:
             stretch = self._section_stretch()
-            framed = next((p for p in every if self.is_highlight(p)), None)
+            framed = next((p for p in every if self.is_highlight(p)), None) \
+                if self._frame_once else None
             if stretch is not None and framed is not None and \
                     not stretch[0] <= framed.s <= stretch[1]:
                 half = (stretch[1] - stretch[0]) / 2
@@ -722,6 +731,12 @@ class BoreholeViewer(QWidget):
                 every = [p for p in every if stretch[0] <= p.s <= stretch[1]]
                 self.in_view_note = IN_VIEW.format(shown=_count(len(every)),
                                                    total=_count(self.sounding_total))
+            else:                             # no section view to follow
+                centre = framed.s if framed is not None else every[0].s
+                near = sorted(every, key=lambda p: abs(p.s - centre))[:SOUNDING_LIMIT]
+                every = sorted(near, key=lambda p: p.s)
+                self.in_view_note = SOME_SHOWN.format(shown=_count(len(every)),
+                                                      total=_count(self.sounding_total))
         self.soundings = every
         self.columns = sorted(self.boreholes + self.soundings, key=lambda p: p.s)
 
@@ -761,30 +776,30 @@ class BoreholeViewer(QWidget):
             keys = list(keys)
             sounding_keys = {borehole_key(p) for p in self._all_soundings}
             n_s = sum(1 for k in keys if k in sounding_keys)
-            what = " and ".join(w for w, n in (("borehole(s)", len(keys) - n_s),
-                                               ("sounding(s)", n_s)) if n)
-            message = (f"{len(keys)} {what} hidden in this section" if hidden
-                       else f"{len(keys)} {what} shown again")
+            what = " and ".join(f"{n} {one if n == 1 else many}" for n, one, many in (
+                (len(keys) - n_s, "borehole", "boreholes"), (n_s, "sounding", "soundings"))
+                if n)
+            message = (f"{what} hidden in this section" if hidden else f"{what} shown again")
             from .dock import hidden_words
             self.dock._set_hidden(keys, hidden, message,
                                   what=hidden_words(len(keys) > n_s, n_s > 0).lower())
 
-    # -- the look shared with the section (kept in the borehole entries) ------------------
+    # -- the look shared with the section (kept in the borehole and soundings entries) -------
     def _entries(self):
         from ..ui.context_dialog import read_settings
         return read_settings(self.project)
 
     def _sync_look(self) -> None:
-        """Switches from the borehole entries (the section's settings)."""
+        """Switches from the borehole and soundings entries (the section's settings)."""
         settings = self._entries()
         self._syncing = True
         try:
-            entries = settings.boreholes
-            self.show_check["text"].setChecked(any(b.layer_text for b in entries))
+            entries = list(settings.boreholes) + list(settings.soundings)
+            self.show_check["text"].setChecked(any(e.layer_text for e in entries))
             if entries:
                 self.column_spin.setValue(int(entries[0].column_px))
                 self.opacity_spin.setValue(float(entries[0].opacity))
-            self._rebuild_curves({k for b in entries for k in b.section_curves}
+            self._rebuild_curves({k for b in settings.boreholes for k in b.section_curves}
                                  | {sounding_curve_key(s) for s in settings.soundings if s.curve})
         finally:
             self._syncing = False
@@ -806,16 +821,19 @@ class BoreholeViewer(QWidget):
             b.opacity = round(self.opacity_spin.value(), 2)
             b.section_curves = [k for k in b.section_curves if k not in shown] + [
                 k for k in chosen if k.startswith(prefixes)]
-        ticked = []                               # a sounding's curve onto the section
-        for s in settings.soundings:
+        for s in settings.soundings:              # the same look, and a curve onto the section
             key = sounding_curve_key(s)
-            if key in shown and s.curve != (key in chosen):
+            s.layer_text = self.show_check["text"].isChecked()
+            s.column_px = self.column_spin.value()
+            s.opacity = round(self.opacity_spin.value(), 2)
+            if key in shown:
                 s.curve = key in chosen
-                ticked.append(s)
         write_settings(self.project, settings)
+        if settings.soundings and hasattr(self.dock.provider, "set_sounding_views"):
+            # patched first, without a redraw: the boreholes' patch below redraws once
+            self.dock.provider.set_sounding_views(dict(enumerate(settings.soundings)),
+                                                  redraw=False)
         self.dock.provider.set_borehole_views(borehole_views(settings))
-        if ticked and hasattr(self.dock.provider, "set_sounding_views"):
-            self.dock.provider.set_sounding_views(dict(enumerate(settings.soundings)))
         self._redraw(refit=False)
 
     def curve_check(self, key: str):
