@@ -1,0 +1,262 @@
+"""TEM/VES soundings: layered 1D resistivity models as records, and the geometry of their
+columns and of the fill between them (no QGIS/Qt).
+
+Depths are metres below the sounding's top; resistivity is in ohm.m. The last layer is
+open: it has no bottom (``nan``) until a drawing decides where it ends (``draw_bottom``).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .section_mesh import SectionMesh
+
+METHODS = (("TEM", "tem"), ("VES", "ves"))
+DOUBLE_TOL = 0.01       # metres: columns closer than this along the line stand at one place
+
+
+@dataclass(frozen=True, eq=False)
+class Sounding:
+    """One sounding's layered model: ``tops`` (ascending, ``tops[0] == 0``) and one
+    resistivity per layer in ``values``. Position, height and DOI are optional."""
+    name: str
+    tops: np.ndarray
+    values: np.ndarray
+    line: str = ""
+    x: float | None = None
+    y: float | None = None
+    crs: str = ""                           # authid, "" when unknown
+    elevation: float | None = None
+    doi: float | None = None                # the depth of investigation (DOI_STANDARD)
+    doi_conservative: float | None = None   # stored only
+    residual: float | None = None
+    source: str = ""
+
+    def __post_init__(self):
+        object.__setattr__(self, "tops", np.asarray(self.tops, dtype=float).ravel())
+        object.__setattr__(self, "values", np.asarray(self.values, dtype=float).ravel())
+
+    @property
+    def bottoms(self) -> np.ndarray:
+        """Each layer's bottom depth: the next layer's top, ``nan`` for the open last layer."""
+        return np.r_[self.tops[1:], np.nan] if len(self.tops) else np.empty(0)
+
+
+def from_thicknesses(name: str, values, thicknesses, **kw) -> Sounding:
+    """A sounding from n resistivities and the n - 1 thicknesses of the closed layers."""
+    tops = np.r_[0.0, np.cumsum(np.asarray(thicknesses, dtype=float).ravel())]
+    return Sounding(name, tops, np.asarray(values, dtype=float), **kw)
+
+
+def _problem(tops: np.ndarray, values: np.ndarray) -> str | None:
+    if not len(tops) or not len(values):
+        return "no layers"
+    if len(values) < len(tops) or not np.isfinite(values).all():
+        return "a resistivity is missing"
+    if (values <= 0).any():
+        return "a resistivity is zero or negative"
+    if len(values) > len(tops) or not np.isfinite(tops).all() or (np.diff(tops) <= 0).any():
+        return "the layer depths do not increase"
+    return None
+
+
+def problem(s: Sounding) -> str | None:
+    """The plain reason ``s`` cannot be used, else None."""
+    return _problem(s.tops, s.values)
+
+
+def method_label(code: str) -> str:
+    """The method's name for a stored code: "tem" -> "TEM", "" -> "Sounding", other text
+    as typed."""
+    text = (code or "").strip()
+    if not text:
+        return "Sounding"
+    return {c: label for label, c in METHODS}.get(text.casefold(), text)
+
+
+def _auto_bottom(tops: np.ndarray) -> float:
+    last = float(tops[-1]) if len(tops) else 0.0
+    return last * 1.25 if last > 0 else 10.0
+
+
+def draw_bottom(tops, doi: float | None, mode: str = "doi", depth: float | None = None) -> float:
+    """Where the open last layer ends when drawn: a typed ``depth`` ("depth" mode), else the
+    DOI ("doi" mode, or a typed depth that does not reach below the last top), each only
+    when below the last top; otherwise Auto: the last top x 1.25 (10 m when it is 0)."""
+    tops = np.asarray(tops, dtype=float)
+    last = float(tops[-1]) if len(tops) else 0.0
+    if mode == "depth" and depth is not None and np.isfinite(depth) and depth > last:
+        return float(depth)
+    if mode in ("doi", "depth") and doi is not None and np.isfinite(doi) and doi > last:
+        return float(doi)
+    return _auto_bottom(tops)
+
+
+def _layer_bottoms(tops: np.ndarray, bottom: float) -> np.ndarray:
+    return np.r_[tops[1:], bottom]
+
+
+def step_curve(tops, values, bottom: float) -> tuple[np.ndarray, np.ndarray]:
+    """``(depths, values)`` of length 2n, each layer's top then bottom, for a curve track."""
+    tops, values = np.asarray(tops, dtype=float), np.asarray(values, dtype=float)
+    depth = np.column_stack([tops, _layer_bottoms(tops, bottom)]).ravel()
+    return depth, np.repeat(values, 2)
+
+
+def layer_at(tops, bottom: float, depth: float) -> int | None:
+    """Index of the layer at ``depth`` (a boundary belongs to the layer below it; the
+    bottom to the last layer), None above the top or below ``bottom``."""
+    tops = np.asarray(tops, dtype=float)
+    if not len(tops) or not (tops[0] <= depth <= bottom):
+        return None
+    return int(np.searchsorted(tops, depth, "right")) - 1
+
+
+def plain_name(text: str) -> str:
+    """``text`` casefolded, with everything but letters and digits dropped."""
+    return "".join(ch for ch in (text or "").casefold() if ch.isalnum())
+
+
+def match_names(names: list[str], candidates: list[str]) -> list[int | None]:
+    """Per name, the index of the one candidate with the same ``plain_name``; None when no
+    candidate or more than one fits."""
+    where: dict[str, list[int]] = {}
+    for i, c in enumerate(candidates):
+        where.setdefault(plain_name(c), []).append(i)
+    out: list[int | None] = []
+    for n in names:
+        key = plain_name(n)
+        hits = where.get(key, []) if key else []
+        out.append(hits[0] if len(hits) == 1 else None)
+    return out
+
+
+def unique_ids(names: list[str]) -> list[str]:
+    """The names as ids: a repeat gets " (2)", " (3)", ...; an empty name becomes
+    "Sounding 1", "Sounding 2", ... ."""
+    used: set[str] = set()
+    seen: dict[str, int] = {}
+    unnamed = 0
+    out = []
+    for raw in names:
+        name = (raw or "").strip()
+        if name:
+            k = seen.get(name, 0) + 1
+            uid = name if k == 1 else f"{name} ({k})"
+            while uid in used:
+                k += 1
+                uid = f"{name} ({k})"
+            seen[name] = k
+        else:
+            unnamed += 1
+            uid = f"Sounding {unnamed}"
+            while uid in used:
+                unnamed += 1
+                uid = f"Sounding {unnamed}"
+        used.add(uid)
+        out.append(uid)
+    return out
+
+
+@dataclass(frozen=True, eq=False)
+class FillColumn:
+    """One sounding as placed on a section: at distance ``s`` along the line, ``offset``
+    away from it, its top at height ``z_top``; ``bottom`` is where its open layer ends."""
+    s: float
+    offset: float
+    z_top: float
+    tops: np.ndarray
+    values: np.ndarray
+    bottom: float
+    doi: float | None
+
+
+def _median_spacing(s: np.ndarray) -> float:
+    d = np.diff(np.unique(np.asarray(s, dtype=float)))
+    return float(np.median(d)) if len(d) else 0.0
+
+
+def auto_gap(s: np.ndarray) -> float:
+    """The automatic join limit: 3 x the median spacing of the distinct ``s`` (0.0 for
+    fewer than two)."""
+    return 3.0 * _median_spacing(s)
+
+
+def _usable(c: FillColumn) -> bool:
+    tops, values = np.asarray(c.tops, dtype=float), np.asarray(c.values, dtype=float)
+    return (_problem(tops, values) is None and np.isfinite([c.s, c.z_top, c.bottom]).all()
+            and c.bottom > tops[-1])
+
+
+def _singles(columns: list[FillColumn]) -> list[FillColumn]:
+    """Columns sorted by s; of those within DOUBLE_TOL of each other only the one nearest
+    the line."""
+    ordered = sorted(columns, key=lambda c: c.s)
+    out: list[FillColumn] = []
+    group: list[FillColumn] = []
+    for c in ordered:
+        if group and c.s - group[-1].s > DOUBLE_TOL + 1e-9:
+            out.append(min(group, key=lambda g: abs(g.offset)))
+            group = []
+        group.append(c)
+    if group:
+        out.append(min(group, key=lambda g: abs(g.offset)))
+    return out
+
+
+def fill_mesh(columns: list[FillColumn], gap: float | None, quantity="resistivity",
+              unit="ohm.m") -> SectionMesh | None:
+    """The fill between sounding columns as a section mesh (z = elevation), None for fewer
+    than two usable columns.
+
+    Neighbours no farther apart than ``gap`` (None: ``auto_gap``) meet at their midpoint,
+    whose top is the mean of their two tops; a side without a joined neighbour reaches
+    min(gap, median spacing) / 2 out, with a flat top. Each layer is one quad per side, its
+    edges at constant depth below the top line. ``coverage`` is 1 above a column's DOI (or
+    everywhere when it has none) and 0 below; None when no column has a DOI."""
+    cols = _singles([c for c in columns if _usable(c)])
+    if len(cols) < 2:
+        return None
+    s = np.array([c.s for c in cols], dtype=float)
+    z = np.array([c.z_top for c in cols], dtype=float)
+    spacing = _median_spacing(s)
+    if gap is None:
+        gap = auto_gap(s)
+    reach = max(min(gap, spacing), 0.0) / 2.0
+    joined = np.diff(s) <= gap
+    mid_s, mid_z = 0.5 * (s[1:] + s[:-1]), 0.5 * (z[1:] + z[:-1])
+    left_s, left_z = s - reach, z.copy()
+    right_s, right_z = s + reach, z.copy()
+    left_s[1:][joined], left_z[1:][joined] = mid_s[joined], mid_z[joined]
+    right_s[:-1][joined], right_z[:-1][joined] = mid_s[joined], mid_z[joined]
+
+    n_layers = np.array([len(c.tops) for c in cols])
+    col = np.repeat(np.arange(len(cols)), n_layers)
+    d_top = np.concatenate([np.asarray(c.tops, dtype=float) for c in cols])
+    d_bot = np.concatenate([_layer_bottoms(np.asarray(c.tops, dtype=float), c.bottom)
+                            for c in cols])
+    vals = np.concatenate([np.asarray(c.values, dtype=float) for c in cols])
+    has_doi = [c.doi is not None and np.isfinite(c.doi) for c in cols]
+    doi = np.array([c.doi if ok else np.inf for c, ok in zip(cols, has_doi)], dtype=float)
+    cover = np.where(0.5 * (d_top + d_bot) < doi[col], 1.0, 0.0)
+
+    # left half (left edge -> column) and right half (column -> right edge) of every layer,
+    # cells ordered by column, then side, then layer
+    a_s = np.concatenate([left_s[col], s[col]])
+    a_z = np.concatenate([left_z[col], z[col]])
+    b_s = np.concatenate([s[col], right_s[col]])
+    b_z = np.concatenate([z[col], right_z[col]])
+    top, bot = np.tile(d_top, 2), np.tile(d_bot, 2)
+    order = np.argsort(np.r_[2 * col, 2 * col + 1], kind="stable")
+    keep = order[b_s[order] > a_s[order]]                  # no cells of zero width
+    if not len(keep):
+        return None
+    a_s, a_z, b_s, b_z, top, bot = (v[keep] for v in (a_s, a_z, b_s, b_z, top, bot))
+    verts = np.stack([np.column_stack([a_s, a_z - bot]), np.column_stack([b_s, b_z - bot]),
+                      np.column_stack([b_s, b_z - top]), np.column_stack([a_s, a_z - top])],
+                     axis=1).reshape(-1, 2)                # counter-clockwise, as core.cell_centres
+    cells = np.arange(len(verts)).reshape(-1, 4)
+    return SectionMesh(verts, cells, np.tile(vals, 2)[keep], quantity=quantity, unit=unit,
+                       coverage=np.tile(cover, 2)[keep] if any(has_doi) else None,
+                       coverage_cut=0.5)
