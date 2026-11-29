@@ -23,6 +23,8 @@ from ..ids import NAME
 COLOUR_BAR_TYPE = QgsLayoutItemRegistry.PluginItem + 4712
 BOREHOLE_LEGEND_TYPE = QgsLayoutItemRegistry.PluginItem + 4713
 STEPS = 96
+#: what the column legend says with nothing to list (the plate hides it then)
+EMPTY_LEGEND = "(no boreholes or soundings on this plate)"
 _metadata: list = []                    # keeps the registered metadata alive
 _provider = None                        # the section data provider (set by the plugin)
 #: every live plate item's Python object. A Python subclass of a QGIS item lives as long as
@@ -351,10 +353,31 @@ def sounding_heading(method: str) -> str:
     return f"{name} · Resistivity (Ω·m)"
 
 
+def lent_heading(method: str) -> str:
+    """"TEM soundings · coloured as the model (Ω·m)": columns a model's colour bar on the
+    plate explains."""
+    from ..core.soundings import method_label
+    name = f"{method_label(method)} soundings" if (method or "").strip() else "Soundings"
+    return f"{name} · coloured as the model (Ω·m)"
+
+
+def class_label(lo: float, hi: float) -> str:
+    """A resistivity class as the legend prints it: "18–32"; an open end as the import's
+    default style has them (from 0, or up to ``OPEN_TOP``): "below 18", "above 32"."""
+    from ..core.numbers import fmt_digits
+    from ..ui.soundings_import import OPEN_TOP
+    if lo <= 0 < hi < OPEN_TOP:
+        return f"below {fmt_digits(hi)}"
+    if hi >= OPEN_TOP and lo > 0:
+        return f"above {fmt_digits(lo)}"
+    return f"{fmt_digits(lo)}–{fmt_digits(hi)}"
+
+
 def lends_scale(setting, look, datasets) -> bool:
     """Whether a frame (its ``FrameLook``) shows a model whose colour scale the entry's
-    columns take, so that model's colour bar on the plate explains them
-    (``sounding_draw.section_scale``)."""
+    columns take, so that model's colour bar on the plate explains them: by the rule of
+    ``sounding_draw.section_scale`` (the entry's own fill, or any shown resistivity layer
+    that is not measured data, another entry's fill too)."""
     from ..core.dataset_types import FILL_KIND, READINGS_KINDS
     if setting.colour == "style":
         return False
@@ -365,7 +388,7 @@ def lends_scale(setting, look, datasets) -> bool:
             continue
         if d.kind == FILL_KIND and (d.reader_options or {}).get("layer_id") == setting.layer_id:
             return True
-        if d.kind != FILL_KIND and d.kind not in READINGS_KINDS and d.quantity == "resistivity":
+        if d.kind not in READINGS_KINDS and d.quantity == "resistivity":
             return True
     return False
 
@@ -395,8 +418,7 @@ def sounding_rows(points, views: dict, looks: dict) -> list[tuple[str, object]]:
         look = look if isinstance(look, RendererColours) else RendererColours()
         if look.ranges:
             out.append((heading, None))
-            out += [(f"{fmt_digits(lo)}–{fmt_digits(hi)}", QColor(*rgba))
-                    for lo, hi, rgba in look.ranges]
+            out += [(class_label(lo, hi), QColor(*rgba)) for lo, hi, rgba in look.ranges]
         elif look.colour is not None:
             out.append((heading, QColor(*look.colour)))
         else:                                   # the ramp, its ends named
@@ -471,6 +493,7 @@ class BoreholeLegendItem(QgsLayoutItem):
         by_entry: dict[int, list] = {}
         curves: list = []
         soundings, sounding_views, sounding_looks = [], {}, {}
+        lent: list[str] = []                    # headings of columns a colour bar explains
         for f in frames:
             if not provider.store_has_profile(f.profile_id):
                 continue
@@ -482,9 +505,13 @@ class BoreholeLegendItem(QgsLayoutItem):
                 elif p.kind == "sounding" and p.entry in ctx.sounding_views:
                     if datasets is None:
                         datasets = provider.store.datasets(f.profile_id)
-                    # columns coloured by a model shown here: that model's bar explains them
-                    if not lends_scale(ctx.sounding_views[p.entry], f.look, datasets):
+                    # columns coloured by a model shown here: that model's bar explains them,
+                    # the legend still names them
+                    setting = ctx.sounding_views[p.entry]
+                    if not lends_scale(setting, f.look, datasets):
                         soundings.append(p)
+                    elif lent_heading(setting.method) not in lent:
+                        lent.append(lent_heading(setting.method))
             if ctx is not None:
                 curves += curve_rows(ctx.points, ctx.borehole_views, ctx.curve_styles)
                 sounding_views.update(ctx.sounding_views)
@@ -496,6 +523,7 @@ class BoreholeLegendItem(QgsLayoutItem):
                 continue
             out += legend_rows(intervals, load_renderer(project, entries[entry].log_layer_id),
                                layer.fields())
+        out += [(heading, None) for heading in lent]
         out += sounding_rows(soundings, sounding_views, sounding_looks)
         seen: set = set()
         for label, style in curves:                     # once per curve across frames
@@ -511,7 +539,7 @@ class BoreholeLegendItem(QgsLayoutItem):
         rows = self.rows()
         if not rows:
             QgsTextRenderer.drawText(QPointF(0, line_h), 0, Qgis.TextHorizontalAlignment.Left,
-                                     ["(no boreholes on this plate)"], rc, self.text_format)
+                                     [EMPTY_LEGEND], rc, self.text_format)
             return
         swatch_w, swatch_h, gap = 6.0 * px, max(line_h * 1.2, 3.0 * px), 1.5 * px
         y = 0.0

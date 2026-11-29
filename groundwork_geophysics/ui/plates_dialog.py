@@ -78,9 +78,11 @@ def cell_text(attr: str, value) -> str:
     return str(int(value)) if attr == "scale" else fmt_trim(value, 3)
 
 
-def look_summary(look: FrameLook, names: dict, traces=frozenset()) -> str:
+def look_summary(look: FrameLook, names: dict, traces=frozenset(),
+                 columns: str = "boreholes") -> str:
     """The frame's look in a line; a reflection section (its id in ``traces``) is named as
-    its layer row names it ("clip 98 % · AGC"), not by a model's display mode."""
+    its layer row names it ("clip 98 % · AGC"), not by a model's display mode. ``columns``:
+    what its columns are ("boreholes", "soundings", "boreholes and soundings")."""
     shown = [m for m in look.models if m.visible]
     parts = []
     for m in shown:
@@ -88,7 +90,7 @@ def look_summary(look: FrameLook, names: dict, traces=frozenset()) -> str:
         mode = _trace_look(m) if m.dataset_id in traces else m.mode
         parts.append(f"{names.get(m.dataset_id, 'missing model')} ({mode}{extra})")
     parts = parts or ["no models"]
-    flags = [name for name, on in (("boreholes", look.boreholes), ("notes", look.field_notes),
+    flags = [name for name, on in ((columns, look.boreholes), ("notes", look.field_notes),
                                    ("context", look.context)) if on]
     parts.append("interpretation: " + ("frozen version" if look.interp_version else "latest"))
     if flags:
@@ -280,6 +282,18 @@ class PlatesDialog(QDialog):
                 names[d.id] = d.name
         return names
 
+    def _columns_word(self, profile_id: str) -> str:
+        """What a frame of ``profile_id`` shows as columns: "boreholes", "soundings" or
+        "boreholes and soundings" (from the point layers alone, no whole context)."""
+        try:
+            soundings = profile_id in self.provider.profiles_showing_soundings([profile_id])
+            boreholes = profile_id in self.provider.profiles_showing_boreholes([profile_id])
+        except Exception:                       # cannot tell just now: the plain word
+            return "boreholes"
+        if soundings:
+            return "boreholes and soundings" if boreholes else "soundings"
+        return "boreholes"
+
     def _trace_ids(self) -> set:
         """The reflection sections among the datasets (named by their clip, not a mode)."""
         from ..core.dataset_types import is_trace_kind
@@ -343,7 +357,8 @@ class PlatesDialog(QDialog):
                 combo.currentIndexChanged.connect(
                     lambda _i, c=combo, frame=f: self._profile_changed(frame, c.currentData()))
                 self.frames.setCellWidget(r, 0, combo)
-                look = QTableWidgetItem(look_summary(f.look, names, traces))
+                look = QTableWidgetItem(look_summary(f.look, names, traces,
+                                                     self._columns_word(f.profile_id)))
                 look.setFlags(look.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 self.frames.setItem(r, 1, look)
                 for c, attr in ((2, "s_from"), (3, "s_to"), (4, "scale"), (5, "ve")):

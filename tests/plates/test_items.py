@@ -137,7 +137,7 @@ def test_sounding_rows_name_method_and_unit(qgis_app):
     classes = RendererColours(ranges=((0.0, 50.0, (10, 20, 200, 255)),
                                       (50.0, 5000.0, (200, 30, 10, 255))))
     rows = sounding_rows([_sounding_point()], views, {0: classes})
-    assert [label for label, _ in rows] == ["TEM soundings · Resistivity (Ω·m)", "0–50",
+    assert [label for label, _ in rows] == ["TEM soundings · Resistivity (Ω·m)", "below 50",
                                             "50–5000"]
     assert rows[0][1] is None and rows[1][1] == QColor(10, 20, 200)
     one = RendererColours(colour=(1, 150, 2, 255))
@@ -220,3 +220,75 @@ def test_the_legend_heading_names_soundings(plate_env):
     title.setText("Profile columns")                               # the user's own words
     create_or_update_plate(prj, st, prov, plate)
     assert title.text() == "Profile columns"
+
+
+# -- final fix wave B ---------------------------------------------------------------------------
+def test_open_ended_classes_read_below_and_above(qgis_app):
+    from groundwork_geophysics.plates.items import class_label
+    from groundwork_geophysics.ui.soundings_import import OPEN_TOP
+    assert class_label(0.0, 18.0) == "below 18"
+    assert class_label(32.0, OPEN_TOP) == "above 32"
+    assert class_label(18.0, 32.0) == "18–32"
+
+
+def test_columns_coloured_as_a_model_are_still_named_in_the_legend(plate_env):
+    from groundwork_geophysics.core.plates import FrameLook, FrameSpec, ModelLook, PlateSpec
+    from groundwork_geophysics.plates.build import create_or_update_plate
+    st, p, prov, prj = plate_env
+    plate = PlateSpec("pl7", "7", "TEM over ERT", "A4_landscape",
+                      [FrameSpec("f1", p.id, FrameLook([ModelLook(st.datasets(p.id)[0].id)]))])
+    layout = create_or_update_plate(prj, st, prov, plate)
+    legend = layout.itemById("wb_legend_boreholes")
+    assert legend.rows() == [("TEM soundings · coloured as the model (Ω·m)", None)]
+    assert layout.itemById("wb_legend_boreholes_title").text() == "Soundings"
+    assert legend.isVisible()
+
+
+def test_another_entrys_fill_lends_its_scale_as_on_the_section(qgis_app):
+    from groundwork_geophysics.core.dataset_types import FILL_KIND
+    from groundwork_geophysics.core.model import Dataset
+    from groundwork_geophysics.core.plates import FrameLook, ModelLook
+    from groundwork_geophysics.plates.items import lends_scale
+    other = Dataset("f", "p", "", FILL_KIND, "", 0, "", "fill", {"layer_id": "else"}, {},
+                    quantity="resistivity")
+    assert lends_scale(_sounding_setting(), FrameLook([ModelLook("f")]), [other])
+
+
+def test_a_plate_without_columns_prints_no_empty_column_legend(plate_env):
+    from groundwork_geophysics.core.plates import FrameLook, FrameSpec, PlateSpec
+    from groundwork_geophysics.plates.build import create_or_update_plate
+    st, p, prov, prj = plate_env
+    plate = PlateSpec("pl6", "6", "No columns", "A4_landscape",
+                      [FrameSpec("f1", p.id, FrameLook(boreholes=False))])
+    layout = create_or_update_plate(prj, st, prov, plate)
+    assert not layout.itemById("wb_legend_boreholes").isVisible()
+    assert not layout.itemById("wb_legend_boreholes_title").isVisible()
+    plate.frames[0].look.boreholes = True
+    layout = create_or_update_plate(prj, st, prov, plate)
+    assert layout.itemById("wb_legend_boreholes").isVisible()
+
+
+def test_the_method_names_the_soundings_shown(plate_env):
+    from groundwork_geophysics.core.plates import FrameLook, FrameSpec, ModelLook, PlateSpec
+    from groundwork_geophysics.plates.build import create_or_update_plate
+    st, p, prov, prj = plate_env
+    plate = PlateSpec("pl5", "5", "TEM", "A4_landscape", [FrameSpec("f1", p.id, FrameLook())])
+    layout = create_or_update_plate(prj, st, prov, plate)
+    assert layout.itemById("wb_stamp_method").text() == "TEM"         # columns, no model
+    fill = prov.add_fill(p.id, "pts")
+    plate = PlateSpec("pl5", "5", "TEM", "A4_landscape",
+                      [FrameSpec("f1", p.id, FrameLook([ModelLook(fill.id)], boreholes=False))])
+    layout = create_or_update_plate(prj, st, prov, plate)
+    assert layout.itemById("wb_stamp_method").text() == "TEM"
+
+
+def test_a_ticked_sounding_curve_does_not_make_the_plate_one_of_boreholes(plate_env):
+    from groundwork_geophysics.core.context import ContextItems
+    from groundwork_geophysics.core.plates import FrameLook, FrameSpec, PlateSpec
+    from groundwork_geophysics.plates.build import create_or_update_plate
+    st, p, prov, prj = plate_env
+    prov.context_source = lambda profile: ContextItems(
+        points=[_sounding_point()], sounding_views={0: _sounding_setting(curve=True)})
+    plate = PlateSpec("pl4", "4", "Curve", "A4_landscape", [FrameSpec("f1", p.id, FrameLook())])
+    layout = create_or_update_plate(prj, st, prov, plate)
+    assert layout.itemById("wb_legend_boreholes_title").text() == "Soundings"
