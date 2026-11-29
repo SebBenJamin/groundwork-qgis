@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 
 from ..core.soundings import Sounding
-from .sounding_types import SoundingFile, SoundingReader
+from .sounding_types import SoundingFile, SoundingReader, in_layer_order, layer_columns
 
 DEFAULT_DUMMY = 9999.0
 _SNIFF_BYTES = 8192
@@ -127,19 +127,13 @@ def _floats(rows: list[list[str]], width: int) -> tuple[np.ndarray, np.ndarray]:
 def _layers(cols: list[str]) -> tuple[dict[str, list[int]], dict[str, int]]:
     """Per layer kind, the column indices in layer order, and per kind whose numbers are not
     consecutive (left out of the first) the first missing number."""
-    found: dict[str, dict[int, int]] = {}
-    for i, c in enumerate(cols):
-        hit = _layer_column(c)
-        if hit:
-            found.setdefault(hit[0], {}).setdefault(hit[1], i)
     out, gaps = {}, {}
-    for kind, by_number in found.items():
-        first = min(by_number)
-        numbers = sorted(by_number)
-        if numbers == list(range(first, first + len(numbers))):
-            out[kind] = [by_number[n] for n in numbers]
+    for kind, by_number in layer_columns(cols, _layer_column).items():
+        indices, gap = in_layer_order(by_number)
+        if gap is None:
+            out[kind] = indices
         else:
-            gaps[kind] = next(n for n in range(first, numbers[-1]) if n not in by_number)
+            gaps[kind] = gap
     return out, gaps
 
 

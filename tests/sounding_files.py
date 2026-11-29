@@ -1,6 +1,7 @@
-"""Small sounding model files for the tests, written in the layouts ``readers.sounding_xyz``
-reads: an Aarhus Workbench export (``header="workbench"``), a SPIA export
-(``header="spia"``) and the comma-separated twin without a header block."""
+"""Small sounding model files for the tests, written in the layouts the sounding readers
+read: an Aarhus Workbench export (``header="workbench"``), a SPIA export (``header="spia"``)
+and the comma-separated twin without a header block; an IPI2Win ``.res`` result, an IX1D
+``.MDL`` model export, and tables of layers (one row per layer, or one row per sounding)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -99,5 +100,96 @@ def workbench_csv(path, n_soundings=3, n_layers=4, numbering=1, doi=True, dummy_
     cols, rows = _table(n_soundings, n_layers, numbering, "spia", doi, dummy_rows, names,
                         quantity, depths, rho_name)
     lines = [",".join(cols)] + [",".join(r) for r in rows]
+    path.write_bytes(("\r\n".join(lines) + "\r\n").encode("ascii"))
+    return path
+
+
+def _g(v: float) -> str:
+    """A number as IPI2Win and IX1D write it: up to 4 significant digits."""
+    return f"{v:.4g}"
+
+
+def ipi2win_res(path, name, values, thicknesses, error=7.09) -> Path:
+    """Write an IPI2Win ``.res`` result: title, array, count, point name, the layer count with
+    the fit error, the resistivities and the thicknesses, each followed by IPI2Win's text."""
+    path = Path(path)
+    n = len(values)
+    lines = [f"Sondeo {name}", "Schlumberger resistividad ", "1", name,
+             f" {n}   {error}     nLayers, Err_Rok, Err_Etak ",
+             "".join(f"{_g(v):>9}" for v in values) + f"  {'0' * n}fix   Ro",
+             "".join(f"{_g(t):>9}" for t in thicknesses) + f"  {'0' * (n - 1)}fix   h"]
+    path.write_bytes(("\r\n".join(lines) + "\r\n").encode("ascii"))
+    return path
+
+
+def ix1d_mdl(path, name, values, thicknesses, northing=5650000.0, easting=640000.0,
+             elevation=250.0, column="Resistivity") -> Path:
+    """Write an IX1D model export as its manual describes it: the data set name with northing,
+    easting and elevation; a column line; ``layer resistivity thickness depth elevation`` per
+    layer, the last (semi-infinite) layer with its number and resistivity only."""
+    path = Path(path)
+    lines = [f"{name}  {northing:.2f}  {easting:.2f}  {elevation:.2f}",
+             f"Layer  {column}  Thickness  Depth  Elevation"]
+    depth = 0.0
+    for k, (v, t) in enumerate(zip(values, thicknesses), start=1):
+        depth += t
+        lines.append(f"{k}  {_g(v)}  {_g(t)}  {_g(depth)}  {_g(elevation - depth)}")
+    lines.append(f"{len(values)}  {_g(values[-1])}")
+    path.write_bytes(("\r\n".join(lines) + "\r\n").encode("ascii"))
+    return path
+
+
+def _cell(v, decimal_comma: bool) -> str:
+    text = "" if v is None else f"{v:g}"
+    return text.replace(".", ",") if decimal_comma else text
+
+
+def layer_table(path, models, names=None, delimiter=",", decimal_comma=False,
+                thickness=True) -> Path:
+    """Write one row per layer in the ``#,Res,ResSTD,Thk,ThkSTD,Dep,DepSTD`` form (``Dep``:
+    the layer's bottom); the open last layer has empty depth cells. ``models``: one
+    ``(values, thicknesses)`` per sounding; ``names``: a ``Station`` column with ``X`` and
+    ``Y`` in front (sounding i at 1000 + 10 i, 2000); ``thickness=False`` leaves out
+    ``Thk``/``ThkSTD``."""
+    path = Path(path)
+    cols = ["#", "Res", "ResSTD"] + (["Thk", "ThkSTD"] if thickness else []) + ["Dep", "DepSTD"]
+    if names:
+        cols = ["Station", "X", "Y"] + cols
+    lines = [delimiter.join(cols)]
+    for i, (values, thicknesses) in enumerate(models):
+        bottoms = np.cumsum(thicknesses)
+        for k, v in enumerate(values):
+            closed = k < len(thicknesses)
+            row = [k + 1, v, 1.39] + ([thicknesses[k] if closed else None,
+                                       1 if closed else None] if thickness else [])
+            row += [bottoms[k] if closed else None, 1 if closed else None]
+            if names:
+                row = [None, 1000.0 + 10 * i, 2000.0] + row
+            cells = [_cell(c, decimal_comma) for c in row]
+            if names:
+                cells[0] = names[i]
+            lines.append(delimiter.join(cells))
+    path.write_bytes(("\r\n".join(lines) + "\r\n").encode("ascii"))
+    return path
+
+
+def wide_table(path, models, names, delimiter=",", decimal_comma=False, depths="thk") -> Path:
+    """Write one row per sounding: ``Name,X,Y,Elevation,DOI``, then ``Rho_1``... and
+    ``Thk_1``... (``depths="thk"``) or ``Top_1``... (``depths="top"``) for the most layers
+    any sounding has; a sounding with fewer layers leaves its last cells empty. Sounding i
+    stands at 1000 + 10 i, 2000, 50 + i, with a DOI 5 m below its last top."""
+    path = Path(path)
+    n = max(len(v) for v, _ in models)
+    cols = ["Name", "X", "Y", "Elevation", "DOI"] + [f"Rho_{k}" for k in range(1, n + 1)]
+    cols += ([f"Thk_{k}" for k in range(1, n)] if depths == "thk"
+             else [f"Top_{k}" for k in range(1, n + 1)])
+    lines = [delimiter.join(cols)]
+    for i, (values, thicknesses) in enumerate(models):
+        tops = np.r_[0.0, np.cumsum(thicknesses)]
+        pad = n - len(values)
+        row = [1000.0 + 10 * i, 2000.0, 50.0 + i, tops[-1] + 5.0] + list(values) + [None] * pad
+        row += (list(thicknesses) + [None] * pad if depths == "thk"
+                else list(tops) + [None] * pad)
+        lines.append(delimiter.join([names[i]] + [_cell(c, decimal_comma) for c in row]))
     path.write_bytes(("\r\n".join(lines) + "\r\n").encode("ascii"))
     return path

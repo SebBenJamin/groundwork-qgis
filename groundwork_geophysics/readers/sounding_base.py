@@ -53,8 +53,12 @@ def read_soundings(path, reader: str | None = None, **options) -> SoundingFile:
 
 
 def _register_builtins() -> None:
+    from .sounding_ipi2win import Ipi2WinResReader
+    from .sounding_ix1d import Ix1dMdlReader
+    from .sounding_table import SoundingTableReader
     from .sounding_xyz import WorkbenchXyzReader
-    for cls in (WorkbenchXyzReader,):          # most specific first
+    # most specific first; the table reader last (never detected, chosen by the user)
+    for cls in (Ipi2WinResReader, Ix1dMdlReader, WorkbenchXyzReader, SoundingTableReader):
         register_sounding_reader(cls())
 
 
