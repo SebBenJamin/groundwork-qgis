@@ -310,3 +310,39 @@ def test_the_entry_never_scrolls_sideways(project, tmp_path, fake_iface, width):
         dlg.reject()
     finally:
         QApplication.setFont(old)
+
+
+def test_a_failed_import_leaves_the_dialog_open_with_its_choices(project, tmp_path,
+                                                                 monkeypatch, fake_iface):
+    from qgis.PyQt.QtWidgets import QDialog, QFileDialog, QMessageBox
+
+    from groundwork_geophysics.ui.context_dialog import ContextDialog
+    from groundwork_geophysics.ui.project_actions import new_store
+    from groundwork_geophysics.ui.soundings_import_dialog import SoundingsImportDialog
+    st = new_store(tmp_path / "w.gpkg", "EPSG:25832", project)
+    path = workbench_xyz(tmp_path / "s.xyz", n_soundings=2)
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames",
+                        staticmethod(lambda *a, **k: ([str(path)], "")))
+    shown, warned = [], []
+    answers = iter([QDialog.DialogCode.Accepted, QDialog.DialogCode.Rejected])
+
+    def exec_(self):
+        shown.append((self, self.method_combo.currentText()))
+        if len(shown) == 1:
+            self.method_combo.setEditText("NMR")              # a choice the user made
+        return next(answers)
+    monkeypatch.setattr(SoundingsImportDialog, "exec", exec_)
+    monkeypatch.setattr(QMessageBox, "warning",
+                        staticmethod(lambda *a, **k: warned.append(a[2])))
+
+    def fail(*_a, **_k):
+        raise ValueError("The disk is full.")
+    monkeypatch.setattr("groundwork_geophysics.ui.soundings_import.run_import", fail)
+    dlg = ContextDialog(fake_iface, project, store=lambda: st)
+    try:
+        assert dlg.soundings.import_soundings() is None
+        assert warned == ["The disk is full."]
+        assert len(shown) == 2 and shown[0][0] is shown[1][0]       # the same dialog again
+        assert shown[1][1] == "NMR"                                  # with its choices
+    finally:
+        dlg.reject()

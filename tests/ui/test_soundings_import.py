@@ -380,6 +380,13 @@ def test_doubles_and_soundings_already_imported_are_left_out(project_store, tmp_
     settings = _settings()
     xyz = workbench_xyz(tmp_path / "s.xyz", n_soundings=3)
     twin = workbench_csv(tmp_path / "s.csv", n_soundings=3)
+    rounded = []                                   # the twin keeps three digits, as programs do
+    for i, line in enumerate(twin.read_text(encoding="ascii").splitlines()):
+        cells = line.split(",")
+        if i:
+            cells = [f"{float(c):.3g}" if "E" in c else c for c in cells]
+        rounded.append(",".join(cells))
+    twin.write_text("\n".join(rounded) + "\n", encoding="ascii")
     first = run_import(_plan([xyz, twin]), st, prj, settings)
     assert first.imported == 3
     assert first.message == ("3 soundings on 1 line imported; 3 left out: the same sounding "

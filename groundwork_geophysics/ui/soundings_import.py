@@ -357,8 +357,20 @@ def far_from_profiles(store, project, xy, crs) -> float | None:
     return km if km > FAR_KM else None
 
 
-def _layers_key(s) -> tuple:
-    return len(s.tops), tuple(np.round(s.tops, 2)), tuple(float(f"{v:.6g}") for v in s.values)
+#: two models are the same when each top and resistivity agrees to this share (a program's
+#: CSV twin of a model file keeps three digits), tops also to 1 cm
+SAME_SHARE = 0.01
+
+
+def _layers_key(s) -> tuple[np.ndarray, np.ndarray]:
+    return np.asarray(s.tops, dtype=float), np.asarray(s.values, dtype=float)
+
+
+def _same_layers(a: tuple, b: tuple) -> bool:
+    (ta, va), (tb, vb) = a, b
+    return (len(ta) == len(tb) and len(va) == len(vb)
+            and bool(np.all(np.abs(ta - tb) <= np.maximum(0.01, SAME_SHARE * np.abs(tb))))
+            and bool(np.all(np.abs(va - vb) <= SAME_SHARE * np.abs(vb))))
 
 
 def _cell(x: float, y: float) -> tuple[int, int]:
@@ -379,7 +391,7 @@ class _Places:
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
                 for px, py, pkey in self._by_cell.get((cx + dx, cy + dy), ()):
-                    if pkey == key and math.hypot(px - x, py - y) <= 0.01 + 1e-9:
+                    if math.hypot(px - x, py - y) <= 0.01 + 1e-9 and _same_layers(pkey, key):
                         return True
         return False
 
