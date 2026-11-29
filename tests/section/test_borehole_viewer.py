@@ -1121,3 +1121,41 @@ def test_the_style_button_on_soundings_alone_speaks_of_soundings(fake_dock, qgis
     finally:
         v.close()
         v.deleteLater()
+
+
+def test_with_name_elevation_and_distance_ticked_both_rows_still_fit(fake_dock, qgis_app,
+                                                                     monkeypatch):
+    """The room above the columns is measured as the labels are drawn: with all three label
+    parts ticked a borehole and a sounding close together are still both named."""
+    from qgis.PyQt.QtGui import QFont
+
+    from groundwork_geophysics.core.context import ContextItems
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    from groundwork_geophysics.section import borehole_viewer as bv
+    rows_seen = []
+    real = bv.choose_viewer_labels
+    monkeypatch.setattr(bv, "choose_viewer_labels", lambda spans, h=None, rows=1: (
+        rows_seen.append(rows), real(spans, h, rows))[1])
+    points = [_bh(10.0, "EN-RK 42", 25.0, [(0, 2, "sand", None)], bid="B", layer_id="L1"),
+              _snd(10.6, "VES 3")]
+    fake_dock.provider.items["near3"] = ContextItems(
+        points=points, sounding_views={0: SoundingSetting("S1", method="ves")})
+    for size in (8.0, 9.0, 10.0, 11.0, 13.0):
+        v = _fresh(fake_dock, qgis_app, pid="near3", options={
+            "mode": "true", "axis": "elevation",
+            "labels": {"name": True, "elevation": True, "distance": True}})
+        try:
+            fmt = v.font_button.textFormat()
+            font = QFont("Segoe UI")
+            font.setPointSizeF(size)
+            fmt.setFont(font)
+            fmt.setSize(size)
+            v.font_button.setTextFormat(fmt)
+            v.canvas.render_image((800, 500))
+            spans = dict((p.label, s) for p, s in v.canvas.label_spans)
+            assert set(spans) == {"EN-RK 42", "VES 3"}, size
+            assert v.canvas.dropped_labels == [], size
+            assert rows_seen[-1] == 2, size                 # the room holds two rows, exactly
+        finally:
+            v.close()
+            v.deleteLater()

@@ -336,7 +336,8 @@ class BoreholeCanvas(QWidget):
                  for lines, x, _y in blocks
                  for w in [max((fm.horizontalAdvance(t) for t in lines), default=0)]]
         highlight = next((i for i, item in enumerate(pending) if item[4]), None)
-        block = max((len(lines) for lines, _x, _y in blocks), default=1) * fm.height()
+        line = self._label_line_px()            # as ``label_room`` measures the room
+        block = max((len(lines) for lines, _x, _y in blocks), default=1) * line
         rows = max(1, int((self.label_room() - 10) // max(block, 1)))
         self.dropped_labels = []
         self.label_spans = []                   # (point, (x0, x1)) of each label drawn
@@ -351,7 +352,7 @@ class BoreholeCanvas(QWidget):
             y = y_top - 10 - row * block
             for text in reversed(lines):
                 painter.drawText(QPointF(x - fm.horizontalAdvance(text) / 2, y), text)
-                y -= fm.height()
+                y -= line
         painter.restore()
 
     def label_room(self) -> float:
@@ -362,12 +363,16 @@ class BoreholeCanvas(QWidget):
         v = self.viewer
         if not any(p.kind == "sounding" for p in v.columns):
             return float(LABEL_PX)
-        from qgis.PyQt.QtGui import QFontMetricsF
-        fm = QFontMetricsF(v.font_button.textFormat().toQFont())
         lines = sum(1 for key in ("name", "elevation", "distance")
                     if v.label_check[key].isChecked()
                     and (key != "elevation" or v.axis == "elevation")) or 1
-        return max(float(LABEL_PX), 10 + 2 * lines * fm.height() + 4)
+        return max(float(LABEL_PX), 10 + 2 * lines * self._label_line_px() + 4)
+
+    def _label_line_px(self) -> int:
+        """The height of a label line in whole pixels, in the label font on this canvas:
+        the room above the columns and the rows drawn in it are measured alike."""
+        from qgis.PyQt.QtGui import QFontMetrics
+        return QFontMetrics(self.viewer.font_button.textFormat().toQFont(), self).height()
 
     def _axis_title(self) -> str:
         return "Depth (m)" if self.viewer.axis == "depth" else "Elevation (m)"
