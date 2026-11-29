@@ -265,3 +265,53 @@ def test_show_in_3d_lists_the_profile_without_gathering_its_context(qgis_app, dr
     provider.sounding_source = lambda profiles, elevated=False: {
         q.id: [("pts", "V10")] for q in profiles}
     assert profiles_with_soundings_of(provider, [p.id], prj) == {p.id}
+
+
+def test_show_in_3d_takes_no_depth_model_at_0_m_when_the_soundings_give_no_ground(qgis_app,
+                                                                                 tmp_path):
+    # the light answer said "heights" (a point with an elevation), the gathered context has
+    # no ground soundings (their layer table was removed): the model stays out of 3D
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.ui.view3d_layers import Choice, _gather
+    from test_surface import _depth_model, _drawn
+    st, p = _drawn(tmp_path)
+    _depth_model(st, p, tmp_path)
+    provider = SectionDataProvider(st)
+    provider.context_source = lambda profile: ContextItems()
+    provider.sounding_source = lambda profiles, elevated=False: {
+        q.id: [("pts", "V10")] for q in profiles}
+    assert not provider.is_local(p.id)                    # the light answer
+    [(profile, d, layer)] = _gather(st, provider, Choice(frozenset({"z"})))
+    assert layer is None and provider.is_local(p.id)      # exact once gathered
+
+
+def test_the_light_path_skips_soundings_whose_layer_table_is_gone(qgis_app):
+    import numpy as np
+    from qgis.core import QgsProject, QgsVectorLayer
+
+    from groundwork_geophysics.core.context_settings import ContextSettings, SoundingSetting
+    from groundwork_geophysics.core.model import Profile
+    from groundwork_geophysics.section.context_layers import ContextGatherer
+    from groundwork_geophysics.ui.context_dialog import write_settings
+    prj = QgsProject()
+    pts = QgsVectorLayer("Point?crs=EPSG:25832&field=id:string&field=elevation:double", "P",
+                         "memory")
+    from qgis.core import QgsFeature, QgsGeometry, QgsPointXY
+    f = QgsFeature(pts.fields())
+    f.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(10.0, 1.0)))
+    f.setAttributes(["a", 213.0])
+    pts.dataProvider().addFeatures([f])
+    table = QgsVectorLayer("None?field=id:string&field=top:double&field=resistivity:double",
+                           "T", "memory")
+    prj.addMapLayers([pts, table])
+    write_settings(prj, ContextSettings(soundings=[SoundingSetting(
+        pts.id(), id_field="id", elevation_field="elevation", log_layer_id=table.id(),
+        log_id_field="id", top_field="top", value_field="resistivity", distance=5.0)]))
+    g = ContextGatherer(prj, CRS, on_change=lambda: None)
+    try:
+        line = Profile("p1", "P1", np.array([[0.0, 0.0], [100.0, 0.0]]), CRS)
+        assert g.sounding_keys([line], elevated=True) == {"p1": [(pts.id(), "a")]}
+        prj.removeMapLayer(table.id())
+        assert g.sounding_keys([line], elevated=True) == {"p1": []}
+    finally:
+        g.close()

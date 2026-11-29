@@ -373,8 +373,9 @@ class ContextGatherer:
             return out
         xy_all = np.vstack([p.chainage.xy for p in profiles])
         for sd in read_settings(self._project).soundings:
-            if elevated and not sd.elevation_field:
-                continue
+            if elevated and (not sd.elevation_field or not sd.log_layer_id
+                             or self._project.mapLayer(sd.log_layer_id) is None):
+                continue                        # no layers: these soundings give no ground
             wanted = (sd.id_field, sd.elevation_field) if elevated else (sd.id_field,)
 
             def found_near(sd=sd, wanted=wanted):

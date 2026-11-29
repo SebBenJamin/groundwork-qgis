@@ -563,8 +563,11 @@ def _gather(store, provider, choice: Choice) -> list[tuple]:
             by_profile[profile.id] = {}
             if not _is_local(provider, profile.id):
                 try:
-                    by_profile[profile.id] = {la.dataset.id: la
-                                              for la in provider.layers(profile.id)}
+                    layers = {la.dataset.id: la for la in provider.layers(profile.id)}
+                    # asked again now that the context is gathered: the light answer may
+                    # have counted soundings that give no ground (no layers left)
+                    if not _is_local(provider, profile.id):
+                        by_profile[profile.id] = layers
                 except Exception as exc:
                     _log(f"3D view: profile '{profile.name}' could not be built: {exc}")
         out.append((profile, d, by_profile[profile.id].get(d.id)))
