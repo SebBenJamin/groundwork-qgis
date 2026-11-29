@@ -1262,7 +1262,8 @@ class SectionDataProvider:
         version = self._current_version()
         remembered = INTERP_GROUND in profile.metadata
         ids = set(profile.metadata.get(LOCAL_PIECE_IDS) or ()) if remembered else None
-        if dz != 0.0 and version is not None and ids != set()                 and self.store.pieces(version, profile_id):
+        if (dz != 0.0 and version is not None and ids != set()
+                and self.store.pieces(version, profile_id)):
             if not remembered:
                 # shifted pieces hang from the local surface (whenever they were drawn):
                 # settle them once real heights arrive

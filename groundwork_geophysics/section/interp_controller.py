@@ -413,6 +413,7 @@ class InterpController(QObject):
             return
         edited.author = edited.author or feature.author
         piece.feature_id = edited.id
+        self._agree_ground(profile_id)
         # whether it was drawn without heights is recorded now and carried by the step: an
         # undo or redo restores it, never works it out from the profile as it is then
         self.undo.push("Add piece", (None, None, None),
@@ -449,6 +450,7 @@ class InterpController(QObject):
         new = copy.deepcopy(new)
         new.vertices = clamp_to_surface(new.vertices, self.surface())
         new = normalise(new)
+        self._agree_ground(old.profile_id)
         self.undo.push("Edit piece", (None, old), (None, new))
         return new
 
@@ -456,6 +458,24 @@ class InterpController(QObject):
         self.dock.provider.store._writable(piece.version_id)
         self.undo.push("Delete piece", (self._feature(piece), piece, self._waits(piece)),
                        (None, None, None))
+
+    def _agree_ground(self, profile_id: str) -> None:
+        """Before a piece is saved with nothing to decide: the current real ground is the
+        one every existing piece agrees with, so it is remembered (a change made before the
+        piece was drawn can then never move it). Pieces waiting to settle, or a profile
+        without heights, leave the remembered ground as it is."""
+        from .topography import INTERP_GROUND, ground_record, waits_to_settle
+        prov = self.dock.provider
+        if prov.ground_change(profile_id) is not None:
+            return
+        profile = prov.store.profile(profile_id)
+        surface = prov.surface(profile_id)
+        if surface is None or surface.local or waits_to_settle(profile.metadata):
+            return
+        record = ground_record(surface.line)
+        if profile.metadata.get(INTERP_GROUND) != record:
+            profile.metadata[INTERP_GROUND] = record
+            prov.store.save_profile(profile)
 
     def _drawn_without_heights(self, profile_id: str) -> bool:
         """Whether a piece drawn now on ``profile_id`` is drawn without real heights (in

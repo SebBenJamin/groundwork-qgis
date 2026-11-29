@@ -349,3 +349,29 @@ def test_reference_height_on_a_profile_that_never_had_heights_is_as_before(drawn
     dock.interp.undo.stack.undo()
     assert [v[1] for v in _pieces(st, p.id)[0].vertices] == pytest.approx([-3.0, -3.0])
     assert st.profile(p.id).metadata.get("local_pieces") is True
+
+
+def test_a_change_made_before_a_piece_was_drawn_never_moves_it(drawn):
+    # round 2, finding 3: pieces at 0-50 m, the sounding at 80 m corrected (no note there),
+    # a piece drawn at 70-90 m on the corrected ground must not be moved by that change
+    st, p, dock, source, _told = drawn
+    source.points.append(_sounding(80.0, 213.0))
+    dock.provider.notify_changed()
+    ctl = dock.interp
+    _draw(ctl, [(5.0, 205.0), (50.0, 205.0)])
+    _changed(dock, source, 2, 216.0)
+    assert dock.provider.ground_change(p.id) is None      # outside their stretch
+    _draw(ctl, [(70.0, 210.0), (90.0, 210.0)])
+    assert dock.provider.ground_change(p.id) is None
+    assert "ground line changed" not in dock.info_text()
+
+
+def test_after_every_piece_was_deleted_a_new_one_starts_from_the_ground_it_sees(drawn):
+    st, p, dock, source, _told = drawn
+    ctl = dock.interp
+    _draw(ctl, [(20.0, 205.0), (25.0, 205.0)])
+    ctl.delete_piece(_pieces(st, p.id)[0])
+    _changed(dock, source, 0, 215.0)
+    _draw(ctl, [(20.0, 205.0), (25.0, 205.0)])
+    assert dock.provider.ground_change(p.id) is None
+    assert [v[1] for v in _pieces(st, p.id)[0].vertices] == [205.0, 205.0]
