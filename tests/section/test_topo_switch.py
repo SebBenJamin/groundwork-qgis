@@ -24,7 +24,8 @@ def test_topo_switch_saves_metadata_and_refreshes(store_with_model, make_dock, q
     dock.open_profile(p.id)
     assert _topo_texts(dock) == [("Stations", "stations", True), ("DEM", "dem", True),
                                  ("Local", "local", False),       # only for no heights
-                                 ("Model top", "model", False)]   # only for a model's top
+                                 ("Model top", "model", False),   # only for a model's top
+                                 ("Soundings", "soundings", False)]   # for soundings' heights
     assert dock.topo_combo.currentData() == "stations"
     changes = []
     dock.provider.on_change.append(lambda: changes.append(1))

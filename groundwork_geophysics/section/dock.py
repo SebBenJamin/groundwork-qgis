@@ -746,7 +746,8 @@ class SectionDock(QDockWidget):
         return self.info.text()
 
     def _update_info(self) -> None:
-        """Say which electrodes the section shows and that a local section is in depth."""
+        """Say which electrodes the section shows, that a local section is in depth, and
+        that the ground line comes from the soundings' elevations when it does."""
         parts = []
         if self.provider is not None and self._profile is not None:
             pid = self._profile.id
@@ -759,6 +760,8 @@ class SectionDock(QDockWidget):
                 parts.append(note)
             if self.provider.is_local(pid):
                 parts.append(LOCAL_INFO)
+            elif note := self.provider.ground_note(pid):
+                parts.append(note)
         text = " · ".join(parts)
         self.info.setText(text[:1].upper() + text[1:])     # a line under the section
         self.info.setVisible(bool(parts))

@@ -42,8 +42,8 @@ from ..core.trace_section import (BAD_RADAR_VELOCITY, BEYOND_RECORD, C_M_PER_NS,
 from ..store.gpkg_store import ProjectStore
 from .context_cache import GatheredContext
 from .placement_resolve import NO_STATIONS_NOTE, ProfileLayout, Resolution, resolve
-from .topography import (TOPOGRAPHY_SOURCES, Surface, dem_line, flat_line, local_surface,
-                         station_line, station_marks, topo_set)
+from .topography import (REAL_KINDS, TOPOGRAPHY_SOURCES, Surface, dem_line, flat_line,
+                         local_surface, sounding_line, station_line, station_marks, topo_set)
 
 #: reader_options keys applied by the provider, not passed to the reader as such: the
 #: placement, and how a trace section is hung (velocity, the height of time zero)
@@ -188,6 +188,11 @@ def xy_to_distance_on(profile: Profile, file_crs: str, store_crs: str) -> Callab
 
 #: why a local section leaves out context (shown when something was left out)
 LOCAL_REASON = "No heights on this profile yet: the DEM line and boreholes are not drawn"
+#: the line under the section while the ground comes from the soundings' elevations
+SOUNDINGS_GROUND = ("Ground line from the elevations of {n} soundings (no elevation model or "
+                    "station heights).")
+SOUNDING_GROUND = ("Ground line from the elevation of 1 sounding (no elevation model or "
+                   "station heights).")
 #: what the ties panel and the interpretation export say for a profile left out
 NO_HEIGHTS = ("Profile {name} has no heights yet: set a reference height to compare and "
               "export it.")
@@ -413,6 +418,8 @@ class SectionSnapshot:
     #: what ``topo`` comes from, one of ``topography.SURFACE_KINDS``
     surface_kind: str = "stations"
     local_reason: str = ""
+    #: says where the ground line comes from when it is the soundings' (``ground_note``)
+    ground_note: str = ""
 
 
 def starts_hidden(d, datasets) -> bool:
@@ -861,6 +868,9 @@ class SectionDataProvider:
         self._gathered = GatheredContext()
         self._ties: dict[str, tuple[float, list[Tie]]] = {}     # id -> (near_miss, ties)
         self._builds: dict[str, _Built] = {}    # profile id -> its placement and surface
+        #: profile id -> whether a sounding near it has an elevation of its own, from the
+        #: point layers alone (``sounding_source``); dropped with the gathered context
+        self._elevated: dict[str, bool] = {}
         #: without a true crossing, profiles closer than this (metres) still tie
         self.near_miss: float = 10.0
         #: profile id -> last ``context_source`` error ("Type: message"); cleared on success
@@ -892,7 +902,8 @@ class SectionDataProvider:
         self._gathered.clear()
         self._gathered.errors.clear()
         self._ties.clear()
-        self._builds.clear()                    # a surface may come from the DEM
+        self._builds.clear()                    # a surface may come from the DEM or soundings
+        self._elevated.clear()
 
     def notify_changed(self) -> None:
         """Store, styles or context layers changed: drop the cached context, ties, placements
@@ -901,6 +912,7 @@ class SectionDataProvider:
         self._gathered.clear()
         self._ties.clear()
         self._builds.clear()
+        self._elevated.clear()
         for callback in list(self.on_change):
             callback()
         for callback in list(self.on_data_change):
@@ -1029,7 +1041,8 @@ class SectionDataProvider:
                  datasets: list[Dataset], place: Callable[[], dict]) -> Surface | None:
         """The profile's one surface: station elevations or the DEM as chosen; else, from
         the datasets placed in chainage (``place()`` gives ``_placed``'s result, asked for
-        only here), the top edge of the first elevation model; else that of the first
+        only here), the top edge of the first elevation model; else the line through the
+        elevations of its soundings (``sounding_line``); else the top edge of the first
         local-height model, its highest point at 0; else a flat line at 0 over the profile.
         A dataset that could not be read is skipped. None for an unknown profile."""
         if profile is None:
@@ -1041,7 +1054,30 @@ class SectionDataProvider:
         top = _first_top(datasets, placed, "elevation")
         if top is not None:
             return Surface(top, "model")
+        line = sounding_line([(p.s, p.z_top) for p in self._ground_soundings(profile)],
+                             profile.chainage.length)
+        if line is not None:
+            return Surface(line, "soundings")
         return self._local_kind_surface(profile, datasets, placed)
+
+    def _ground_soundings(self, profile: Profile) -> list:
+        """The soundings gathered for ``profile`` (every entry, hidden ones too: hiding one
+        does not move the ground) whose top is their own elevation (the file's or the
+        layer field's)."""
+        return [p for p in self._items(profile).points
+                if p.kind == "sounding" and p.z_source == "field"
+                and np.isfinite(_number_or_nan(p.z_top))]
+
+    def ground_note(self, profile_id: str) -> str:
+        """The line under the section while the profile's ground comes from its soundings'
+        elevations, naming how many; "" otherwise."""
+        built = self._build(profile_id)
+        surface = self._surface_of(built)
+        if surface is None or surface.kind != "soundings":
+            return ""
+        n = len(self._ground_soundings(built.profile))
+        from ..core.numbers import fmt_count
+        return SOUNDING_GROUND if n == 1 else SOUNDINGS_GROUND.format(n=fmt_count(n))
 
     @staticmethod
     def _local_kind_surface(profile: Profile, datasets: list[Dataset],
@@ -1069,11 +1105,15 @@ class SectionDataProvider:
                     datasets: list[Dataset]) -> tuple:
         """What a profile's placement and surface depend on in the store and on disk: its
         line and metadata, its station sets, its datasets with their files' times and the
-        value a readings layer shows, a fill's soundings and gap (``_fill_token``). (The DEM
-        is the gathered context's: dropped with it.)"""
+        value a readings layer shows, a fill's soundings and gap (``_fill_token``), and,
+        without station heights, the soundings' elevations a ground line may come from.
+        (The DEM is the gathered context's: dropped with it.)"""
         if profile is None:
             return (None,)
-        return (_array_key(np.asarray(profile.xy, float)),
+        ground = None
+        if station_line(sets) is None:          # gathered anyway: the DEM is looked for
+            ground = tuple((float(p.s), float(p.z_top)) for p in self._ground_soundings(profile))
+        return (ground, _array_key(np.asarray(profile.xy, float)),
                 json.dumps(profile.metadata, sort_keys=True, default=str),
                 tuple((s.id, _array_key(s.numbers), _array_key(s.xyz), _array_key(s.chainage),
                        _array_key(s.offset), _array_key(s.inline), float(s.metre0))
@@ -1126,25 +1166,45 @@ class SectionDataProvider:
 
     def is_local(self, profile_id: str) -> bool:
         """True when the profile has no real heights: its section is drawn in depth. Known
-        without reading a model when the stations have heights or a model is stored as an
-        elevation model (Show in 3D… asks every profile; reading each model took a minute
-        on a big project)."""
+        without reading a model when the stations have heights, a model is stored as an
+        elevation model or a sounding near it has an elevation of its own (Show in 3D… asks
+        every profile; reading each model took a minute on a big project)."""
         if self._has_heights(profile_id):
             return False
         surface = self.surface(profile_id)
         return surface is not None and surface.local
 
     def _has_heights(self, profile_id: str) -> bool:
-        """Stations with heights, or a model stored as an elevation model (not readings)."""
+        """Stations with heights, a model stored as an elevation model (not readings), or a
+        sounding with an elevation of its own (``_has_elevated_soundings``)."""
         from ..core.dataset_types import READINGS_KINDS
-        if self._profile(profile_id) is None:
+        profile = self._profile(profile_id)
+        if profile is None:
             return False
         if station_line(self.store.station_sets(profile_id)) is not None:
             return True
-        return any(d.kind not in READINGS_KINDS and not is_trace_kind(d.kind)
-                   and not is_fill_kind(d.kind)
-                   and (d.reader_options or {}).get("z_kind") == "elevation"
-                   for d in self.store.datasets(profile_id))
+        if any(d.kind not in READINGS_KINDS and not is_trace_kind(d.kind)
+               and not is_fill_kind(d.kind)
+               and (d.reader_options or {}).get("z_kind") == "elevation"
+               for d in self.store.datasets(profile_id)):
+            return True
+        return self._has_elevated_soundings(profile)
+
+    def _has_elevated_soundings(self, profile: Profile) -> bool:
+        """Whether a sounding near ``profile`` has an elevation of its own: from its
+        gathered context once there is one, else from the point layers alone
+        (``sounding_source``), asked once for every profile not known yet and kept until
+        the context is dropped."""
+        if self.sounding_source is None or self._gathered.has(profile.id):
+            return bool(self._ground_soundings(profile))
+        if profile.id not in self._elevated:
+            wanted = [q for q in self.store.profiles() if q.id not in self._elevated]
+            if profile.id not in {q.id for q in wanted}:
+                wanted.append(profile)
+            keys = self.sounding_source(wanted, elevated=True)
+            for q in wanted:
+                self._elevated[q.id] = bool(keys.get(q.id))
+        return self._elevated[profile.id]
 
     def topography(self, profile_id: str) -> tuple[np.ndarray, np.ndarray] | None:
         """The line of ``surface(profile_id)``; None only for an unknown profile."""
@@ -1207,7 +1267,7 @@ class SectionDataProvider:
         if profile is None or not profile.metadata.get("local_pieces"):
             return False
         real = self._surface_of(built)
-        if real.kind not in ("stations", "dem", "model"):
+        if real.kind not in REAL_KINDS:
             return False
         old = self._local_kind_surface(profile, built.datasets, self._placed_of(built))
         del profile.metadata["local_pieces"]
@@ -1988,7 +2048,8 @@ class SectionDataProvider:
                                electrode_kind="none" if electrodes is None else electrodes.kind,
                                local=local,
                                surface_kind="stations" if surface is None else surface.kind,
-                               local_reason=local_reason)
+                               local_reason=local_reason,
+                               ground_note=self.ground_note(profile_id))
         version = None if look is None else (look.interp_version or self._latest_version())
         self._add_interpretation(snap, profile_id, reverse, version, compare=look is None)
         return snap

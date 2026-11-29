@@ -465,7 +465,9 @@ def test_a_local_section_hangs_its_soundings_from_the_line(store_with_model):
     from test_local_context import _local
     st, p, _ = store_with_model
     _local(st, p)
-    field = replace(_sounding(5.0, "S1"), z_source="field", z_dem=80.0, flagged=True)
+    # a top from the DEM at the sounding (a sounding's own elevation would give the profile
+    # its ground line: Task 11)
+    field = replace(_sounding(5.0, "S1"), z_source="dem", z_dem=80.0, flagged=True)
     provider = SectionDataProvider(st)
     provider.context_source = lambda profile: ContextItems(points=[field])
     [drawn] = provider.drawn_context(p.id).points
@@ -474,7 +476,7 @@ def test_a_local_section_hangs_its_soundings_from_the_line(store_with_model):
     [snap] = provider.snapshot(p.id).context.points
     assert snap.z_top is None and snap.z_source == ""
     [full] = provider.context(p.id).points
-    assert (full.z_top, full.z_source) == (100.0, "field")           # the gathered data stay
+    assert (full.z_top, full.z_source) == (100.0, "dem")             # the gathered data stay
 
 
 @pytest.fixture
@@ -532,3 +534,20 @@ def test_profiles_showing_soundings_take_the_light_path_before_a_gather(store_wi
     assert gathered == []
     provider.set_boreholes_hidden(p.id, [("L1", "S1")], True)
     assert provider.profiles_showing_soundings([p.id]) == set()
+
+
+def test_the_light_path_also_finds_the_soundings_with_an_elevation(gatherer_with, line_profile):
+    # a profile without other heights takes its ground from these: Show in 3D asks it of
+    # every profile, from the point layer alone
+    from groundwork_geophysics.core.model import Profile
+    g, points, table = gatherer_with(distance=45.0)
+    other = Profile("p2", "P2", np.array([[0.0, 70.0], [100.0, 70.0]]), AUTH)
+    asked = []
+    real = table.getFeatures
+    table.getFeatures = lambda *a: asked.append(a) or real(*a)
+    keys = g.sounding_keys([line_profile, other], elevated=True)
+    assert {k: sorted(v) for k, v in keys.items()} == {
+        "p1": [(points.id(), "a")], "p2": [(points.id(), "a"), (points.id(), "c")]}
+    assert asked == []
+    g2, _p, _t = gatherer_with(distance=45.0, elevation_field="")
+    assert g2.sounding_keys([line_profile], elevated=True) == {"p1": []}

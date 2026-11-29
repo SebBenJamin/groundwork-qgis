@@ -2,8 +2,9 @@
 
 Every profile has exactly one (``Surface``), the first of: the station elevations or the DEM
 (``Profile.metadata["topography"]`` holds the choice, "stations", the default, or "dem"); the
-top edge of an elevation model; the top edge of a local-height model, its highest point at 0;
-a flat line at 0. The last two are "local" (no real heights) until the profile has a
+top edge of an elevation model; the line through the elevations of the profile's soundings
+(``sounding_line``); the top edge of a local-height model, its highest point at 0; a flat line
+at 0. The last two are "local" (no real heights) until the profile has a
 reference height, ``metadata["reference_height"] = {"s": chainage, "z": height}``, which
 shifts them so the surface passes through it."""
 from __future__ import annotations
@@ -15,11 +16,16 @@ import numpy as np
 from ..core.model import StationSet
 
 TOPOGRAPHY_SOURCES = ("stations", "dem")
-SURFACE_KINDS = ("stations", "dem", "model", "local_model", "flat")
+SURFACE_KINDS = ("stations", "dem", "model", "soundings", "local_model", "flat")
+#: surface kinds with real heights
+REAL_KINDS = ("stations", "dem", "model", "soundings")
 #: surface kinds without real heights: shifted by the reference height, local without one
 LOCAL_KINDS = ("local_model", "flat")
 #: station sets an import made from soundings: heights for the ground line, never marks
 SOUNDING_SET_METHODS = ("tem", "ves")
+#: metres along the line: soundings closer than this (the plugin's precision) are at one
+#: distance, where one line cannot pass through both
+SOUNDING_PLACE_M = 0.01
 
 
 @dataclass
@@ -70,6 +76,35 @@ def local_surface(line: tuple[np.ndarray, np.ndarray], kind: str,
 def flat_line(length: float) -> tuple[np.ndarray, np.ndarray]:
     """0 from chainage 0 to ``length``."""
     return np.array([0.0, max(float(length), 0.0)]), np.zeros(2)
+
+
+def sounding_line(points: list[tuple[float, float]], length: float
+                  ) -> tuple[np.ndarray, np.ndarray] | None:
+    """The ground line through every sounding's own elevation, ``points`` (chainage,
+    elevation): straight between them in order of chainage, level from 0 to the first and
+    from the last to ``length``. Only soundings at the same distance (within
+    ``SOUNDING_PLACE_M``) cannot all be on one line: there it takes their mean elevation.
+    The line only; each sounding keeps its own elevation (its column starts there) and none
+    is merged, moved or dropped. None without a finite point."""
+    pts = np.array([(s, z) for s, z in points if np.isfinite(s) and np.isfinite(z)],
+                   dtype=float).reshape(-1, 2)
+    if not len(pts):
+        return None
+    pts = pts[np.argsort(pts[:, 0], kind="stable")]
+    starts, first = [0], pts[0, 0]              # one distance: within 1 cm of its first
+    for i, si in enumerate(pts[1:, 0], 1):
+        if si - first >= SOUNDING_PLACE_M:
+            starts.append(i)
+            first = si
+    groups = np.split(pts, starts[1:])
+    s = np.array([g[0, 0] for g in groups])
+    z = np.array([g[:, 1].mean() for g in groups])
+    length = max(float(length), 0.0)
+    if s[0] > 0.0:
+        s, z = np.r_[0.0, s], np.r_[z[0], z]
+    if s[-1] < length:
+        s, z = np.r_[s, length], np.r_[z, z[-1]]
+    return s, z
 
 
 def topo_set(sets: list[StationSet]) -> StationSet | None:
