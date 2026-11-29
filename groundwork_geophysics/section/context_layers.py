@@ -44,6 +44,11 @@ _SIGNALS = ("featureAdded", "featureDeleted", "geometryChanged", "attributeValue
             "dataChanged")
 _STYLE_SIGNALS = ["rendererChanged", "styleChanged"]
 _ALL_SIGNALS = _SIGNALS + ("selectionChanged",) + tuple(_STYLE_SIGNALS)
+#: a sounding layer's soundings are gathered again on these (fields and filter as well)
+_SOUNDING_SIGNALS = _SIGNALS + ("updatedFields", "subsetStringChanged")
+#: more ids than this near a line: the whole layer table is read (a long IN list is
+#: evaluated row by row)
+MAX_FILTER_IDS = 300
 
 
 def voltage_label(value: str, field: str) -> str:
@@ -189,26 +194,48 @@ def _id_text(value) -> str:
     return str(value).strip()
 
 
-def _id_filter(field: str, bid: str, remote: bool = False, numeric: bool = False) -> str:
-    """Rows whose id may equal ``bid``; the caller re-checks every row with ``_id_text``.
-    Local tables: compared as stripped text, whatever the field's type. Remote (WFS/OAPIF)
-    tables: a plain equality the server can run (trim/to_string would make QGIS download
-    the whole table)."""
+def _id_literal(bid: str, numeric: bool) -> str:
+    """``bid`` as an expression literal: a number with every digit kept when ``numeric``
+    and it reads as one, else quoted text."""
+    if numeric:
+        try:
+            value = float(bid)
+        except ValueError:
+            value = math.nan
+        if math.isfinite(value):
+            return str(int(value)) if value.is_integer() else repr(value)
+    return QgsExpression.quotedString(bid)
+
+
+def _ids_filter(field: str, ids, remote: bool = False, numeric: bool = False) -> str:
+    """Rows whose id may be one of ``ids``; the caller re-checks every row with
+    ``_id_text``. Local tables: compared as stripped text, whatever the field's type. Remote
+    (WFS/OAPIF) tables: a plain equality (or IN) the server can run (trim/to_string would
+    make QGIS download the whole table)."""
     column = QgsExpression.quotedColumnRef(field)
     if remote:
-        if numeric:
-            try:
-                return f"{column} = {float(bid):g}"
-            except ValueError:
-                pass
-        return f"{column} = {QgsExpression.quotedString(bid)}"
-    return f"trim(to_string({column})) = {QgsExpression.quotedString(bid)}"
+        lhs, literals = column, [_id_literal(i, numeric) for i in ids]
+    else:
+        lhs, literals = f"trim(to_string({column}))", [QgsExpression.quotedString(i)
+                                                       for i in ids]
+    if len(literals) == 1:
+        return f"{lhs} = {literals[0]}"
+    return f"{lhs} IN ({', '.join(literals)})"
+
+
+def _id_filter(field: str, bid: str, remote: bool = False, numeric: bool = False) -> str:
+    """``_ids_filter`` for one id."""
+    return _ids_filter(field, [bid], remote, numeric)
+
+
+def _ids_request_filter(layer, field: str, ids) -> str:
+    idx = layer.fields().indexOf(field)
+    numeric = idx >= 0 and layer.fields().at(idx).isNumeric()
+    return _ids_filter(field, sorted(ids), layer.providerType() in REMOTE_PROVIDERS, numeric)
 
 
 def _id_request_filter(layer, field: str, bid: str) -> str:
-    idx = layer.fields().indexOf(field)
-    numeric = idx >= 0 and layer.fields().at(idx).isNumeric()
-    return _id_filter(field, bid, layer.providerType() in REMOTE_PROVIDERS, numeric)
+    return _ids_request_filter(layer, field, [bid])
 
 
 class _Skip(Exception):
@@ -376,7 +403,7 @@ class ContextGatherer:
                     signal.connect(self._kick)
             if layer.id() in sounding_ids:              # its soundings are gathered again
                 bump = self._bump_slot(layer.id())
-                for name in _SIGNALS:
+                for name in _SOUNDING_SIGNALS:
                     getattr(layer, name).connect(bump)
                 self._bump_slots[layer.id()] = bump
         for k in [k for k in self._soundings_kept     # changes there were not followed
@@ -395,7 +422,7 @@ class ContextGatherer:
             bump = bumps.get(layer.id())
             for name, slot in [(n, self._kick) for n in _ALL_SIGNALS] + [
                     ("willBeDeleted", slots.get(layer.id()))] + [
-                    (n, bump) for n in (_SIGNALS if bump is not None else ())]:
+                    (n, bump) for n in (_SOUNDING_SIGNALS if bump is not None else ())]:
                 try:
                     getattr(layer, name).disconnect(slot)
                 except (TypeError, RuntimeError, AttributeError):   # never connected
@@ -415,8 +442,9 @@ class ContextGatherer:
 
     def _bump_slot(self, layer_id: str):
         def bump(*_args):
-            """A sounding layer changed: its soundings are gathered again next time."""
+            """A sounding layer changed: its soundings are gathered again, and redrawn."""
             self._forget_soundings(layer_id)
+            self._kick()
         return bump
 
     def _forget_soundings(self, layer_id: str) -> None:
@@ -451,10 +479,12 @@ class ContextGatherer:
             self._warn("on_change", f"refresh failed: {type(exc).__name__}: {exc}")
 
     # -- logging / layer access -----------------------------------------------------------
-    def _warn(self, key: str, message: str) -> None:
-        if (key, message) in self._logged:
+    def _warn(self, key: str, message: str, once: str | None = None) -> None:
+        """Log ``message`` once per ``key`` and ``once`` (default: the message itself)."""
+        mark = (key, message if once is None else once)
+        if mark in self._logged:
             return
-        self._logged.add((key, message))
+        self._logged.add(mark)
         QgsMessageLog.logMessage(f"Context: {message}", LOG_TAG, Qgis.MessageLevel.Warning)
 
     def _try(self, layer_id: str, what: str, fn):
@@ -699,8 +729,9 @@ class ContextGatherer:
         except _Skip as exc:
             raise _Skip(f"the layer table of '{layer.name()}': {exc}") from None
         found = self._sounding_points(layer, xy, setting.distance, names)
-        rows = self._sounding_rows(table, setting, {f[0] for f in found if f[0]},
-                                   len(found) > layer.featureCount() / 2)
+        count = layer.featureCount()
+        whole = len(found) > MAX_FILTER_IDS or (count > 0 and len(found) > count / 2)
+        rows = self._sounding_rows(table, setting, {f[0] for f in found if f[0]}, whole)
         out = self._sounding_columns(setting, entry, found, rows, dem_layer, tolerance,
                                      layer, table)
         if len(self._soundings_kept) >= 64:
@@ -745,8 +776,8 @@ class ContextGatherer:
 
     def _sounding_rows(self, table, setting, ids: set[str], whole: bool) -> dict:
         """id -> [(top, resistivity)] of the layer table's rows for ``ids``: one request,
-        filtered on the ids unless ``whole`` (most of the table is wanted anyway). Rows
-        without a top are left out."""
+        filtered on the ids unless ``whole`` (many ids, or most of the table, are wanted).
+        A row without a usable top has the top nan (its sounding is then left out)."""
         out: dict[str, list] = {}
         if not ids:
             return out
@@ -763,8 +794,8 @@ class ContextGatherer:
             if sid not in ids:
                 continue
             top, value = _height(attrs[i_top]), _height(attrs[i_value])
-            if top is not None:
-                out.setdefault(sid, []).append((top, math.nan if value is None else value))
+            out.setdefault(sid, []).append((math.nan if top is None else top,
+                                            math.nan if value is None else value))
         return out
 
     def _sounding_columns(self, setting, entry, found, rows, dem_layer, tolerance, layer,
@@ -784,6 +815,9 @@ class ContextGatherer:
             layers = rows.get(sid) if sid else None
             if not layers:
                 reasons[f"no layers in '{table.name()}'" if sid else "no id"] += 1
+                continue
+            if any(math.isnan(r[0]) for r in layers):
+                reasons["a layer without a top"] += 1
                 continue
             layers.sort(key=lambda r: r[0])
             tops = np.array([r[0] for r in layers], float)
@@ -807,7 +841,8 @@ class ContextGatherer:
             why = "; ".join(f"{text}: {n}" for text, n in sorted(reasons.items()))
             self._warn(setting.layer_id, f"sounding layer '{layer.name()}': "
                                          f"{sum(reasons.values())} of {len(found)} soundings "
-                                         f"left out ({why})")
+                                         f"left out ({why})",
+                       once=f"soundings left out: {sorted(reasons)}")
         return out
 
     def _band(self, setting, xy, box, strip: int = 0) -> list[BandSegment]:
@@ -979,22 +1014,6 @@ def _height(value) -> float | None:
     if type(value) is float:                        # the usual case, fast
         return value if math.isfinite(value) else None
     return None if QgsVariantUtils.isNull(value) else _number(value)
-
-
-def _ids_request_filter(layer, field: str, ids) -> str:
-    """Rows whose id may be one of ``ids`` (as ``_id_filter``, for many ids at once)."""
-    column = QgsExpression.quotedColumnRef(field)
-    ids = sorted(ids)
-    if layer.providerType() in REMOTE_PROVIDERS:
-        idx = layer.fields().indexOf(field)
-        if idx >= 0 and layer.fields().at(idx).isNumeric():
-            try:
-                return f"{column} IN ({', '.join(f'{float(i):g}' for i in ids)})"
-            except ValueError:
-                pass
-        return f"{column} IN ({', '.join(QgsExpression.quotedString(i) for i in ids)})"
-    quoted = ", ".join(QgsExpression.quotedString(i) for i in ids)
-    return f"trim(to_string({column})) IN ({quoted})"
 
 
 def _layer_ids(settings, line_ids=()) -> list[str]:

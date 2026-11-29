@@ -435,12 +435,14 @@ def _context_for_look(context, look):
 
 def without_heights(context: ContextItems) -> tuple[ContextItems, bool]:
     """``context`` without what needs real elevations (the DEM line, the boreholes) for a
-    local section, and whether anything drawable was left out. Soundings stay."""
+    local section, and whether anything drawable was left out. Soundings stay, without
+    their heights: they hang from the drawn line by depth."""
     boreholes = any(p.kind == "borehole" for p in context.points)
     dem = context.dem is not None and bool(np.isfinite(np.asarray(context.dem[1], float)).any())
-    return (replace(context, dem=None,
-                    points=[p for p in context.points if p.kind != "borehole"]),
-            boreholes or dem)
+    points = [replace(p, z_top=None, z_source="", z_dem=None, flagged=False)
+              if p.kind == "sounding" else p
+              for p in context.points if p.kind != "borehole"]
+    return replace(context, dem=None, points=points), boreholes or dem
 
 
 def _polyline_length(xy: np.ndarray) -> float:

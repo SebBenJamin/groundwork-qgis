@@ -388,3 +388,113 @@ def test_five_thousand_soundings_gather_quickly(big_gatherer, long_profile):
     again = time.perf_counter() - t
     print(f"second gather: {again:.3f} s")
     assert again < 0.5
+
+
+def test_renaming_a_field_after_a_gather_warns(gatherer_with, line_profile, qgis_app):
+    g, _points, table = gatherer_with()
+    assert len(_soundings(g.items_for(line_profile))) == 2          # now kept
+    got, stop = _capture_log(qgis_app)
+    try:
+        idx = table.fields().indexOf("resistivity")
+        assert table.dataProvider().renameAttributes({idx: "rho"})
+        table.updateFields()
+        items = g.items_for(line_profile)
+    finally:
+        stop()
+    assert _soundings(items) == []
+    [warning] = _warnings(got)
+    assert "'Sounding layers'" in warning and "'resistivity'" in warning
+
+
+def test_a_filter_on_the_point_layer_gathers_again(gatherer_with, line_profile):
+    g, points, _table = gatherer_with()
+    assert len(_soundings(g.items_for(line_profile))) == 2
+    assert points.setSubsetString("\"id\" = 'b'")
+    assert [p.label for p in _soundings(g.items_for(line_profile))] == ["S2"]
+
+
+def test_a_layer_without_a_top_leaves_its_sounding_out(project, line_profile, qgis_app):
+    from groundwork_geophysics.core.context_settings import ContextSettings
+    points, table = _small_layers(project)
+    _add(table, "", ["b", None, None, 70.0])                 # S2: a fourth layer, no top
+    got, stop = _capture_log(qgis_app)
+    g = _gatherer(project, ContextSettings(soundings=[_setting(points, table, distance=50.0)]))
+    try:
+        pts = _soundings(g.items_for(line_profile))
+    finally:
+        stop()
+        g.close()
+    assert [p.label for p in pts] == ["S1"]
+    [warning] = _warnings(got)
+    assert "1 of 2 soundings left out (a layer without a top: 1)" in warning
+
+
+def test_seven_digit_numeric_ids_are_found(project, line_profile, monkeypatch):
+    from qgis.core import QgsVectorLayer
+
+    from groundwork_geophysics.core.context_settings import ContextSettings
+    from groundwork_geophysics.section.context_layers import _id_filter, _ids_filter
+    assert _ids_filter("id", ["1234567"], remote=True, numeric=True) == '"id" = 1234567'
+    assert _ids_filter("id", ["1234567", "2.5", "x7"], remote=True, numeric=True) == \
+        "\"id\" IN (1234567, 2.5, 'x7')"
+    assert _id_filter("id", "12345678901", remote=True, numeric=True) == '"id" = 12345678901'
+    points = _layer(project, "Point", "Soundings", "id:integer")
+    table = _layer(project, "None", "T",
+                   "id:integer&field=top:double&field=bottom:double&field=resistivity:double")
+    for i, sid in enumerate((1234567, 1234568, 7654321)):
+        _add(points, f"POINT({10 + i * 10} {1 if i < 2 else 500})", [sid])
+        _add(table, "", [sid, 0.0, None, 10.0 + i])
+    _add(points, "POINT(90 500)", [1])                    # more than half is far: a filter
+    monkeypatch.setattr(QgsVectorLayer, "providerType",
+                        lambda self: "WFS" if self.id() == table.id() else "memory")
+    g = _gatherer(project, ContextSettings(soundings=[
+        _setting(points, table, name_field="", elevation_field="", doi_field="",
+                 residual_field="", distance=5.0)]))
+    try:
+        pts = _soundings(g.items_for(line_profile))
+    finally:
+        g.close()
+    assert [(p.label, p.values[0]) for p in pts] == [("1234567", 10.0), ("1234568", 11.0)]
+
+
+def test_a_local_section_hangs_its_soundings_from_the_line(store_with_model):
+    from dataclasses import replace
+
+    from groundwork_geophysics.core.context import ContextItems
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from test_local_context import _local
+    st, p, _ = store_with_model
+    _local(st, p)
+    field = replace(_sounding(5.0, "S1"), z_source="field", z_dem=80.0, flagged=True)
+    provider = SectionDataProvider(st)
+    provider.context_source = lambda profile: ContextItems(points=[field])
+    [drawn] = provider.drawn_context(p.id).points
+    assert (drawn.z_top, drawn.z_source, drawn.z_dem, drawn.flagged) == (None, "", None, False)
+    assert list(drawn.tops) == [0.0, 2.0] and drawn.bottom == 2.5
+    [snap] = provider.snapshot(p.id).context.points
+    assert snap.z_top is None and snap.z_source == ""
+    [full] = provider.context(p.id).points
+    assert (full.z_top, full.z_source) == (100.0, "field")           # the gathered data stay
+
+
+@pytest.fixture
+def two_thousand_of_ten(project, tmp_path):
+    from groundwork_geophysics.core.context_settings import ContextSettings
+    points, table = sounding_layers(project, 10000, 30, offset=1.0,
+                                    gpkg=tmp_path / "three_lines.gpkg")
+    g = _gatherer(project, ContextSettings(soundings=[_setting(points, table, distance=5.0)]))
+    yield g
+    g.close()
+
+
+def test_two_thousand_of_ten_thousand_soundings_gather_quickly(two_thousand_of_ten):
+    from groundwork_geophysics.core.model import Profile
+    profile = Profile("p1", "P1", np.array([[-0.5, 0.0], [1999.5, 0.0]]), AUTH)
+    t = time.perf_counter()
+    items = two_thousand_of_ten.items_for(profile)
+    dt = time.perf_counter() - t
+    print(f"first gather of 2000 of 10000 x 30 soundings: {dt:.2f} s")
+    pts = _soundings(items)
+    assert len(pts) == 2000 and dt < 5.0
+    assert pts[0].label == "S1" and pts[-1].label == "S2000"
+    assert all(len(p.tops) == 30 for p in pts)
