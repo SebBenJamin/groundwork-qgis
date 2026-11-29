@@ -304,6 +304,7 @@ class WorkbenchPlugin:
             self.provider.finish_context_fetches = self.gatherer.finish_fetches
             self.provider.context_source = self.gatherer.items_for
             self.provider.borehole_source = self.gatherer.borehole_keys
+            self.provider.layer_exists = lambda layer_id: project.mapLayer(layer_id) is not None
             self.provider.interp_layers = lambda: interp_layers(store, project)
             self.style_watch = StyleWatch(project, partial(_own_styled_layers, store, project),
                                           self.provider.notify_redraw)

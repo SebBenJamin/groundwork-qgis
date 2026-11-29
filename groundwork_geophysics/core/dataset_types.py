@@ -25,6 +25,7 @@ TYPES: dict[str, DatasetType] = {t.code: t for t in (
     DatasetType("srt_model", "Seismic refraction", "Vp model", "p_velocity", "m/s", False),
     DatasetType("refl_section", "Seismic reflection", "section", "amplitude", "", False),
     DatasetType("gpr_section", "GPR", "radargram", "amplitude", "", False),
+    DatasetType("sounding_fill", "Soundings", "fill", "resistivity", "ohm.m", True),
 )}
 
 #: kinds of readings files (measured data, misfit): never a model, always ERT so far
@@ -85,6 +86,12 @@ def method_of(kinds, station_methods=()) -> str:
 def is_trace_kind(kind: str) -> bool:
     """True for a kind read as a trace section (a seismic reflection section, a radargram)."""
     return kind in TRACE_KINDS
+
+
+def is_fill_kind(kind: str) -> bool:
+    """True for the fill between a sounding entry's columns: built from the soundings the
+    profile pulls in, never read from a file."""
+    return kind == FILL_KIND
 
 
 def is_radar_kind(kind: str) -> bool:

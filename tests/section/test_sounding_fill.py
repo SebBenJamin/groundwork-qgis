@@ -1,0 +1,380 @@
+"""Fill Between Soundings: a model layer of a profile, added from a sounding column's menu,
+whose mesh is built live from the soundings the profile pulls in (no file)."""
+import numpy as np
+import pytest
+
+from conftest import sounding_layers
+from test_context_layers import AUTH, _gatherer, project  # noqa: F401
+from test_interp_tools import dock  # noqa: F401
+
+FILL_EXISTS = "This profile already has the fill of these soundings."
+
+
+def _sounding(s, values=(10.0, 100.0), tops=(0.0, 5.0), z_top=None, bottom=12.0, doi=None,
+              offset=1.0, layer_id="pts"):
+    from groundwork_geophysics.core.context import ProjectedPoint
+    return ProjectedPoint(s, offset, f"S{s:g}", "sounding", z_top, entry=0, bid=f"S{s:g}",
+                          layer_id=layer_id, tops=np.array(tops, float),
+                          values=np.array(values, float), bottom=bottom, total_depth=bottom,
+                          doi=doi, method="tem")
+
+
+class _Source:
+    """A context source handing out ``points`` with one sounding entry ("pts", TEM)."""
+
+    def __init__(self, points, distance=25.0):
+        self.points, self.distance = list(points), distance
+
+    def __call__(self, profile):
+        from groundwork_geophysics.core.context import ContextItems
+        from groundwork_geophysics.core.context_settings import SoundingSetting
+        return ContextItems(points=list(self.points), sounding_views={
+            0: SoundingSetting("pts", method="tem", distance=self.distance)})
+
+
+def _two():
+    return [_sounding(10.0), _sounding(30.0, values=(20.0, 200.0))]
+
+
+@pytest.fixture
+def prov(store_with_model):
+    from groundwork_geophysics.section.data import SectionDataProvider
+    st, p, _ = store_with_model
+    prov = SectionDataProvider(st)
+    prov.context_source = _Source(_two())
+    return prov, p
+
+
+def _fill_layer(prov, pid):
+    from groundwork_geophysics.core.dataset_types import FILL_KIND
+    return next(la for la in prov.layers(pid) if la.dataset.kind == FILL_KIND)
+
+
+def _ground(prov, pid, s):
+    return float(np.interp(s, *prov.surface(pid).line))
+
+
+def test_add_fill_adds_a_named_layer_with_the_nearer_soundings_values(prov):
+    prov, p = prov
+    before = len(prov.layers(p.id))
+    calls = []
+    prov.on_change.append(lambda: calls.append(1))
+    d = prov.add_fill(p.id, "pts")
+    assert calls
+    assert (d.name, d.source_path, d.reader, d.reader_options, d.station_set_id) == (
+        "TEM soundings, filled", "", "soundings_fill", {"layer_id": "pts"}, "")
+    assert len(prov.layers(p.id)) == before + 1
+    layer = _fill_layer(prov, p.id)
+    assert layer.error is None and layer.dataset.name == "TEM soundings, filled"
+    for s, value in ((15.0, 10.0), (25.0, 20.0)):
+        assert layer.mesh.value_at(s, _ground(prov, p.id, s) - 2.0) == value
+        assert layer.mesh.value_at(s, _ground(prov, p.id, s) - 7.0) == value * 10
+    assert prov.fill_of(p.id, "pts").id == d.id and prov.fill_of(p.id, "other") is None
+    style = prov.style(d.id)
+    assert style.mode == "cells" and not style.fade_coverage and style.fill_gap is None
+    assert not prov.is_local(p.id)
+
+
+def test_a_fill_starts_faded_below_the_doi_when_a_sounding_has_one(prov):
+    prov, p = prov
+    prov.context_source = _Source([_sounding(10.0, doi=6.0), _sounding(30.0)])
+    d = prov.add_fill(p.id, "pts")
+    assert prov.style(d.id).fade_coverage
+
+
+def test_a_second_fill_of_the_same_set_is_refused(prov):
+    prov, p = prov
+    prov.add_fill(p.id, "pts")
+    with pytest.raises(ValueError, match=FILL_EXISTS):
+        prov.add_fill(p.id, "pts")
+    assert len([la for la in prov.layers(p.id) if la.dataset.reader == "soundings_fill"]) == 1
+
+
+def test_a_typed_gap_changes_the_mesh_and_auto_restores_it(prov):
+    from dataclasses import replace
+    prov, p = prov
+    d = prov.add_fill(p.id, "pts")
+    auto = _fill_layer(prov, p.id).mesh
+    assert np.isfinite(auto.value_at(20.0, _ground(prov, p.id, 20.0) - 2.0))
+    prov.set_style(d.id, replace(prov.style(d.id), fill_gap=5.0))     # 20 m apart: not joined
+    gapped = _fill_layer(prov, p.id).mesh
+    assert np.isnan(gapped.value_at(20.0, _ground(prov, p.id, 20.0) - 2.0))
+    assert gapped.bounds()[:2] == pytest.approx((7.5, 32.5))
+    prov.set_style(d.id, replace(prov.style(d.id), fill_gap=None))
+    again = _fill_layer(prov, p.id).mesh
+    assert np.array_equal(again.vertices, auto.vertices)
+
+
+def test_hiding_a_sounding_changes_the_fill_at_the_next_call(prov):
+    prov, p = prov
+    prov.context_source = _Source(_two() + [_sounding(45.0, values=(30.0, 300.0))])
+    prov.add_fill(p.id, "pts")
+    assert _fill_layer(prov, p.id).mesh.bounds()[1] == pytest.approx(45.0 + 17.5 / 2)
+    prov.set_boreholes_hidden(p.id, [("pts", "S45")], True)          # a redraw, not a change
+    assert _fill_layer(prov, p.id).mesh.bounds()[1] == pytest.approx(40.0)
+
+
+def test_with_one_sounding_left_the_layer_says_why_and_the_section_still_snapshots(prov):
+    prov, p = prov
+    prov.add_fill(p.id, "pts")
+    prov.set_boreholes_hidden(p.id, [("pts", "S30")], True)
+    layer = _fill_layer(prov, p.id)
+    assert layer.mesh is None and layer.error == (
+        "Fewer than two soundings of this set are on this profile (within 25 m of the line, "
+        "not hidden).")
+    snap = prov.snapshot(p.id)
+    assert len(snap.layers) == 2 and snap.layers[0].error is None
+
+
+def test_a_removed_soundings_layer_is_said(prov):
+    prov, p = prov
+    prov.add_fill(p.id, "pts")
+    prov.layer_exists = lambda layer_id: layer_id != "pts"
+    prov.notify_changed()
+    gone = "The soundings this fill was made from are no longer in the project."
+    assert _fill_layer(prov, p.id).error == gone
+    from groundwork_geophysics.core.context import ContextItems
+    prov.layer_exists = None
+    prov.context_source = lambda profile: ContextItems()      # the entry is gone too
+    assert _fill_layer(prov, p.id).error == gone
+    assert prov.snapshot(p.id).layers
+
+
+def test_a_local_profile_hangs_the_fill_from_the_flat_line(tmp_path):
+    from groundwork_geophysics.core.model import Profile
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.store.gpkg_store import ProjectStore
+    st = ProjectStore.create(tmp_path / "l.gpkg", "EPSG:25832")
+    st.save_profile(Profile("p1", "L1", np.array([[0.0, 0.0], [50.0, 0.0]]), "EPSG:25832"))
+    prov = SectionDataProvider(st)
+    prov.context_source = _Source([_sounding(10.0, z_top=250.0), _sounding(30.0, z_top=240.0)])
+    prov.add_fill("p1", "pts")
+    layer = _fill_layer(prov, "p1")
+    surface = prov.surface("p1")
+    assert surface.local and prov.is_local("p1")
+    assert layer.mesh.bounds()[3] == pytest.approx(0.0)              # from the flat line
+    assert layer.mesh.value_at(15.0, -2.0) == 10.0
+    assert layer.mesh.bounds()[2] == pytest.approx(-12.0)
+
+
+def test_unread_and_reads_never_touch_a_fill(prov, monkeypatch):
+    from groundwork_geophysics.section import data
+    prov, p = prov
+    d = prov.add_fill(p.id, "pts")
+    assert [j.dataset_id for j in prov.unread([p.id])] == ["d1"]
+    prov.layers(p.id)                                   # the model is read now
+    assert prov.unread([p.id]) == []
+    real_path = data.SectionDataProvider.source_path
+
+    def source_path(self, dataset):
+        assert dataset.id != d.id, "a fill has no file"
+        return real_path(self, dataset)
+    monkeypatch.setattr(data.SectionDataProvider, "source_path", source_path)
+    prov.notify_changed()
+    assert _fill_layer(prov, p.id).error is None
+    assert prov.unread([p.id]) == []
+    prov.snapshot(p.id)
+
+
+def test_remove_deletes_the_fill_only(qgis_app, project, store_with_model, tmp_path):
+    from groundwork_geophysics.core.context_settings import ContextSettings, SoundingSetting
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.store.soundings_table import FIELDS
+    st, p, _ = store_with_model
+    points, table = sounding_layers(project, 4, 3, spacing=10.0, offset=2.0,
+                                    gpkg=str(tmp_path / "s.gpkg"))
+    counts = (points.featureCount(), table.featureCount())
+    g = _gatherer(project, ContextSettings(soundings=[SoundingSetting(
+        points.id(), method="tem", log_layer_id=table.id(), distance=10.0, **FIELDS)]))
+    try:
+        prov = SectionDataProvider(st)
+        prov.context_source = g.items_for
+        d = prov.add_fill(p.id, points.id())
+        assert _fill_layer(prov, p.id).error is None
+        prov.remove_dataset(d.id)
+        assert prov.fill_of(p.id, points.id()) is None
+        assert [la.dataset.id for la in prov.layers(p.id)] == ["d1"]
+        assert (points.featureCount(), table.featureCount()) == counts
+        assert [q.label for q in prov.context(p.id).points] == ["S1", "S2", "S3", "S4"]
+    finally:
+        g.close()
+
+
+def test_the_fill_follows_the_search_distance_and_edited_values(qgis_app, project,
+                                                                store_with_model):
+    from groundwork_geophysics.core.context_settings import ContextSettings, SoundingSetting
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.store.soundings_table import FIELDS
+    from groundwork_geophysics.ui.context_dialog import write_settings
+    st, p, _ = store_with_model
+    points, table = sounding_layers(project, 3, 2, spacing=10.0, offset=2.0)
+
+    def settings(distance):
+        return ContextSettings(soundings=[SoundingSetting(
+            points.id(), method="ves", log_layer_id=table.id(), distance=distance, **FIELDS)])
+    g = _gatherer(project, settings(10.0))
+    try:
+        prov = SectionDataProvider(st)
+        prov.context_source = g.items_for
+        d = prov.add_fill(p.id, points.id())
+        assert d.name == "VES soundings, filled"
+        mesh = _fill_layer(prov, p.id).mesh
+        assert mesh.value_at(12.0, 100.0 + 12.0 / 100 - 0.5) == 10.0
+        write_settings(project, settings(1.0))          # 2 m off the line: none found
+        prov.notify_changed()
+        assert _fill_layer(prov, p.id).error.startswith(
+            "Fewer than two soundings of this set are on this profile (within 1 m")
+        write_settings(project, settings(10.0))
+        prov.notify_changed()
+        feature = next(f for f in table.getFeatures() if f["id"] == "S2" and f["top"] == 0.0)
+        table.startEditing()
+        try:
+            assert table.changeAttributeValue(feature.id(),
+                                              table.fields().indexOf("resistivity"), 77.0)
+            prov.notify_changed()                       # as the gatherer's change notice
+            value = _fill_layer(prov, p.id).mesh.value_at(12.0, 100.0 + 12.0 / 100 - 0.5)
+            assert value == 77.0
+        finally:
+            table.rollBack()
+    finally:
+        g.close()
+
+
+def test_a_plate_with_a_fill_draws_it_without_touching_a_file(qgis_app, store_with_model,
+                                                               monkeypatch):
+    from qgis.core import QgsLayoutExporter, QgsProject
+
+    from groundwork_geophysics.core.plates import FrameLook, FrameSpec, ModelLook, PlateSpec
+    from groundwork_geophysics.plates.build import create_or_update_plate
+    from groundwork_geophysics.plates.items import (ColourBarItem, register_items,
+                                                    set_context_provider)
+    from groundwork_geophysics.plates.sources import detach_frame_items, unregister_frame_sources
+    from groundwork_geophysics.section import data
+    from groundwork_geophysics.ui.project_actions import use_store
+    st, p, _ = store_with_model
+    prj = QgsProject.instance()
+    prj.clear()
+    use_store(st, prj)
+    prov = data.SectionDataProvider(st)
+    prov.context_source = _Source(_two())
+    d = prov.add_fill(p.id, "pts")
+    real_path = data.SectionDataProvider.source_path
+
+    def source_path(self, dataset):
+        assert dataset.id != d.id, "a fill has no file"
+        return real_path(self, dataset)
+    monkeypatch.setattr(data.SectionDataProvider, "source_path", source_path)
+    register_items()
+    set_context_provider(prov)
+    try:
+        snap = prov.snapshot(p.id, look=FrameLook([ModelLook(d.id)]))
+        assert [la.dataset.id for la in snap.layers] == [d.id] and snap.layers[0].mesh
+        plate = PlateSpec("pl1", "1", "Line", "A3_landscape",
+                          [FrameSpec("f0", p.id, FrameLook([ModelLook(d.id)]))])
+        layout = create_or_update_plate(prj, st, prov, plate)
+        bars = [i for i in layout.items() if isinstance(i, ColourBarItem)]
+        assert [b.dataset_id for b in bars] == [d.id]
+        assert not QgsLayoutExporter(layout).renderPageToImage(0).isNull()
+    finally:
+        detach_frame_items(prj)
+        unregister_frame_sources()
+        set_context_provider(None)
+        prj.removeAllMapLayers()
+        prj.clear()
+
+
+def test_apply_style_to_all_sections_reaches_other_fills_only(qgis_app, dock):
+    from dataclasses import replace
+
+    from groundwork_geophysics.core.model import Profile
+    prov = dock.provider
+    prov.context_source = _Source(_two())
+    pid = dock.current_profile_id()
+    prov.store.save_profile(Profile("p2", "P2", np.array([[0.0, 5.0], [50.0, 5.0]]),
+                                    "EPSG:25832"))
+    a, b = prov.add_fill(pid, "pts"), prov.add_fill("p2", "pts")
+    model_before = replace(prov.style("d1"))
+    prov.set_style(a.id, replace(prov.style(a.id), fill_gap=7.0, mode="smooth"))
+    dock.apply_style_to_all(a.id)
+    assert (prov.style(b.id).fill_gap, prov.style(b.id).mode) == (7.0, "smooth")
+    assert prov.style("d1") == model_before and prov.style("d1").mode == "cells"
+
+
+def test_the_fill_gap_is_kept_in_the_project():
+    from groundwork_geophysics.section.data import LayerStyle
+    from groundwork_geophysics.section.style_store import styles_from_json, styles_to_json
+    back = styles_from_json(styles_to_json({"f": LayerStyle(fill_gap=12.5), "g": LayerStyle()}))
+    assert back["f"].fill_gap == 12.5 and back["g"].fill_gap is None
+
+
+def test_the_fill_stands_in_3d_as_a_model():
+    from groundwork_geophysics.core.dataset_types import FILL_KIND
+    from groundwork_geophysics.ui.view3d_layers import in_3d
+    assert in_3d(FILL_KIND) and in_3d("ert_model") and not in_3d("ert_measured")
+
+
+def test_info_names_the_set_the_count_and_the_gap(prov):
+    from dataclasses import replace
+
+    from groundwork_geophysics.core.dataset_info import fill_lines
+    prov, p = prov
+    d = prov.add_fill(p.id, "pts")
+    facts = prov.fill_facts(d)
+    assert (facts.method, facts.count, facts.gap, facts.typed) == ("TEM", 2, 60.0, False)
+    assert fill_lines("Soundings", facts) == ["Soundings · TEM", "2 soundings on this profile",
+                                              "Gaps filled up to 60 m (Auto)"]
+    prov.set_style(d.id, replace(prov.style(d.id), fill_gap=12.5))
+    assert fill_lines("Soundings", prov.fill_facts(d))[2] == "Gaps filled up to 12.5 m (typed)"
+    prov.layer_exists = lambda _i: False
+    prov.notify_changed()
+    assert prov.fill_facts(d) is None
+
+
+def test_the_info_dialog_shows_the_fill_without_file_rows(qgis_app, prov):
+    from groundwork_geophysics.ui.dataset_info_dialog import DatasetInfoDialog
+    prov, p = prov
+    d = prov.add_fill(p.id, "pts")
+    dlg = DatasetInfoDialog(prov.store, d.id, provider=prov)
+    try:
+        text = dlg.detected.text()
+        assert "2 soundings on this profile" in text and "Gaps filled up to 60 m (Auto)" in text
+        assert "File" not in text
+        form = dlg.layout()
+        assert form.labelForField(dlg.detected).text() == "Soundings"
+        assert dlg.fields["array"].isHidden() and dlg.fields["spacing"].isHidden()
+    finally:
+        dlg.deleteLater()
+
+
+# -- the section's column menu ------------------------------------------------------------------
+def _menu(qgis_app, dock, monkeypatch):
+    from qgis.PyQt.QtWidgets import QMenu
+    shown = []
+
+    def run(menu, *_args):
+        shown.append([(a.text(), a.isEnabled(), a.toolTip()) for a in menu.actions()])
+    monkeypatch.setattr(QMenu, "exec", run)
+    dock.fit.user_navigated()
+    dock.canvas.setVisiblePlotRange(0.0, 50.0, 80.0, 105.0)
+    qgis_app.processEvents()
+    return shown
+
+
+def test_the_column_menu_adds_the_fill_once(qgis_app, dock, monkeypatch):
+    from groundwork_geophysics.section.dock import FILL_TEXT, HIDE_IN_SECTION
+    pts = [_sounding(10.0, z_top=101.0), _sounding(30.0, z_top=101.0)]
+    dock.provider.context_source = _Source(pts)
+    dock.provider.notify_changed()
+    shown = _menu(qgis_app, dock, monkeypatch)
+    pid = dock.current_profile_id()
+    dock._ctx = (_Source(pts)(None), None)
+    assert dock.handle_right_click(10.0, 99.0, None)
+    texts = [t for t, _on, _tip in shown[-1]]
+    assert texts == [HIDE_IN_SECTION, FILL_TEXT] and FILL_TEXT == "Fill Between Soundings"
+    assert shown[-1][1][1] is True
+    dock.add_fill("pts")
+    assert dock.provider.fill_of(pid, "pts") is not None
+    assert "TEM soundings, filled" in dock.readout.text()
+    dock._ctx = (_Source(pts)(None), None)
+    assert dock.handle_right_click(10.0, 99.0, None)
+    assert shown[-1][1] == (FILL_TEXT, False, FILL_EXISTS)

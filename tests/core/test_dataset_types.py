@@ -79,3 +79,14 @@ def test_radargram_type():
     assert method_of(["gpr_section"]) == "gpr" and method_of(["gpr_section", "refl_section"]) == "ert"
     with pytest.raises(ValueError):
         model_kind("magnetics")
+
+
+def test_sounding_fill_type():
+    from groundwork_geophysics.core.dataset_types import FILL_KIND, is_fill_kind, is_trace_kind
+    t = TYPES[FILL_KIND]
+    assert FILL_KIND == "sounding_fill"
+    assert (t.method, t.shows, t.quantity, t.unit, t.log) == ("Soundings", "fill", "resistivity",
+                                                              "ohm.m", True)
+    assert type_label(FILL_KIND) == "Soundings fill"
+    assert is_fill_kind(FILL_KIND) and not is_fill_kind("ert_model")
+    assert not is_trace_kind(FILL_KIND)

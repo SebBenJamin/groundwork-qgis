@@ -17,8 +17,8 @@ from qgis.PyQt.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QGroupB
                                  QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
                                  QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
-from ..core.dataset_info import INFO_FIELDS, dataset_info, traces_text, with_info
-from ..core.dataset_types import is_radar_kind, is_trace_kind
+from ..core.dataset_info import INFO_FIELDS, dataset_info, fill_lines, traces_text, with_info
+from ..core.dataset_types import is_fill_kind, is_radar_kind, is_trace_kind
 
 LABELS = {"method": "Method", "array": "Array", "spacing": "Electrode / geophone spacing",
           "date": "Acquisition date", "software": "Inversion software and settings",
@@ -52,6 +52,17 @@ def _detected(d) -> str:
     if averaged_from_text(d):
         parts.append(averaged_from_text(d))
     return " · ".join(parts) or "nothing detected"
+
+
+def _fill_text(d, provider) -> str:
+    """A soundings fill's lines: its set and method, how many soundings feed it, the gap."""
+    from ..section.data import FILL_GONE
+    facts = provider.fill_facts(d) if provider is not None else None
+    if facts is None:
+        return FILL_GONE
+    from qgis.core import QgsProject
+    layer = QgsProject.instance().mapLayer(facts.layer_id)
+    return "\n".join(fill_lines(layer.name() if layer is not None else "", facts))
 
 
 def _edit_keys() -> tuple:
@@ -117,11 +128,13 @@ class DatasetInfoDialog(QDialog):
         self.setWindowTitle(f"Dataset info – {self.dataset.name or self.dataset.id}")
         info = dataset_info(self.dataset)
         trace = is_trace_kind(self.dataset.kind)
+        fill = is_fill_kind(self.dataset.kind)
         page = QWidget() if trace else self         # a section's rows scroll
         form = QFormLayout(page)
-        self.detected = QLabel(_detected(self.dataset))
+        self.detected = QLabel(_fill_text(self.dataset, provider) if fill else
+                               _detected(self.dataset))
         self.detected.setWordWrap(True)
-        form.addRow("Detected", self.detected)
+        form.addRow("Soundings" if fill else "Detected", self.detected)
         self.fields = {}
         for key in INFO_FIELDS:
             if key == "note":
@@ -131,9 +144,9 @@ class DatasetInfoDialog(QDialog):
                 w = QLineEdit(info.get(key, ""))
                 w.setPlaceholderText((SECTION_HINTS if trace else {}).get(key, HINTS.get(key, "")))
             form.addRow((SECTION_LABELS if trace else {}).get(key, LABELS[key]), w)
-            if trace and key == "array":            # a section has no array: kept, not shown
-                form.labelForField(w).hide()
-                w.hide()
+            if (trace and key == "array") or (fill and key in ("array", "spacing")):
+                form.labelForField(w).hide()        # a section has no array, a fill neither
+                w.hide()                            # array nor spacing: kept, not shown
             self.fields[key] = w
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)

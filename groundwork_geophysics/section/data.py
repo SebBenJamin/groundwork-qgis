@@ -24,7 +24,8 @@ from ..readers.errors import plain_error
 from ..core.colors import ColorScale
 from ..core.context import ContextItems, borehole_key, is_column
 from ..core.coverage import station_coverage
-from ..core.dataset_types import is_radar_kind, is_trace_kind, method_of, station_words
+from ..core.dataset_types import (FILL_KIND, is_fill_kind, is_radar_kind, is_trace_kind,
+                                  method_of, station_words)
 from ..core.interpolators import Interpolation
 from ..core.layout import Electrodes, derived_electrodes, model_stations
 from ..core.model import Dataset, Profile, StationSet
@@ -67,6 +68,14 @@ NO_DATUM_TEXT = "The height of time zero is missing. Set it in Dataset Info."
 NO_REPLACEMENT_TEXT = ("The replacement velocity must be greater than 0 m/s. "
                        "Set it in Dataset Info.")
 NO_GROUND_TEXT = "This section is corrected to the ground, and the profile has no heights yet."
+#: a sounding entry's fill: one per profile; fewer than two soundings on the profile; its
+#: soundings removed from the project (or from the context layers)
+FILL_EXISTS = "This profile already has the fill of these soundings."
+FILL_TOO_FEW = ("Fewer than two soundings of this set are on this profile (within {distance} m "
+                "of the line, not hidden).")
+FILL_GONE = "The soundings this fill was made from are no longer in the project."
+#: ``Dataset.reader`` of a fill (nothing is read: the provider builds it)
+FILL_READER = "soundings_fill"
 
 
 def read_options(reader_options: dict) -> dict:
@@ -232,6 +241,9 @@ class LayerStyle:
     #: trace sections: shown down to this depth (m) below their top (time zero / the ground);
     #: None = the whole record
     max_depth: float | None = None
+    #: a soundings fill: neighbours up to this far apart (m) are joined; None = Auto
+    #: (``core.soundings.auto_gap``)
+    fill_gap: float | None = None
 
 
 @dataclass
@@ -617,6 +629,8 @@ class _Built:
     placed: dict | None = None
     surface: Surface | None = None
     has_surface: bool = False
+    #: the soundings fills placed (as ``placed``), worked out after the surface
+    fills: dict | None = None
 
     def transient(self) -> bool:
         """True when a dataset failed in a way that may pass (see ``_Failed``)."""
@@ -851,6 +865,8 @@ class SectionDataProvider:
         self.interp_layers: Callable[[], dict] | None = None
         #: note id -> NoteLook from the field-note layers (main thread); None: default look
         self.note_looks: Callable[[], dict] | None = None
+        #: whether a layer is in the project (a fill's soundings); None: taken as there
+        self.layer_exists: Callable[[str], bool] | None = None
 
     @property
     def context_source(self) -> Callable[[Profile], ContextItems] | None:
@@ -1022,6 +1038,8 @@ class SectionDataProvider:
 
     # -- the placement and surface of a profile, worked out once ------------------------------
     def _file_times(self, d: Dataset) -> tuple:
+        if is_fill_kind(d.kind):                # no file: its soundings are in the key
+            return None, None
         path = self.source_path(d)
         try:
             return os.stat(path).st_mtime, _companion_mtime(path, d.reader_options)
@@ -1032,7 +1050,8 @@ class SectionDataProvider:
                     datasets: list[Dataset]) -> tuple:
         """What a profile's placement and surface depend on in the store and on disk: its
         line and metadata, its station sets, its datasets with their files' times and the
-        value a readings layer shows. (The DEM is the gathered context's: dropped with it.)"""
+        value a readings layer shows, a fill's soundings and gap (``_fill_token``). (The DEM
+        is the gathered context's: dropped with it.)"""
         if profile is None:
             return (None,)
         return (_array_key(np.asarray(profile.xy, float)),
@@ -1042,7 +1061,8 @@ class SectionDataProvider:
                       for s in sets),
                 tuple((d.id, d.station_set_id, d.kind, d.source_path, d.reader,
                        json.dumps(d.reader_options, sort_keys=True, default=str),
-                       self._file_times(d), getattr(self._styles.get(d.id), "shown", None))
+                       self._file_times(d), getattr(self._styles.get(d.id), "shown", None),
+                       self._fill_token(profile, d) if is_fill_kind(d.kind) else None)
                       for d in datasets))
 
     def _build(self, profile_id: str) -> _Built:
@@ -1063,6 +1083,14 @@ class SectionDataProvider:
         if built.placed is None:
             built.placed = self._placed(built.profile, built.sets, built.datasets)
         return built.placed
+
+    def _fills_of(self, built: _Built) -> dict:
+        """The profile's soundings fills placed (``_place_fill``), after its surface."""
+        if built.fills is None:
+            surface = self._surface_of(built)
+            built.fills = {d.id: self._place_fill(built.profile, d, surface)
+                           for d in built.datasets if is_fill_kind(d.kind)}
+        return built.fills
 
     def _surface_of(self, built: _Built) -> Surface | None:
         if not built.has_surface:
@@ -1095,6 +1123,7 @@ class SectionDataProvider:
         if station_line(self.store.station_sets(profile_id)) is not None:
             return True
         return any(d.kind not in READINGS_KINDS and not is_trace_kind(d.kind)
+                   and not is_fill_kind(d.kind)
                    and (d.reader_options or {}).get("z_kind") == "elevation"
                    for d in self.store.datasets(profile_id))
 
@@ -1207,8 +1236,8 @@ class SectionDataProvider:
         for d in datasets:
             if out.readings is not None and out.layout.guess is not None:
                 break
-            if is_map_dataset(d) or is_trace_kind(d.kind):
-                continue                        # a trace section gives no electrodes
+            if is_map_dataset(d) or is_trace_kind(d.kind) or is_fill_kind(d.kind):
+                continue                        # a trace section or a fill gives no electrodes
             try:                                # one odd dataset just gives no layout
                 result = self._read(d)
                 if result.mesh is None:         # a trace section stored under another kind
@@ -1243,7 +1272,7 @@ class SectionDataProvider:
             sources = self._layout_sources(profile, datasets)
         out = {}
         for d in datasets:
-            if is_map_dataset(d):
+            if is_map_dataset(d) or is_fill_kind(d.kind):
                 continue
             try:
                 out[d.id] = resolve(profile, sets, d, sources.layout)
@@ -1295,7 +1324,7 @@ class SectionDataProvider:
             return None
         datasets = self.store.datasets(profile_id)
         d = next((d for d in datasets if d.id == dataset_id), None)
-        if d is None or is_map_dataset(d):
+        if d is None or is_map_dataset(d) or is_fill_kind(d.kind):
             return None
         return resolve(profile, self.store.station_sets(profile_id), d,
                        self._layout_sources(profile, datasets).layout).fit
@@ -1311,11 +1340,112 @@ class SectionDataProvider:
         for r in self._resolved(profile, sets, datasets).values():
             if r.note:
                 return r.note
-        if all(is_trace_kind(d.kind) for d in datasets):
-            return ""                       # a processed section lacks nothing
+        if all(is_trace_kind(d.kind) or is_fill_kind(d.kind) for d in datasets):
+            return ""                       # a processed section or a fill lacks nothing
         if not sets and self.electrodes(profile_id) is None:
             return NO_STATIONS_NOTE.format(word=station_words(self.station_method(profile_id))[0])
         return ""
+
+    # -- the fill between a sounding entry's columns -----------------------------------------
+    def fill_of(self, profile_id: str, layer_id: str) -> Dataset | None:
+        """The profile's fill of the soundings of point layer ``layer_id``; None without."""
+        return next((d for d in self.store.datasets(profile_id) if is_fill_kind(d.kind)
+                     and (d.reader_options or {}).get("layer_id") == layer_id), None)
+
+    def add_fill(self, profile_id: str, layer_id: str) -> Dataset:
+        """Add the fill between the soundings of point layer ``layer_id`` to the profile as a
+        model layer ("TEM soundings, filled"): saved in the store, drawn as cells, faded below
+        the depth of investigation when a sounding has one. Raises ValueError when the profile
+        has it already or the soundings are not among the context layers."""
+        import uuid
+
+        from ..core.soundings import method_label
+        if self.fill_of(profile_id, layer_id) is not None:
+            raise ValueError(FILL_EXISTS)
+        profile = self.store.profile(profile_id)
+        setting, points = self._fill_soundings(profile, layer_id)
+        if setting is None:
+            raise ValueError(FILL_GONE)
+        d = Dataset(uuid.uuid4().hex, profile_id, "", FILL_KIND, "", 0.0, "", FILL_READER,
+                    {"layer_id": layer_id}, {}, quantity="resistivity", unit="ohm.m",
+                    name=f"{method_label(setting.method)} soundings, filled")
+        self.store.save_dataset(d)
+        doi = any(p.doi is not None and np.isfinite(p.doi) for p in points)
+        self._styles[d.id] = LayerStyle(mode="cells", fade_coverage=doi)
+        self._told_style()
+        self.notify_changed()
+        return d
+
+    def _fill_soundings(self, profile: Profile | None, layer_id: str) -> tuple:
+        """(the entry's ``SoundingSetting``, its gathered soundings on ``profile`` that are not
+        hidden there); (None, []) when the entry or its point layer is gone."""
+        if profile is None:
+            return None, []
+        items = self._items(profile)
+        setting = next((v for v in items.sounding_views.values() if v.layer_id == layer_id),
+                       None)
+        if setting is None or (self.layer_exists is not None and not self.layer_exists(layer_id)):
+            return None, []
+        hidden = self.hidden_keys(profile.id)
+        return setting, [p for p in items.points if p.kind == "sounding"
+                         and p.layer_id == layer_id and borehole_key(p) not in hidden]
+
+    def _fill_token(self, profile: Profile | None, d: Dataset) -> tuple:
+        """What a fill is built from, for the profile's build key: its soundings (count and
+        a digest of where they are and their layers), the search distance and the gap."""
+        setting, points = self._fill_soundings(profile, (d.reader_options or {}).get("layer_id"))
+        gap = getattr(self._styles.get(d.id), "fill_gap", None)
+        if setting is None:
+            return None, gap
+        digest = hashlib.sha1()
+        for p in points:
+            digest.update(np.array([p.s, p.offset, _number_or_nan(p.z_top),
+                                    _number_or_nan(p.bottom), _number_or_nan(p.doi)]).tobytes())
+            for a in (p.tops, p.values):
+                digest.update(np.asarray(a if a is not None else [], dtype=float).tobytes())
+                digest.update(b"|")
+        return len(points), digest.hexdigest(), setting.distance, gap
+
+    def _place_fill(self, profile: Profile | None, d: Dataset, surface: Surface | None):
+        """(the fill's mesh, its z kind), or ``_Failed`` with why it is empty. Each sounding
+        hangs from its own top, else from the profile's surface at its chainage; on a profile
+        without heights every top is 0 and the mesh hangs from the drawn line by depth."""
+        from ..core.numbers import fmt_trim
+        from ..core.soundings import FillColumn, fill_mesh
+        setting, points = self._fill_soundings(profile, (d.reader_options or {}).get("layer_id"))
+        if setting is None:
+            return _Failed(FILL_GONE)
+        local = surface is None or surface.local
+        columns = []
+        for p in points:
+            z = _number_or_nan(p.z_top)
+            if local:
+                z = 0.0
+            elif not np.isfinite(z):
+                z = float(np.interp(p.s, *surface.line))
+            columns.append(FillColumn(p.s, p.offset, z,
+                                      np.asarray(p.tops if p.tops is not None else [], float),
+                                      np.asarray(p.values if p.values is not None else [], float),
+                                      _number_or_nan(p.bottom), p.doi))
+        mesh = fill_mesh(columns, self.style(d.id).fill_gap, d.quantity or "resistivity",
+                         d.unit or "ohm.m")
+        if mesh is None:
+            return _Failed(FILL_TOO_FEW.format(distance=fmt_trim(setting.distance, 2)))
+        return mesh, "depth" if local else "elevation"
+
+    def fill_facts(self, d: Dataset):
+        """What Dataset Info says of a fill (``core.dataset_info.FillFacts``); None when its
+        soundings are gone."""
+        from ..core.dataset_info import FillFacts
+        from ..core.soundings import auto_gap, method_label
+        layer_id = (d.reader_options or {}).get("layer_id", "")
+        setting, points = self._fill_soundings(self._profile(d.profile_id), layer_id)
+        if setting is None:
+            return None
+        typed = self.style(d.id).fill_gap
+        gap = typed if typed is not None else auto_gap(np.array([p.s for p in points]))
+        return FillFacts(layer_id, method_label(setting.method), len(points), float(gap),
+                         typed is not None)
 
     # -- layers ----------------------------------------------------------------------------
     def source_path(self, d: Dataset) -> str:
@@ -1340,6 +1470,8 @@ class SectionDataProvider:
     def _job(self, d: Dataset, profile: Profile | None) -> "ReadJob":
         """What reading ``d`` needs, worked out on the main thread (the distance function of
         a map file is made here). Raises FileNotFoundError / ValueError / OSError."""
+        if is_fill_kind(d.kind):
+            raise ValueError("a soundings fill has no file to read")
         path = self.source_path(d)
         if not os.path.isfile(path):
             raise FileNotFoundError(path)
@@ -1369,6 +1501,8 @@ class SectionDataProvider:
         for pid in profile_ids:
             profile = self._profile(pid)
             for d in self.store.datasets(pid):
+                if is_fill_kind(d.kind):        # built from the soundings, never read
+                    continue
                 try:
                     job = self._job(d, profile)
                 except Exception:               # noqa: BLE001 - reported when drawn
@@ -1408,10 +1542,12 @@ class SectionDataProvider:
                 datasets: list[Dataset]) -> dict:
         """Every dataset placed in chainage by id: ``_place``'s (mesh, z kind), or a
         ``_Failed`` with the message of what reading or placing it raised (that layer's
-        error). Resolved once."""
+        error). Resolved once. A soundings fill is not among them (``_fills_of``)."""
         layout = None if profile is None else self._layout_sources(profile, datasets).layout
         out = {}
         for d in datasets:
+            if is_fill_kind(d.kind):
+                continue
             try:
                 dmap = None
                 if profile is not None and not is_map_dataset(d):
@@ -1605,7 +1741,7 @@ class SectionDataProvider:
     def _error_text(self, d: Dataset, exc: BaseException) -> str:
         """The plain message a layer shows for what reading, placing or hanging raised."""
         from ..libs import MissingLibrary
-        if isinstance(exc, MissingLibrary):
+        if isinstance(exc, MissingLibrary) or is_fill_kind(d.kind):
             return str(exc)
         src = self.source_path(d)
         if isinstance(exc, _Plain):
@@ -1622,7 +1758,7 @@ class SectionDataProvider:
         The placement and the surface are the profile's cached ones (``_build``); the layers
         come in the user's drawing order (``ordered``), which never changes the surface."""
         built = self._build(profile_id)
-        placed = self._placed_of(built)
+        placed = {**self._placed_of(built), **self._fills_of(built)}
         surface = self._surface_of(built)
         layers = [self._layer(d, placed[d.id], surface)
                   for d in self.ordered(profile_id, built.datasets)]

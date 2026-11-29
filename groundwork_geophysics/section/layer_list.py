@@ -10,7 +10,7 @@ from qgis.PyQt.QtWidgets import (QApplication, QCheckBox, QFrame, QHBoxLayout, Q
                                  QMessageBox, QScrollArea, QSizePolicy, QSlider, QSplitter,
                                  QToolButton, QVBoxLayout, QWidget)
 
-from ..core.dataset_types import type_label
+from ..core.dataset_types import is_fill_kind, type_label
 from .data import SectionLayer, layer_name
 from .readout import format_value, unit_label
 from .scale_dialog import DisplayDialog, ramp_icon
@@ -25,6 +25,9 @@ MIN_NAME_WIDTH = 60             # a long name is cut (full name in the tooltip),
 #: tooltip): the layer name gets the room first
 MIN_SUMMARY_TEXT = "…"
 REMOVE_TEXT = "Remove from profile…"
+#: what removing a soundings fill keeps
+FILL_STAYS = ("The soundings stay; you can fill between them again from a sounding's "
+              "right-click menu in the section.")
 #: first entry of a layer whose reader needs a library that is not installed
 INSTALL_TEXT = "Install {name}…"
 INSTALL_HINT = "Right-click the layer and choose " + INSTALL_TEXT
@@ -33,7 +36,7 @@ NEEDS_LIBRARY_TIP = "Install {name} first"
 DISPLAY_FIELDS = ("scale", "mode", "contour_step", "contour_major", "contour_minor",
                   "grid_cell", "interpolation", "fade_coverage", "coverage_threshold",
                   "fade_mode", "shown", "clip_percent", "gain", "contour_colour",
-                  "contour_width", "max_depth")
+                  "contour_width", "max_depth", "fill_gap")
 DISPLAY_TEXT = "Display…"
 MISFIT_TEXT = "Misfit summary…"
 INFO_TEXT = "Dataset info…"
@@ -289,7 +292,8 @@ class _LayerRow(QWidget):
             self.scale_button.setIcon(ramp_icon(style.scale, 40, 10))
         self.scale_button.set_summary(_scale_text(layer), self._scale_tip)
         d = layer.dataset
-        tip = f"{layer_name(d)} (version {d.version})\n{type_label(d.kind)}\n{d.source_path}"
+        tip = f"{layer_name(d)} (version {d.version})\n{type_label(d.kind)}"
+        tip += f"\n{d.source_path}" if d.source_path else ""
         self.check.setToolTip(tip if ok else f"{tip}\n\n{layer.error}")
         self.check.setStyleSheet("" if ok else "color: #c00000;")
         self._share_room()
@@ -651,10 +655,11 @@ class LayerList(QWidget):
         layer = self._layers.get(dataset_id)
         if self.provider is None or layer is None:
             return False
+        stays = (FILL_STAYS if is_fill_kind(layer.dataset.kind) else
+                 "The model file stays where it is; you can add it again with Add Data.")
         answer = QMessageBox.question(
             self, "Remove from profile",
-            f"Remove “{layer_name(layer.dataset)}” from this profile?\n\n"
-            "The model file stays where it is; you can add it again with Add Data.",
+            f"Remove “{layer_name(layer.dataset)}” from this profile?\n\n{stays}",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:

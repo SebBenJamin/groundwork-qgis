@@ -33,7 +33,7 @@ from qgis.core import (Qgis, QgsFeature, QgsFillSymbol, QgsGeometry,
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtGui import QColor
 
-from ..core.dataset_types import is_trace_kind
+from ..core.dataset_types import is_fill_kind, is_trace_kind
 from ..ids import LEGACY_ID
 from .project_actions import SCOPE, plugin_group, station_radius
 from .qgis_objects import as_kind, handed_over
@@ -141,8 +141,9 @@ def representations(dataset) -> tuple:
 
 
 def in_3d(kind: str) -> bool:
-    """True for the kinds the 3D view can show: models and reflection sections."""
-    return kind.endswith("_model") or is_trace_kind(kind)
+    """True for the kinds the 3D view can show: models (a soundings fill among them) and
+    reflection sections."""
+    return kind.endswith("_model") or is_fill_kind(kind) or is_trace_kind(kind)
 
 
 def _size(value) -> float | None:

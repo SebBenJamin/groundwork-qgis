@@ -48,6 +48,8 @@ class ModelLook:
     contour_width: float | None = None
     #: trace sections: shown down to this depth (m) below their top; None = the whole record
     max_depth: float | None = None
+    #: soundings fills: neighbours up to this far apart (m) are joined; None = Auto
+    fill_gap: float | None = None
 
 
 @dataclass
@@ -166,7 +168,7 @@ def _model(d) -> ModelLook | None:
                      else None,
                      _clip(d), d.get("gain") if isinstance(d.get("gain"), dict) else None,
                      _colour(d.get("contour_colour")), _width(d.get("contour_width")),
-                     _depth(d.get("max_depth")))
+                     _depth(d.get("max_depth")), _depth(d.get("fill_gap")))
 
 
 def _depth(v) -> float | None:

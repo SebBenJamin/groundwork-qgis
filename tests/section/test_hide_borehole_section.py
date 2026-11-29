@@ -115,7 +115,7 @@ def _sounding_items(points):
 def test_right_click_hides_a_sounding_and_show_brings_it_back(qgis_app, dock, monkeypatch):
     from qgis.PyQt.QtWidgets import QMenu
 
-    from groundwork_geophysics.section.dock import HIDE_IN_SECTION
+    from groundwork_geophysics.section.dock import FILL_TEXT, FILL_TIP, HIDE_IN_SECTION
     dock.provider.context_source = lambda profile: _sounding_items([_sounding()])
     dock.provider.notify_changed()
     _visible(qgis_app, dock)
@@ -131,7 +131,7 @@ def test_right_click_hides_a_sounding_and_show_brings_it_back(qgis_app, dock, mo
     assert [p.label for p in dock.provider.drawn_context(pid).points] == ["S1"]
     assert dock.handle_right_click(12.0, -2.0, None)
     assert shown[-1] == [(HIDE_IN_SECTION, "Leave this sounding out of this profile's "
-                                           "section and plates")]
+                                           "section and plates"), (FILL_TEXT, FILL_TIP)]
     assert dock.provider.drawn_context(pid).points == []
     assert dock.provider.snapshot(pid).context.points == []
     dock._ctx = None

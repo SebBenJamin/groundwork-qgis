@@ -1,8 +1,8 @@
 """The section styles of the models (colour scale, display mode, contours, interpolation,
 coverage fade, opacity, shown or not; for reflection sections the clip and the display
-options) and the drawing order of each profile's layers, kept in the QGIS project so they
-survive saving and reopening; a style copied from one model to every model of the same
-method."""
+options; for a soundings fill its gap) and the drawing order of each profile's layers, kept
+in the QGIS project so they survive saving and reopening; a style copied from one model to
+every model of the same method."""
 from __future__ import annotations
 
 import json
@@ -31,7 +31,7 @@ def look_of(dataset_id: str, style) -> ModelLook:
                      style.clip_percent,
                      style.gain.to_dict() if style.gain.active() or style.gain.show_muted
                      else None, style.contour_colour, style.contour_width,
-                     getattr(style, "max_depth", None))
+                     getattr(style, "max_depth", None), getattr(style, "fill_gap", None))
 
 
 def styled(style, look: ModelLook):
@@ -53,7 +53,7 @@ def styled(style, look: ModelLook):
                    shown=look.shown if look.shown is not None else style.shown,
                    clip_percent=look.clip_percent, gain=DisplayGain.from_dict(look.gain),
                    contour_colour=look.contour_colour, contour_width=look.contour_width,
-                   max_depth=look.max_depth)
+                   max_depth=look.max_depth, fill_gap=look.fill_gap)
 
 
 def styles_to_json(styles: dict) -> str:

@@ -84,6 +84,9 @@ SHOW_IN_SECTION = "Show in Section"
 APPLIED_ALL = ("Style applied to {n} other {what}(s) of the project. Ctrl+Z in the "
                "panel takes it back.")
 NO_ID_TIP = "This borehole has no id in its layer, so it cannot be hidden on its own."
+FILL_TEXT = "Fill Between Soundings"
+FILL_TIP = ("Add a layer to this profile that fills between these soundings, coloured like "
+            "a model")
 
 
 def hidden_words(boreholes: bool = True, soundings: bool = False) -> str:
@@ -850,7 +853,8 @@ class SectionDock(QDockWidget):
 
     def handle_right_click(self, s: float, z: float, global_point) -> bool:
         """A Pan-mode right-click at (s, z): on a borehole or sounding column, a menu to hide
-        it in this profile's section (and its plates). True when the menu was shown."""
+        it in this profile's section (and its plates); on a sounding also to fill between
+        its set's soundings (once per profile). True when the menu was shown."""
         from qgis.PyQt.QtGui import QCursor
 
         from ..core.context import borehole_key
@@ -874,8 +878,35 @@ class SectionDock(QDockWidget):
                               "the borehole viewer still shows it")
             action.triggered.connect(partial(self._hide_borehole, key, point.label,
                                              sounding))
+        if sounding:
+            self._add_fill_action(menu, point.layer_id)
         menu.exec(global_point if global_point is not None else QCursor.pos())
         return True
+
+    def _add_fill_action(self, menu: QMenu, layer_id: str) -> None:
+        """Fill Between Soundings: disabled, saying why, when the profile has that fill."""
+        from .data import FILL_EXISTS
+        action = menu.addAction(FILL_TEXT)
+        profile_id = self.current_profile_id()
+        if profile_id is not None and self.provider.fill_of(profile_id, layer_id) is not None:
+            action.setEnabled(False)
+            action.setToolTip(FILL_EXISTS)
+            return
+        action.setToolTip(FILL_TIP)
+        action.triggered.connect(partial(self.add_fill, layer_id))
+
+    def add_fill(self, layer_id: str, *_args) -> None:
+        """Add the fill between the soundings of ``layer_id`` to the open profile's layers
+        (Remove on its row takes it away again; the soundings are never touched)."""
+        profile_id = self.current_profile_id()
+        if profile_id is None or self.provider is None:
+            return
+        try:
+            d = self.provider.add_fill(profile_id, layer_id)
+        except ValueError as exc:
+            self.readout.setText(str(exc))
+            return
+        self.readout.setText(f"“{d.name}” added to this profile's layers")
 
     def _show_hidden_menu(self, global_point) -> bool:
         """Off the columns: when boreholes or soundings are hidden in this profile, offer
