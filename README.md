@@ -30,6 +30,7 @@ included as a demo.*
 | 🗺️ **Map and section, linked** | A section panel under the map. Move the mouse over the section and a cursor follows on the map, and the other way round. |
 | 📥 **Your files as they are** | ERT models from R2/ResIPy, ZondRes2D, pyGIMLi/BERT and VTK, plus measured data and misfit; seismic refraction velocity models from Refrapy and pyGIMLi, faded where no ray reached; processed seismic reflection sections from SEG-Y, in depth; radargrams from GSSI and pulseEKKO files, hung from the ground line. Any other text table works too: say which column is what, as in QGIS's own text import. Files are read where they lie and never changed. |
 | 📍 **On the real electrodes** | Models are placed on the surveyed electrode positions, even when only some were measured, with a report of how well they fit. Sections in local heights get a reference height. |
+| 📶 **TEM and VES soundings** | Imported once from Aarhus Workbench / SPIA, IPI2Win, IX1D or any table, then shown as resistivity columns on every profile nearby, in the borehole viewer and in 3D. Fill between them on a profile when you ask. |
 | 🪨 **Context on the section** | Boreholes as lithology columns with log curves, one or more geology (or soil, land use) maps as strips above the ground, a terrain line from a DEM, crossing lines and ties to crossing profiles. All styled through QGIS. |
 | ✏️ **Interpretation as QGIS layers** | Draw lines, polygons and points on the section per profile, with type, name, confidence and note. Undo, frozen versions, 2D and 3D layers, DXF and CSV export. |
 | 📄 **Report plates** | A4 and A3 layouts with stacked sections, colour bars, legends, a mini-map and a title block, exported as vector PDF. Your text edits survive updates. |
@@ -103,6 +104,7 @@ The same pages, in the repository:
   [Placement on the electrodes](docs/user/howto/placement.md) ·
   [Reference height](docs/user/howto/reference-height.md) ·
   [Boreholes and logs](docs/user/howto/boreholes.md) ·
+  [Soundings (TEM and VES)](docs/user/howto/soundings.md) ·
   [Geology, crossing lines and ties](docs/user/howto/context.md) ·
   [Interpretation](docs/user/howto/interpretation.md) ·
   [Field notes](docs/user/howto/field-notes.md) · [Dataset info](docs/user/howto/dataset-info.md) ·
@@ -137,7 +139,9 @@ If Groundwork saves you time, you can buy me a coffee:
   (needs the internet for the live layers). The reflection-section pictures of the how-to:
   `scripts/render_reflection_pictures.py`, from the Vaud demo (needs segyio in `.testlibs`).
   The GPR pictures: `scripts/render_gpr_pictures.py`, from a trial project built from the
-  open radar data below (not in the repository; the script says what it needs).
+  open radar data below (not in the repository; the script says what it needs). The soundings
+  pictures: `scripts/render_sounding_pictures.py`, from the USGS Edwards TEM files below
+  (likewise downloaded first).
 - **Working copy in QGIS**: `scripts/dev_install.ps1` links `groundwork_geophysics/` into the
   plugin folder of your QGIS 4 default profile.
 - The scripts expect QGIS 4.2.3 in its default install folder (`C:\Program Files\QGIS 4.2.3`).
@@ -208,6 +212,11 @@ from Grützner, C. et al. (2020): Geophysical survey (GPR, ERT, magnetic) on act
 Slovenia and Italy. PANGAEA, https://doi.org/10.1594/PANGAEA.922902. CC BY 4.0. The
 resistivity models were inverted with pyGIMLi from the authors' readings for these pictures.
 Terrain: lidar DMR1, ARSO (Slovenian Environment Agency).
+
+**Soundings pictures of the documentation** (`docs/images/howto/soundings-*`,
+`context-layers-soundings.png`): TEM soundings at Edwards Air Force Research Laboratory,
+California, U.S. Geological Survey data release, https://doi.org/10.5066/P9ZGZTA4. Public
+domain.
 
 Licences: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/ ·
 Datenlizenz Deutschland Namensnennung 2.0 (dl-de/by-2-0), https://www.govdata.de/dl-de/by-2-0 ·

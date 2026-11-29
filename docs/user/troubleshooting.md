@@ -87,7 +87,7 @@ so is everything above the ground line in a section corrected to the ground. To 
 
 A profile without any heights (no station heights, no DEM, a depth model) is drawn as a local
 section, in depth below its surface. Until it has a [reference height](howto/reference-height.md),
-it has no DEM line, no boreholes, no ties with other profiles, no interpretation export and no
+it has no DEM line, no boreholes (soundings do show: they hang from the flat line), no ties with other profiles, no interpretation export and no
 3D view. **Reference Height…** next to **Topography** lifts it to real heights with one height
 at one place.
 
@@ -104,6 +104,21 @@ at one place.
 | Red triangle at the top | Elevation column and DEM disagree by more than the tolerance | Check which one is right; hover the top to see both numbers |
 | "No height" in the viewer | No elevation, no DEM, no surface line at that point | Fill in the elevation, or choose a DEM in **Context Layers…** |
 | No curves in the viewer | No curve table set up, or its IDs don't match | **Context Layers… → Add Curve Table**; compare IDs |
+
+## When soundings don't show
+
+| What you see | Usual cause | Fix |
+|---|---|---|
+| No sounding columns on the section | The soundings lie farther from the line than the entry's **Search distance for these soundings** | Raise it in **Context Layers… → Soundings** |
+| No sounding columns on the section | The positions were read in the wrong coordinate system: the points lie far away on the map | Import again and choose the right coordinate system under **Positions** |
+| Fewer soundings than files | Soundings without a position, or with a problem in their layers, were left out | Read the import's result in the message bar; give them a point in your point layer, or check the file |
+| *No point: left out* in Import Soundings | The point layer has no point with that name | Correct the name in the point layer, or choose the point in the **Point** column |
+| A sounding on the map, but no column | Its layer table has no rows for its id, or the entry's layer fields point at the wrong fields | Check the fields under **Layer table** in the entry |
+| One sounding missing on one profile | Hidden in this section | Right-click the section → **Show Hidden Soundings** |
+| Columns as thin as lines | Many soundings close together, zoomed out | Zoom in; the mouse names each sounding |
+| **Fill Between Soundings** is greyed out | This profile already has that fill | Use the fill in the **Layers** list |
+| The fill says it is empty | Fewer than two soundings of the set are on this profile | Raise the search distance, or show hidden soundings |
+| Columns pale and all alike | No resistivity model on the profile, so the layer table's style is used, and its classes span a few extreme values | **Soundings Style…**: set the classes over the range you want; or add a model or **Fill Between Soundings**, whose colour scale the columns then take |
 
 ## In the 3D view
 

@@ -109,4 +109,7 @@ are read, also wrapped files; LAS 3.0 and logs indexed by time are refused with 
 
 If something doesn't show, see [Troubleshooting](../troubleshooting.md#when-boreholes-dont-show).
 
+TEM and VES soundings work like boreholes but come in through their own tab: see
+[Soundings](soundings.md).
+
 *These steps are checked by the plugin's tests on the templates* (`tests/docs/test_borehole_guide.py`).

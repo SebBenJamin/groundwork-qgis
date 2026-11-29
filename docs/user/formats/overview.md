@@ -10,11 +10,13 @@ Which methods Groundwork works with, which files it reads, and what it writes.
 | **Seismic refraction** | velocity models, from any program that writes one of the formats below | Vp section (m/s), with its ray coverage if the file has one |
 | **Seismic reflection** | processed sections (stack, migrated or depth section) as SEG-Y | the section in depth, in grey or any colour ramp |
 | **GPR** (ground-penetrating radar) | radargrams in GSSI and pulseEKKO files | the radargram in depth, hung from the ground line |
+| **TEM** (transient electromagnetics) | inverted sounding models | resistivity columns on every profile nearby; filled between on request |
+| **VES** (vertical electrical soundings) | inverted sounding models | resistivity columns on every profile nearby; filled between on request |
 | any other method | a model or grid as a text table | a section of the value you name, with its unit |
 
 Radar in other makers' formats loads when exported as SEG-Y, as a reflection section.
 
-Everything is 2D: one section along one profile line. 3D models and 3D electrode layouts are refused with a message.
+Everything is 2D: one section along one profile line. 3D models and 3D electrode layouts are refused with a message. Soundings are the exception: they are points on the map, imported once and shown on every profile near them ([Soundings](../howto/soundings.md)).
 
 ## Files you add with Add Data
 
@@ -124,6 +126,72 @@ Any table of numbers, read with the columns you assign in Add Data:
 
 Delimiter, header lines, column names and decimal comma are detected or set by you. The details are in [Add data](../howto/add-data.md#file-format-text-tables-only).
 
+## Files you import as soundings
+
+**Groundwork → Context Layers… → Soundings → Import Soundings…** reads the layer models of TEM
+and VES soundings. The format is recognised by the content; a table that is not recognised
+gets its columns from you. Add Data does not read these files: given one, it says where to
+import it. How the soundings are used is in [Soundings](../howto/soundings.md).
+
+| Format | Typical file | Method | Positions |
+|---|---|---|---|
+| [Aarhus Workbench / SPIA model](#aarhus-workbench-spia-model) | `*_inv.xyz`, or its `.csv` twin | TEM (from the file) | in the file, with its coordinate system |
+| [IPI2Win result](#ipi2win-result) | `*.res`, one per sounding | VES | none: from a point layer |
+| [IX1D model](#ix1d-model) | `*.MDL`, one per sounding | VES or TEM (you choose) | in the file, when not 0; coordinate system you choose |
+| [Table of sounding layers](#table-of-sounding-layers) | `*.csv`, `*.txt` | you choose | columns you assign, or a point layer |
+
+In every format a sounding is left out, with its reason in the import's list, when it has no
+layers, a missing resistivity, a resistivity of zero or less, or depths that do not increase.
+A file whose layout does not fit is refused with a message naming it.
+
+### Aarhus Workbench / SPIA model
+
+- The `.xyz` export: a header of lines starting with `/`, then one row per sounding. Read from
+  the header: the missing-value number (`DUMMY`, 9999 by default), the number of layers, the
+  coordinate system (`COORDINATE SYSTEM` or `EPSG`) and the data type (TEM).
+- Columns are found by their names, in any case: the line number, the coordinates, the
+  elevation, the data residual, and per layer the resistivity (`RHO_I_3`, `RHO_3`, `RHO[2]`)
+  and the depths (`DEP_TOP_…`, else the thicknesses `THK_…`, else `DEP_BOT_…`). Layers may be
+  numbered from 0 or from 1. A file with conductivity only (`SIGMA`, mS/m) is turned into
+  resistivity.
+- Of the two depths of investigation, `DOI_STANDARD` is the one used; `DOI_CONSERVATIVE` is
+  kept but not used.
+- The comma-separated twin (the column line first, no header block) is read the same way.
+  It names no coordinate system: choose it in the import.
+- Uncertainty columns (`…STD…`) are not read. A row with fewer values than the column
+  line names is left out, with its reason.
+
+### IPI2Win result
+
+- The `.res` file IPI2Win writes for one sounding: a title, the array, the point name, the
+  number of layers with the fit error, a line of resistivities and a line of thicknesses.
+- No position is in the file: the positions come from a point layer, matched by name.
+- Written and checked against one real set of files; a variant it does not know is refused.
+
+### IX1D model
+
+- IX1D's flat ASCII model export: a header line with the name, northing, easting and
+  elevation, a line of column names, then one row per layer (number, resistivity, thickness,
+  depth, elevation); the last layer has its number and resistivity only. A conductivity
+  column (mS/m) is turned into resistivity.
+- Northing and easting both 0 count as no position. The file names no coordinate system.
+- Written from the program's manual, without a real file to check it against.
+
+### Table of sounding layers
+
+Any table of numbers, with the columns you assign under **Assign Columns…**:
+
+- **One row per layer**: Sounding (a new sounding starts each time it changes), Resistivity,
+  and Thickness, Top depth or Bottom depth; optionally Easting, Northing and Ground elevation.
+  Without a sounding column the whole file is one sounding, named after the file.
+- **One row per sounding**: Sounding, First resistivity, and First thickness or First top
+  depth; the further layers are the columns with the same name and the next numbers
+  (`Rho_1`, `Rho_2`, …). Optionally Easting, Northing, Ground elevation and Depth of
+  investigation (DOI).
+
+The last layer's thickness is not needed. Delimiter and decimal comma are found as for other
+text tables.
+
 ## Data you bring in as QGIS layers
 
 Everything around the sections comes from ordinary QGIS layers, in any format QGIS opens (GeoPackage, shapefile, CSV, Excel, WMS/WFS, GeoTIFF, …). You choose them in **Context Layers…**; they are only read, never changed.
@@ -131,19 +199,20 @@ Everything around the sections comes from ordinary QGIS layers, in any format QG
 | Data | Layer | Where it is described |
 |---|---|---|
 | Boreholes: collars, layers, curves | a point layer and two tables, linked by an ID | [Borehole tables](borehole-tables.md), [Boreholes and logs](../howto/boreholes.md) |
+| Soundings you already have as layers | a point layer and a table of layers, linked by an ID | [Soundings](../howto/soundings.md#the-soundings-entry) |
 | Geology and other map units | polygon layers, drawn as bands over the section | [Context Layers…](../howto/boreholes.md#context-layers-field-by-field), **Band and DEM** tab |
 | Terrain | a raster layer (DEM) | [Reference height](../howto/reference-height.md) |
 | Crossing lines | line layers, marked where they cross the profile | **Lines** tab |
 | Points near the line | point layers | **Points** tab |
 | Surveyed station positions | a text table or a point layer | [Placement on the electrodes](../howto/placement.md) |
 
-Borehole curves come as a table of depth and values; LAS well-log files are not read.
+Borehole curves come as a table of depth and values, or from LAS well-log files through [Import LAS…](../howto/boreholes.md#logs-from-las-files).
 
 ## What Groundwork writes
 
 | What | Format | Where |
 |---|---|---|
-| Profiles, datasets, interpretation, field notes | GeoPackage | `<project>_groundwork.gpkg` next to the QGIS project |
+| Profiles, datasets, interpretation, field notes, imported soundings | GeoPackage | `<project>_groundwork.gpkg` next to the QGIS project |
 | Report plates | vector PDF, one per plate or one combined | a folder you choose ([Report plates](../howto/plates.md)) |
 | Interpretation in 3D | GeoPackage or DXF | **Interpretation → Export…** in the section panel |
 | Curtains for the 3D view | LAS point clouds and pictures | the folder `<project>_groundwork_3d` ([The 3D view](../howto/3d-view.md)) |
