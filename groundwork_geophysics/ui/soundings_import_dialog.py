@@ -694,16 +694,17 @@ class SoundingsImportDialog(QDialog):
         """One tick box per kind of repeat the files hold, ticked by default; how many will
         be left out."""
         found = self._repeats(kept, xy, crs)
-        left = 0
         for check, reason, words in ((self.stored_check, imp.STORED, REPEAT_STORED),
                                      (self.twice_check, imp.TWICE, REPEAT_TWICE)):
-            names = [s.name for s, why in zip(kept, found) if why == reason]
+            names = [s.name for s, kinds in zip(kept, found) if reason in kinds]
             check.setVisible(bool(names))
             if names:
                 check.setText(words[len(names) == 1].format(n=fmt_count(len(names))))
                 check.setToolTip(repeat_tip(names))
-                left += len(names) if check.isChecked() else 0
-        return left
+        ticked = {k for k, check in ((imp.STORED, self.stored_check),
+                                     (imp.TWICE, self.twice_check))
+                  if check.isChecked() and not check.isHidden()}
+        return sum(1 for kinds in found if kinds & ticked)
 
     def _summary(self, n: int, kept: list, xy: list, left: int = 0) -> str:
         """"9 of 9 soundings have a position and will be imported." (with ``left`` repeats
@@ -749,5 +750,5 @@ class SoundingsImportDialog(QDialog):
             elevation=self.elevation_combo.currentData(),
             append_to=self.add_to_combo.currentData(),
             profiles_per_line=self.lines_check.isVisibleTo(self) and self.lines_check.isChecked(),
-            leave_out_stored=self.stored_check.isChecked(),
-            leave_out_twice=self.twice_check.isChecked())
+            leave_out_stored=self.stored_check.isChecked() and self.stored_check.isVisibleTo(self),
+            leave_out_twice=self.twice_check.isChecked() and self.twice_check.isVisibleTo(self))

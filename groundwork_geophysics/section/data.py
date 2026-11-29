@@ -456,6 +456,18 @@ def _context_for_look(context, look):
                    field_notes=context.field_notes if look.field_notes else [])
 
 
+def has_own_heights(store, profile_id: str) -> bool:
+    """Whether the profile has heights of its own in the store: stations with heights, or a
+    model stored as an elevation model (not readings, a reflection section or a fill)."""
+    from ..core.dataset_types import READINGS_KINDS
+    if station_line(store.station_sets(profile_id)) is not None:
+        return True
+    return any(d.kind not in READINGS_KINDS and not is_trace_kind(d.kind)
+               and not is_fill_kind(d.kind)
+               and (d.reader_options or {}).get("z_kind") == "elevation"
+               for d in store.datasets(profile_id))
+
+
 def without_heights(context: ContextItems) -> tuple[ContextItems, bool]:
     """``context`` without what needs real elevations (the DEM line, the boreholes) for a
     local section, and whether anything drawable was left out. Soundings stay, without
@@ -1182,16 +1194,10 @@ class SectionDataProvider:
     def _has_heights(self, profile_id: str) -> bool:
         """Stations with heights, a model stored as an elevation model (not readings), or a
         sounding with an elevation of its own (``_has_elevated_soundings``)."""
-        from ..core.dataset_types import READINGS_KINDS
         profile = self._profile(profile_id)
         if profile is None:
             return False
-        if station_line(self.store.station_sets(profile_id)) is not None:
-            return True
-        if any(d.kind not in READINGS_KINDS and not is_trace_kind(d.kind)
-               and not is_fill_kind(d.kind)
-               and (d.reader_options or {}).get("z_kind") == "elevation"
-               for d in self.store.datasets(profile_id)):
+        if has_own_heights(self.store, profile_id):
             return True
         return self._has_elevated_soundings(profile)
 

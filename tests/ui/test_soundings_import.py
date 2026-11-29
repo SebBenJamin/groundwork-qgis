@@ -889,9 +889,34 @@ def test_no_ground_sentence_where_profiles_have_heights_or_a_dem(project_store, 
     from groundwork_geophysics.core.model import profile_from_polyline
     st.save_profile(profile_from_polyline("Drawn", "EPSG:25832", np.array(
         [[499990.0, 6200000.0], [500030.0, 6200010.0]])))
+    here, away = _dem(prj, tmp_path / "here.tif", 499980.0), _dem(prj, tmp_path / "away.tif",
+                                                                  600000.0)
     with_dem = run_import(_plan([workbench_xyz(tmp_path / "b.xyz", n_soundings=3, x0=500001.0)]),
-                          st, prj, ContextSettings(buffer=40.0, dem_layer_id="dem"))
+                          st, prj, ContextSettings(buffer=40.0, dem_layer_id=here.id()))
     assert GROUND not in with_dem.message
+    # an elevation model that does not cover the profile gives it no ground
+    elsewhere = run_import(_plan([workbench_xyz(tmp_path / "c.xyz", n_soundings=3,
+                                                x0=500002.0)]),
+                           st, prj, ContextSettings(buffer=40.0, dem_layer_id=away.id()))
+    assert elsewhere.message.endswith(GROUND)
+
+
+def _dem(prj, path, x0):
+    """A 60 m x 30 m elevation model from (x0, 6200020) down, 50 m everywhere."""
+    from osgeo import gdal, osr
+    from qgis.core import QgsRasterLayer
+    with gdal.ExceptionMgr(useExceptions=True), osr.ExceptionMgr(useExceptions=True):
+        ds = gdal.GetDriverByName("GTiff").Create(str(path), 60, 30, 1, gdal.GDT_Float32)
+        ds.SetGeoTransform((x0, 1.0, 0, 6200020.0, 0, -1.0))
+        srs = osr.SpatialReference()
+        srs.ImportFromEPSG(25832)
+        ds.SetProjection(srs.ExportToWkt())
+        ds.GetRasterBand(1).WriteArray(np.full((30, 60), 50.0, dtype="float32"))
+        ds = None
+    layer = QgsRasterLayer(str(path), path.stem)
+    assert layer.isValid()
+    prj.addMapLayer(layer)
+    return layer
 
 
 def test_a_towed_line_with_a_turn_keeps_the_files_order():
@@ -981,9 +1006,10 @@ def test_repeats_are_a_tick_box_shown_only_when_there_are_some(project_store, tm
     again = make_dialog(prj, st, twins, settings.soundings)
     assert again.stored_check.isVisibleTo(again)
     assert again.stored_check.text() == "Leave out 2 soundings that are already in the project"
-    assert not again.twice_check.isVisibleTo(again)                  # stored wins
+    assert again.twice_check.text() == "Leave out 1 sounding that comes twice in these files"
     assert again.summary.text().endswith("0 will be imported, 2 left out as repeats.")
     again.stored_check.setChecked(False)
+    again.twice_check.setChecked(False)
     assert again.summary.text().endswith("have a position and will be imported.")
 
 
@@ -994,7 +1020,7 @@ def test_unticked_repeats_are_imported_with_ids_made_unique(project_store, tmp_p
     dlg = make_dialog(prj, st, _twins(tmp_path))
     dlg.twice_check.setChecked(False)
     plan = dlg.plan()
-    assert plan.leave_out_twice is False and plan.leave_out_stored is True
+    assert plan.leave_out_twice is False and plan.leave_out_stored is False   # hidden
     result = run_import(plan, st, prj, _settings())
     assert result.imported == 2 and result.left_out == []
     ids = sorted(f["id"] for f in prj.mapLayer(result.setting.layer_id).getFeatures())
@@ -1009,3 +1035,58 @@ def test_the_dialog_with_repeats_fits_a_laptop(project_store, tmp_path, make_dia
     dlg = make_dialog(prj, st, _twins(tmp_path))
     dlg.fit_screen(QRect(0, 0, width, height - 40))
     assert dlg.height() <= 580
+
+
+def test_the_tick_box_counts_what_the_import_leaves_out(project_store, tmp_path, make_dialog):
+    # positions from a layer, one sounding without a point, two at one point: the box says
+    # one repeat and the import leaves out exactly that one
+    from groundwork_geophysics.ui.soundings_import import NO_POINT, TWICE, run_import
+    st, prj = project_store
+    _points(prj, [("A", 1000.0, 2000.0, 50.0), ("B", 1000.0, 2000.0, 50.0)])
+    dlg = make_dialog(prj, st, _ves_files(tmp_path, ["A", "B", "C"]))
+    dlg.name_combo.setField("site")
+    assert dlg.match_status(2) == "No point: left out"
+    assert dlg.twice_check.isVisibleTo(dlg) and not dlg.stored_check.isVisibleTo(dlg)
+    assert dlg.twice_check.text() == "Leave out 1 sounding that comes twice in these files"
+    result = run_import(dlg.plan(), st, prj, _settings())
+    assert sorted(result.left_out) == [("B", TWICE), ("C", NO_POINT)]
+    assert result.imported == 1
+
+
+def test_a_repeat_that_is_stored_and_twice_counts_under_both(project_store, tmp_path,
+                                                             make_dialog):
+    from groundwork_geophysics.ui.soundings_import import TWICE, run_import
+    st, prj = project_store
+    twins = _twins(tmp_path)
+    settings = _settings()
+    run_import(_plan(twins[:1]), st, prj, settings)                  # X is in the project
+    dlg = make_dialog(prj, st, twins, settings.soundings)
+    assert dlg.stored_check.text() == "Leave out 2 soundings that are already in the project"
+    assert dlg.twice_check.text() == "Leave out 1 sounding that comes twice in these files"
+    dlg.stored_check.setChecked(False)                                # twice stays ticked
+    assert dlg.summary.text().endswith("1 will be imported, 1 left out as repeats.")
+    result = run_import(dlg.plan(), st, prj, settings)
+    assert result.imported == 1 and result.left_out == [("X", TWICE)]
+
+
+def test_a_hidden_box_leaves_nothing_out(project_store, tmp_path, make_dialog):
+    st, prj = project_store
+    dlg = make_dialog(prj, st, [workbench_xyz(tmp_path / "s.xyz", n_soundings=2)])
+    plan = dlg.plan()
+    assert plan.leave_out_stored is False and plan.leave_out_twice is False
+
+
+def test_any_failure_after_writing_offers_no_retry(project_store, tmp_path, monkeypatch):
+    from groundwork_geophysics.ui import soundings_import
+    from groundwork_geophysics.ui.soundings_import import WrittenError, run_import
+    st, prj = project_store
+    settings = _settings()
+    first = run_import(_plan([workbench_xyz(tmp_path / "a.xyz", n_soundings=2)]), st, prj,
+                       settings)
+
+    def broken(*_a, **_k):
+        raise OSError("the disk is full")
+    monkeypatch.setattr(soundings_import, "profile_reach", broken)
+    with pytest.raises(WrittenError, match="Do not import the files again"):
+        run_import(_plan([workbench_xyz(tmp_path / "b.xyz", n_soundings=2, n_layers=5)],
+                         append_to=first.entry), st, prj, settings)

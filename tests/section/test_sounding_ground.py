@@ -315,3 +315,53 @@ def test_the_light_path_skips_soundings_whose_layer_table_is_gone(qgis_app):
         assert g.sounding_keys([line], elevated=True) == {"p1": []}
     finally:
         g.close()
+
+
+def test_the_ground_follows_through_notify_changed(drawn):
+    # an edited elevation, a smaller search distance (fewer soundings), a removed layer
+    _st, p, provider = drawn
+    source = provider.context_source
+    source.points[2] = replace(source.points[2], z_top=220.0)
+    provider.notify_changed()
+    assert _ground(provider, p.id, 40.0) == pytest.approx(220.0)
+    source.points = source.points[:2]                     # the others beyond the distance
+    provider.notify_changed()
+    assert _ground(provider, p.id, 40.0) == pytest.approx(213.0)      # level beyond 25 m
+    assert provider.ground_note(p.id).startswith("Ground line from the elevations of 2 ")
+    source.points = []
+    provider.notify_changed()
+    assert provider.is_local(p.id)
+
+
+def test_the_topography_box_shows_what_wins_over_soundings(drawn, make_dock, store_with_model):
+    st, p, _provider = drawn
+    dock = make_dock(st)
+    dock.provider.context_source = _Source(_six(), dem=(np.linspace(0, 100, 11),
+                                                        np.full(11, 300.0)))
+    dock.open_profile(p.id)
+    combo = dock.topo_combo
+    assert combo.currentData() == "dem"
+    assert combo.view().isRowHidden(combo.findData("soundings"))
+    st2, p2, _ = store_with_model
+    dock2 = make_dock(st2)
+    dock2.provider.context_source = _Source(_six())
+    dock2.open_profile(p2.id)
+    assert dock2.topo_combo.currentData() == "stations"
+    assert dock2.topo_combo.view().isRowHidden(dock2.topo_combo.findData("soundings"))
+
+
+def test_a_profile_on_its_soundings_takes_part_in_ties(tmp_path):
+    from groundwork_geophysics.core.model import profile_from_polyline
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.store.gpkg_store import ProjectStore
+    st = ProjectStore.create(tmp_path / "t.gpkg", CRS)
+    a = profile_from_polyline("A", CRS, np.array([[0.0, 0.0], [100.0, 0.0]]))
+    b = profile_from_polyline("B", CRS, np.array([[50.0, -50.0], [50.0, 50.0]]))
+    st.save_profile(a)
+    st.save_profile(b)
+    provider = SectionDataProvider(st)
+    provider.context_source = _Source(_six())
+    assert not provider.is_local(a.id) and not provider.is_local(b.id)
+    assert [t.other_id for t in provider.ties(a.id)] == [b.id]
+    provider.context_source = lambda profile: ContextItems()      # local again: no ties
+    assert provider.ties(a.id) == []
