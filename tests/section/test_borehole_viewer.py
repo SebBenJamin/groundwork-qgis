@@ -981,16 +981,21 @@ def test_a_name_never_stands_over_a_column_it_does_not_belong_to(fake_dock, qgis
 
 def test_label_spans_stay_off_other_columns_and_right_of_the_axis_title():
     from groundwork_geophysics.section.borehole_viewer import own_column_spans
-    columns = [(100.0, 128.0), (140.0, 168.0), (300.0, 328.0), (305.0, 333.0)]
-    wanted = [(84.0, 144.0), (124.0, 184.0), (290.0, 338.0), (295.0, 343.0)]
+    columns = [(100.0, 128.0), (140.0, 168.0), (300.0, 328.0), (301.0, 329.0)]
+    wanted = [(84.0, 144.0), (124.0, 184.0), (290.0, 338.0), (291.0, 339.0)]
     spans = own_column_spans(wanted, columns, left_edge=70.0)
     assert spans[0] == (79.0, 139.0)              # moved left, off the next column
     assert spans[1] == (129.0, 189.0)             # moved right, off the one before
-    assert spans[2] == (290.0, 338.0) and spans[3] == (295.0, 343.0)    # at one place
-    assert own_column_spans([(10.0, 60.0)], [(20.0, 48.0)], left_edge=40.0) == [(40.0, 90.0)]
+    assert spans[2] == (290.0, 338.0) and spans[3] == (291.0, 339.0)    # at one place
+    assert own_column_spans([(10.0, 60.0)], [(20.0, 48.0)], left_edge=30.0) == [(30.0, 80.0)]
     squeezed = own_column_spans([(0.0, 20.0), (24.0, 84.0), (80.0, 100.0)],
                                 [(0.0, 28.0), (40.0, 68.0), (80.0, 108.0)])
     assert squeezed[1] is None                    # 60 px wanted, 50 px between its neighbours
+    # columns overlapping without standing at one place: neither name over the other column
+    assert own_column_spans([(290.0, 338.0), (300.0, 348.0)],
+                            [(300.0, 328.0), (310.0, 338.0)]) == [None, None]
+    # pushed off its own column's centre (the axis title to the left): left out
+    assert own_column_spans([(10.0, 60.0)], [(20.0, 48.0)], left_edge=40.0) == [None]
 
 
 def test_columns_overlapping_at_true_distance_name_the_way_out(fake_dock, qgis_app):

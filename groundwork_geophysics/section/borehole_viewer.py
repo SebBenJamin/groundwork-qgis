@@ -1205,41 +1205,47 @@ def _axis_font_metrics(painter):
     return QFontMetricsF(_axis_font(painter), painter.device())
 
 
+SAME_PLACE_PX = 2.0          # columns whose centres are closer stand at one place (a repeat)
+
+
 def own_column_spans(wanted, columns, left_edge: float = -np.inf) -> list:
     """Where each column's label may stand: ``wanted`` (x0, x1), centred on its column,
     moved only as far as needed to stay off every other column (``columns``: the (left,
-    right) of each, in the same order; columns overlapping its own stand at its place and
-    do not count) and right of ``left_edge``; None when the room between its neighbours is
-    narrower than the label: a name never stands over a column it does not belong to."""
+    right) of each, in the same order; a column centred within ``SAME_PLACE_PX`` of its own
+    stands at its place and does not count) and right of ``left_edge``, still over its own
+    column's centre; None when there is no such room: a name never stands over a column it
+    does not belong to."""
     out = []
     for i, ((x0, x1), (c0, c1)) in enumerate(zip(wanted, columns)):
+        centre = (c0 + c1) / 2
         lo, hi = left_edge, np.inf
         for j, (d0, d1) in enumerate(columns):
-            if j == i or (d0 < c1 and d1 > c0):         # itself, or at its place
+            other = (d0 + d1) / 2
+            if j == i or abs(other - centre) < SAME_PLACE_PX:   # itself, or at its place
                 continue
-            if d1 <= c0:
+            if other < centre:
                 lo = max(lo, d1 + 1)
             else:
                 hi = min(hi, d0 - 1)
         w = x1 - x0
-        if w > hi - lo:
-            out.append(None)
-            continue
         shift = max(0.0, lo - x0) - max(0.0, x1 - hi)
-        out.append((x0 + shift, x1 + shift))
+        span = (x0 + shift, x1 + shift)
+        fits = w <= hi - lo and span[0] <= centre <= span[1]
+        out.append(span if fits else None)
     return out
 
 
 def overlaps_neighbours(areas) -> bool:
     """Whether a column's drawn area (its curve tracks, layer text) reaches over another
-    column: ``areas`` are (area, column) rectangles; columns at one place do not count."""
-    cols = sorted(((c.left(), c.right()) for _a, c in areas))
-    spans = [(a.left(), a.right(), c.left(), c.right()) for a, c in areas]
-    for a0, a1, c0, c1 in spans:
+    column: ``areas`` are (area, column) rectangles; columns at one place (``SAME_PLACE_PX``)
+    do not count."""
+    cols = [(c.left(), c.right()) for _a, c in areas]
+    for a, c in areas:
+        centre = c.center().x()
         for d0, d1 in cols:
-            if d0 < c1 and d1 > c0:                     # itself, or at its place
+            if abs((d0 + d1) / 2 - centre) < SAME_PLACE_PX:     # itself, or at its place
                 continue
-            if a0 < d1 - 1 and a1 > d0 + 1:
+            if a.left() < d1 - 1 and a.right() > d0 + 1:
                 return True
     return False
 
