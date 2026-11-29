@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 
 from ..core.soundings import Sounding
-from .sounding_base import SoundingFile, SoundingReader
+from .sounding_types import SoundingFile, SoundingReader
 
 DEFAULT_DUMMY = 9999.0
 _SNIFF_BYTES = 8192
@@ -104,37 +104,43 @@ def _is_dummy(v, dummy: float):
     return np.abs(np.asarray(v, dtype=float) - dummy) <= 1e-6 * max(1.0, abs(dummy))
 
 
-def _floats(rows: list[list[str]], width: int) -> np.ndarray:
-    """The rows as a float array; a token that is not a number becomes nan."""
+def _floats(rows: list[list[str]], width: int) -> tuple[np.ndarray, np.ndarray]:
+    """The rows as a float array (an empty field is nan) and, per row, whether a field holds
+    something that is not a number: such a row does not fit its columns."""
     if not rows:
-        return np.empty((0, width))
+        return np.empty((0, width)), np.zeros(0, dtype=bool)
     try:
-        return np.array(rows, dtype=float)
+        return np.array(rows, dtype=float), np.zeros(len(rows), dtype=bool)
     except ValueError:
         out = np.full((len(rows), width), np.nan)
+        bad = np.zeros(len(rows), dtype=bool)
         for i, row in enumerate(rows):
             for j, tok in enumerate(row):
                 v = _number(tok)
                 if v is not None:
                     out[i, j] = v
-        return out
+                elif tok.strip():
+                    bad[i] = True
+        return out, bad
 
 
-def _layers(cols: list[str]) -> dict[str, list[int]]:
-    """Per layer kind, the column indices in layer order; a kind whose numbers are not
-    consecutive is left out."""
+def _layers(cols: list[str]) -> tuple[dict[str, list[int]], dict[str, int]]:
+    """Per layer kind, the column indices in layer order, and per kind whose numbers are not
+    consecutive (left out of the first) the first missing number."""
     found: dict[str, dict[int, int]] = {}
     for i, c in enumerate(cols):
         hit = _layer_column(c)
         if hit:
             found.setdefault(hit[0], {}).setdefault(hit[1], i)
-    out = {}
+    out, gaps = {}, {}
     for kind, by_number in found.items():
         first = min(by_number)
         numbers = sorted(by_number)
         if numbers == list(range(first, first + len(numbers))):
             out[kind] = [by_number[n] for n in numbers]
-    return out
+        else:
+            gaps[kind] = next(n for n in range(first, numbers[-1]) if n not in by_number)
+    return out, gaps
 
 
 def _name_with_blanks(raw: str, tokens: list[str], width: int, i_name: int,
@@ -144,6 +150,8 @@ def _name_with_blanks(raw: str, tokens: list[str], width: int, i_name: int,
     number as its column expects; else ``tokens`` unchanged (the row does not fit)."""
     extra = len(tokens) - width
     after = i_name + extra + 1
+    # the value after the name must be a number, unless the next column is the line, which
+    # may be text such as "L2"
     if after < len(tokens) and i_name + 1 != i_line and _number(tokens[after]) is None:
         return tokens
     spans = [m.span() for m in re.finditer(r"\S+", raw)]
@@ -200,8 +208,11 @@ class WorkbenchXyzReader(SoundingReader):
 
         comma = "," in column_line
         cols = _columns(column_line)
-        layers = _layers(cols)
+        layers, gaps = _layers(cols)
         notes = []
+        if "RHO" in gaps or ("SIGMA" in gaps and "RHO" not in layers):
+            kind, what = ("RHO", "resistivity") if "RHO" in gaps else ("SIGMA", "conductivity")
+            raise ValueError(f"{fname}: has no {what} column for layer {gaps[kind]}")
         if "RHO" in layers:
             value_cols, conductivity = layers["RHO"], False
         elif "SIGMA" in layers:
@@ -258,7 +269,7 @@ class WorkbenchXyzReader(SoundingReader):
             names.append(name)
             line_texts.append(line)
 
-        a = _floats(tokens_kept, len(numeric))
+        a, misfit = _floats(tokens_kept, len(numeric))
         a[_is_dummy(a, dummy)] = np.nan
         values = a[:, :n]
         if conductivity:
@@ -279,6 +290,9 @@ class WorkbenchXyzReader(SoundingReader):
 
         soundings = []
         for i, name in enumerate(names):
+            if misfit[i]:
+                skipped.append((name, "the row's values do not fit its columns"))
+                continue
             if np.isfinite(tops[i, 0]) and not near_zero[i]:
                 skipped.append((name, "the first layer does not start at the top"))
                 continue

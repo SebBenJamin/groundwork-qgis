@@ -1,4 +1,8 @@
 """Aarhus Workbench / SPIA sounding models (XYZ with a header block, and the CSV twin)."""
+import subprocess
+import sys
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -160,3 +164,49 @@ def test_registry_and_checked(tmp_path):
     with pytest.raises(ValueError, match=r"^x\.xyz: no usable sounding \(a resistivity is "
                                          r"zero or negative\)$"):
         checked(SoundingFile([bad]), tmp_path / "x.xyz")
+
+
+def test_the_reader_module_can_be_imported_first():
+    code = ("import groundwork_geophysics.readers.sounding_xyz as x; "
+            "from groundwork_geophysics.readers.sounding_base import detect_soundings, "
+            "sounding_reader; assert sounding_reader('workbench_xyz').name == x."
+            "WorkbenchXyzReader.name")
+    root = Path(__file__).resolve().parents[2]
+    run = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+
+
+def test_a_two_word_name_with_a_value_left_out_is_skipped_not_shifted(tmp_path):
+    p = workbench_xyz(tmp_path / "s.xyz", n_soundings=2, header="spia",
+                      names=["Station1 inv.", "Station2"])
+    lines = p.read_text().splitlines()
+    lines[-2] = lines[-2].replace("  9999  ", "  ", 1)          # the ALT value left out
+    p.write_text("\n".join(lines))
+    f = read_soundings(p)
+    assert [s.name for s in f.soundings] == ["Station2"]
+    assert f.skipped == [("Station1", "the row's values do not fit its columns")]
+
+
+def test_decimal_commas_in_a_blank_separated_file_do_not_fit(tmp_path):
+    p = workbench_xyz(tmp_path / "bad.xyz", n_soundings=2)
+    lines = p.read_text().splitlines()
+    p.write_text("\n".join(ln if ln.startswith("/") else ln.replace(".", ",") for ln in lines))
+    with pytest.raises(ValueError, match=r"^bad\.xyz: no usable sounding \(the row's values do "
+                                         r"not fit its columns\)$"):
+        read_soundings(p)
+
+
+def test_a_gap_in_the_resistivity_columns_is_refused(tmp_path):
+    p = tmp_path / "bad.csv"
+    p.write_text("NAME,RHO_1,RHO_2,RHO_4,THK_1,THK_2\nA,10,20,30,1,2\n")
+    with pytest.raises(ValueError, match=r"^bad\.csv: has no resistivity column for layer 3$"):
+        read_soundings(p)
+
+
+def test_a_name_with_blanks_before_a_text_line_column(tmp_path):
+    p = tmp_path / "n.xyz"
+    p.write_text("/NUMLAYER\n/2\n/ MODEL_NAME LINE_NO UTMX UTMY RHO_1 RHO_2 THK_1\n"
+                 "Station 1 L2 10 20 5 6 1.5\n")
+    s = read_soundings(p).soundings[0]
+    assert (s.name, s.line, s.x, s.y) == ("Station 1", "L2", 10.0, 20.0)
+    assert list(s.values) == [5.0, 6.0] and list(s.tops) == [0.0, 1.5]
