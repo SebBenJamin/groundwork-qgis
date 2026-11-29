@@ -137,3 +137,36 @@ def test_fields_name_the_columns_for_the_settings():
                       "doi_field": "doi", "residual_field": "residual", "log_id_field": "id",
                       "top_field": "top", "bottom_field": "bottom",
                       "value_field": "resistivity"}
+
+
+def test_an_append_never_takes_over_the_layers_of_a_deleted_point(qgis_app, tmp_path):
+    from osgeo import ogr
+
+    from groundwork_geophysics.store.soundings_table import write_soundings
+    gpkg = tmp_path / "p.gpkg"
+    points, layers, _ids = write_soundings(gpkg, [_sounding("A", [0.0, 3.0], [9.0, 8.0])],
+                                           [(0.0, 0.0)], [None], "tem", "EPSG:25832")
+    ds = ogr.Open(str(gpkg), 1)
+    ds.ExecuteSQL(f"DELETE FROM {points} WHERE id = 'A'")       # the point deleted in QGIS
+    ds = None
+    got = write_soundings(gpkg, [_sounding("A", [0.0], [5.0])], [(1.0, 0.0)], [None], "tem",
+                          "EPSG:25832", append_to=(points, layers))
+    assert got[2] == ["A (2)"]
+    mine = [(r["top"], r["resistivity"]) for r in _rows(gpkg, layers)[1] if r["id"] == "A (2)"]
+    assert mine == [(0.0, 5.0)]
+
+
+def test_a_failing_first_write_leaves_no_file(qgis_app, tmp_path, monkeypatch):
+    from groundwork_geophysics.store import soundings_table
+    gpkg = tmp_path / "new.gpkg"
+
+    def broken(*_args):
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(soundings_table, "_write_layers", broken)
+    with pytest.raises(RuntimeError, match="disk full"):
+        soundings_table.write_soundings(gpkg, _three(), [(0.0, 0.0)] * 3, [None] * 3, "tem",
+                                        "EPSG:25832")
+    with pytest.raises(ValueError, match="unknown coordinate reference system"):
+        soundings_table.write_soundings(gpkg, _three(), [(0.0, 0.0)] * 3, [None] * 3, "tem",
+                                        "NOT:A-CRS")
+    assert not gpkg.exists()

@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from osgeo import ogr, osr
+from osgeo import gdal, ogr, osr
 
 from ..core.soundings import unique_ids
 
@@ -55,10 +55,22 @@ def _fits(lyr, wanted, geometry: bool) -> bool:
     return gtype == ogr.wkbPoint if geometry else gtype == ogr.wkbNone
 
 
-def _existing_ids(lyr) -> list[str]:
+def _ids_in(lyr) -> list[str]:
     lyr.ResetReading()
     ids = [f.GetField("id") or "" for f in lyr]
     lyr.ResetReading()
+    return ids
+
+
+def _existing_ids(p_lyr, l_lyr) -> list[str]:
+    """The point table's ids, then the layer table's ids without a point (a point deleted in
+    QGIS leaves its layers behind): a new sounding must not take over such layers."""
+    ids = _ids_in(p_lyr)
+    seen = set(ids)
+    for uid in _ids_in(l_lyr):
+        if uid not in seen:
+            seen.add(uid)
+            ids.append(uid)
     return ids
 
 
@@ -116,12 +128,32 @@ def write_soundings(gpkg: Path, soundings: list, xy: list[tuple[float, float]],
     if not len(soundings) == len(xy) == len(elevations):
         raise ValueError("one position and one height are needed per sounding")
     gpkg = Path(gpkg)
-    ds = ogr.Open(str(gpkg), 1) if gpkg.exists() else \
-        ogr.GetDriverByName("GPKG").CreateDataSource(str(gpkg))
+    srs = _srs(crs_authid)
+    created = not gpkg.exists()
+    ds = ogr.GetDriverByName("GPKG").CreateDataSource(str(gpkg)) if created else \
+        ogr.Open(str(gpkg), 1)
     if ds is None:
         raise OSError(f"cannot write {gpkg}")
     try:
-        srs = _srs(crs_authid)
+        return _write(ds, gpkg, soundings, xy, elevations, method, crs_authid, srs, append_to)
+    except BaseException:
+        # closing after a rolled-back CreateLayer makes GDAL try to add triggers to a table
+        # that is no longer there: harmless, but it must not reach the log as an error
+        gdal.PushErrorHandler("CPLQuietErrorHandler")
+        try:
+            ds = None
+        finally:
+            gdal.PopErrorHandler()
+        if created:                                     # leave no empty file behind
+            gpkg.unlink(missing_ok=True)
+        raise
+    finally:
+        ds = None
+
+
+def _write(ds, gpkg, soundings, xy, elevations, method, crs_authid, srs, append_to):
+    p_lyr = l_lyr = None
+    try:
         if append_to is not None:
             points, layers = append_to
             p_lyr, l_lyr = ds.GetLayerByName(points), ds.GetLayerByName(layers)
@@ -131,7 +163,7 @@ def write_soundings(gpkg: Path, soundings: list, xy: list[tuple[float, float]],
             if srs is not None and have is not None and not have.IsSame(srs):
                 raise ValueError(f"{points} is in another coordinate reference system "
                                  f"than {crs_authid}")
-            existing = _existing_ids(p_lyr)
+            existing = _existing_ids(p_lyr, l_lyr)
         else:
             points, layers = _free_names(ds)
             existing = []
@@ -146,7 +178,8 @@ def write_soundings(gpkg: Path, soundings: list, xy: list[tuple[float, float]],
                     raise OSError(f"cannot write {gpkg}")
                 for lyr, wanted in ((p_lyr, _POINT_FIELDS), (l_lyr, _LAYER_FIELDS)):
                     for name, kind in wanted:
-                        lyr.CreateField(ogr.FieldDefn(name, kind))
+                        if lyr.CreateField(ogr.FieldDefn(name, kind)) != 0:
+                            raise OSError(f"cannot write {gpkg}")
             _write_points(p_lyr, soundings, ids, xy, elevations, method)
             _write_layers(l_lyr, soundings, ids)
         except BaseException:
@@ -156,5 +189,5 @@ def write_soundings(gpkg: Path, soundings: list, xy: list[tuple[float, float]],
             raise OSError(f"cannot write {gpkg}")
         return points, layers, ids
     finally:
-        p_lyr = l_lyr = None
-        ds = None
+        # a raised exception keeps this frame alive: let go of the file so it can be removed
+        p_lyr = l_lyr = ds = None
