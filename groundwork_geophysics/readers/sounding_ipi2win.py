@@ -4,7 +4,8 @@ Covers the layout IPI2Win writes for one sounding and refuses the rest: a title 
 array line, a count line (1), the point name, a line starting with the layer count n and the
 fit error in %, a line of n resistivities followed by text (``0000fix   Ro``) and a line of
 the n - 1 thicknesses of the closed layers followed by text (``000fix   h``). Numbers end where
-the first token that is not a number starts. The file gives no position.
+the first token that is not a number starts. An empty point name gives the file's name. The
+file gives no position.
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ def _leading_numbers(line: str) -> tuple[list[float], bool]:
 
 def _parse(text: str):
     """``(name, values, thicknesses, error)`` of a result in the layout above, else None."""
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    lines = [ln.strip() for ln in text.splitlines()]    # by position: the name may be empty
     if len(lines) < 7 or lines[2].split() != ["1"]:
         return None
     head, _ = _leading_numbers(lines[4])

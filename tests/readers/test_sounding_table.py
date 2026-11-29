@@ -154,3 +154,24 @@ def test_a_proposal_for_a_sounding_table(tmp_path):
                               "x": "X", "y": "Y", "elevation": "Elevation", "doi": "DOI",
                               "first_value": "Rho_1", "first_thickness": "Thk_1",
                               "first_top": None}
+
+
+def test_an_id_that_comes_back_later_starts_a_new_sounding(tmp_path):
+    p = tmp_path / "t.csv"
+    rows = [("A", 10, 1), ("A", 20, 2), ("A", 30, 5), ("B", 40, 1), ("B", 50, 2),
+            ("A", 60, 1), ("A", 70, 2), ("A", 80, 3)]
+    p.write_text("ID,Res,Thk\n" + "".join(f"{i},{r},{t}\n" for i, r, t in rows))
+    f = _read(p, layout="per_layer", id="ID", value="Res", thickness="Thk")
+    assert [(s.name, len(s.values)) for s in f.soundings] == [("A", 3), ("B", 2), ("A", 3)]
+    assert np.allclose(f.soundings[2].values, [60, 70, 80])
+    assert np.allclose(f.soundings[2].tops, [0, 1, 3]) and not f.skipped
+
+
+def test_empty_rows_are_left_out(tmp_path):
+    p = layer_table(tmp_path / "t.csv", [A, B], names=["S1", "S2"])
+    lines = p.read_text().splitlines()
+    lines.insert(3, ",,,,,,,,,")
+    p.write_text("\n".join(lines + [",,,,,,,,,", ",,,,,,,,,"]))
+    f = _read(p, layout="per_layer", id="Station", value="Res", thickness="Thk")
+    assert [s.name for s in f.soundings] == ["S1", "S2"] and not f.skipped
+    assert np.allclose(f.soundings[0].tops, TOPS_A) and np.allclose(f.soundings[1].values, B[0])

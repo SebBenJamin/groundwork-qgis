@@ -7,7 +7,8 @@ the northing, easting and elevation; a line of column names; one row per layer w
 number and resistivity only. When the second column is named a conductivity (mS/m, written
 for EM conductivity data), it is turned into resistivity. The depths must add up from the
 thicknesses (bottom or top of each layer), else the columns are not what this reader expects.
-Northing and easting both 0 are taken as no position; the CRS is unknown.
+Northing and easting both 0 are taken as no position (the elevation is kept); the CRS is
+unknown.
 """
 from __future__ import annotations
 
@@ -113,5 +114,5 @@ class Ix1dMdlReader(SoundingReader):
         placed = not (northing == 0 and easting == 0)
         s = from_thicknesses(name or path.stem, values, thicknesses,
                              x=easting if placed else None, y=northing if placed else None,
-                             elevation=elevation if placed else None, source=fname)
+                             elevation=elevation, source=fname)
         return SoundingFile([s], notes=notes)

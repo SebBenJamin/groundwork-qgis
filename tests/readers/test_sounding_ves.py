@@ -73,3 +73,15 @@ def test_each_file_is_detected_by_its_own_reader_only(tmp_path):
 def test_the_table_reader_is_never_detected(tmp_path):
     table = layer_table(tmp_path / "t.csv", [(VALUES, THICKNESSES)])
     assert sounding_reader("sounding_table").sniff(table) is False
+
+
+def test_an_ipi2win_result_without_a_point_name_is_named_after_the_file(tmp_path):
+    f = read_soundings(ipi2win_res(tmp_path / "SEV7.res", "", VALUES, THICKNESSES))
+    assert f.soundings[0].name == "SEV7" and np.allclose(f.soundings[0].values, VALUES)
+
+
+def test_an_ix1d_model_at_0_0_keeps_its_elevation(tmp_path):
+    p = ix1d_mdl(tmp_path / "m.mdl", "M", VALUES, THICKNESSES, northing=0.0, easting=0.0,
+                 elevation=251.5)
+    s = read_soundings(p).soundings[0]
+    assert (s.x, s.y, s.elevation) == (None, None, 251.5)

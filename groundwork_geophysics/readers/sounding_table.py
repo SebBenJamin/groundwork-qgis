@@ -5,8 +5,9 @@ Two layouts:
 
 * ``layout="per_layer"``: one row per layer, top layer first. ``value`` names the resistivity
   column; ``thickness``, ``bottom`` or ``top`` the depths (the first one given counts). ``id``
-  groups the rows into soundings (None: the whole file is one sounding named after the file);
-  ``x``, ``y`` and ``elevation`` are constant per sounding.
+  names the soundings: a new one starts each time it changes from the row before (None: the
+  whole file is one sounding named after the file); ``x``, ``y`` and ``elevation`` are
+  constant per sounding. Rows whose chosen cells are all empty are left out.
 * ``layout="per_sounding"``: one row per sounding. ``first_value`` and ``first_thickness`` or
   ``first_top`` name the first layer's columns; the further layers are the columns with the
   same name and the following numbers (``Rho_1``, ``Rho_2``, ...). ``name``, ``x``, ``y``,
@@ -152,12 +153,17 @@ class SoundingTableReader(SoundingReader):
                       if cols[k] is not None), None)
         if depth is None:
             raise ValueError(f"{fname}: no thickness, top or bottom column was chosen")
-        groups: dict[str, list[list[str]]] = {}
+        chosen = [i for i in cols.values() if i is not None]
+        groups: list[tuple[str, list[list[str]]]] = []
         for row in table.rows:
+            if not any(row[i].strip() for i in chosen):
+                continue                        # an empty line such as ",,,,"
             key = row[cols["id"]].strip() if cols["id"] is not None else path.stem
-            groups.setdefault(key, []).append(row)
+            if not groups or groups[-1][0] != key:
+                groups.append((key, []))        # a new sounding each time the id changes
+            groups[-1][1].append(row)
         soundings, skipped = [], []
-        for name, rows in groups.items():
+        for name, rows in groups:
             values = _numbers([r[cols["value"]] for r in rows], dec)
             d = _numbers([r[depth[1]] for r in rows], dec)
             if depth[0] == "thickness":
