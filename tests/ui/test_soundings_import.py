@@ -453,7 +453,8 @@ def test_a_profile_that_fails_part_way_says_which(project_store, tmp_path, monke
     names, failed = soundings_import._make_profiles(st, prj, soundings, xy, [None] * 6, "tem",
                                                     25.0)
     assert names == ["TEM line 0"]
-    assert failed == "No profile was made for TEM line 1 and the lines after it: the disk is full"
+    assert failed == ("No profile was made for TEM line 1 and the lines after it: the disk is "
+                      "full.")
 
 
 def test_positions_that_do_not_fit_the_coordinate_system_are_refused(project_store, tmp_path):
@@ -695,7 +696,7 @@ def test_a_failure_after_writing_still_makes_the_entry(project_store, tmp_path, 
     assert settings.soundings == [result.setting] and result.imported == 3
     assert result.message == ("3 soundings on 1 line imported. No style was made for the "
                               "layers (no style today). No profile was made for the lines: "
-                              "the line has no length " + NOWHERE)
+                              "the line has no length. " + NOWHERE)
 
 
 def test_disabled_elevation_choices_say_why(project_store, tmp_path, make_dialog):
@@ -1156,3 +1157,26 @@ def test_the_dialogs_file_list_draws_the_lines_so(project_store, tmp_path, make_
     assert refused.height() > read.height()                          # the reason: 2nd line
     assert dlg.file_list.item(0).toolTip() == dlg.file_list.item(0).text()
     assert "not read — " in dlg.file_list.item(0).text()
+
+
+def test_a_profile_failing_part_way_is_a_sentence_before_the_reach_words(project_store,
+                                                                         tmp_path,
+                                                                         monkeypatch):
+    """Polish 2 review: the failure ends with a full stop; the reach words follow it."""
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    calls = []
+    real = st.save_import
+
+    def save(profile, sset, dataset):
+        calls.append(profile.name)
+        if len(calls) == 2:
+            raise OSError("the disk is full")
+        return real(profile, sset, dataset)
+    monkeypatch.setattr(st, "save_import", save)
+    files = [workbench_xyz(tmp_path / "a.xyz", n_soundings=3),               # line 100
+             workbench_xyz(tmp_path / "b.xyz", n_soundings=3, header="spia",  # line 2
+                           x0=600000.0)]
+    result = run_import(_plan(files, profiles_per_line=True), st, prj, _settings())
+    assert len(result.profiles) == 1
+    assert ": the disk is full. 3 of 6 lie within 40 m of a profile." in result.message

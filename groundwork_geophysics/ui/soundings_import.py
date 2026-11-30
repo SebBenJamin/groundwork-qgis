@@ -958,6 +958,11 @@ def _after_write(plan, store, project, settings, got, kept, moved, heights, targ
     return ImportResult(entry, index, len(ids), left_out, made, message)
 
 
+def _full_stop(text: str) -> str:
+    """``text`` ending as a sentence (a full stop added unless it has one)."""
+    return text if text.rstrip().endswith((".", "!", "?")) else text.rstrip() + "."
+
+
 def _make_profiles(store, project, soundings, xy, heights, method, distance
                    ) -> tuple[list[str], str]:
     """(names of the profiles made, what failed or "")."""
@@ -967,7 +972,7 @@ def _make_profiles(store, project, soundings, xy, heights, method, distance
     try:
         pairs = profiles_for_lines(soundings, xy, heights, method, store.crs_authid, distance)
     except (ValueError, OSError, RuntimeError) as exc:
-        return [], f"No profile was made for the lines: {exc}"
+        return [], _full_stop(f"No profile was made for the lines: {exc}")
     for profile, sset in pairs:
         name = _free_name(profile.name, taken)
         try:
@@ -975,7 +980,7 @@ def _make_profiles(store, project, soundings, xy, heights, method, distance
         except (ValueError, OSError, RuntimeError) as exc:
             failed = (f"No profile was made for {profile.name}"
                       + (" and the lines after it" if profile is not pairs[-1][0] else "")
-                      + f": {exc}")
+                      + _full_stop(f": {exc}"))
             break
         names.append(name)
     if names:
