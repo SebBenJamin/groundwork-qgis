@@ -14,7 +14,7 @@ import math
 import os
 import threading
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -205,11 +205,10 @@ def _migrate_3_to_4(path: Path) -> None:
 #: exact points where the old line passes an end are added, so on a straight new line no
 #: excursion is missed; on a bent one an excursion shorter than this may be)
 _STEP = 0.05
-#: metres: an old line's run that lands on an end of the new line over less than this is
-#: one point of contact (an unchanged end), not a run beyond it
-_RUN = 1e-6
 #: metres: a piece (or part) that the move would shrink to under this along the line (a
-#: line) or to about no area (a polygon) cannot be placed on the new line
+#: line) or to about no area (a polygon) cannot be placed on the new line; and an old run
+#: shorter than this that lands on an end of the new line is that same end (the project
+#: keeps nothing finer than a centimetre): what lies on it is placed at the end, silently
 COLLAPSED = 0.01
 
 
@@ -224,10 +223,14 @@ class LineMap:
     new_ch: object
     beyond: list
     ends: dict
+    #: runs (lo, hi, at) of old chainage that the new line does not run along: an old
+    #: stretch the map does not advance on (a step across the new line), all of it landing
+    #: at ``at``; cut away like the runs beyond, but nothing is placed at an end for them
+    stalls: list = field(default_factory=list)
 
     @property
     def cuts(self) -> bool:
-        return bool(self.beyond)
+        return bool(self.beyond or self.stalls)
 
     def run_of(self, s: float):
         """The run beyond the new line that old chainage ``s`` lies in, or None."""
@@ -236,7 +239,7 @@ class LineMap:
     def kept(self) -> list:
         """The old chainage stretches that are kept (between the runs beyond)."""
         out, lo = [], -math.inf
-        for a, b, _end in sorted(self.beyond):
+        for a, b, _end in sorted(self.beyond + self.stalls):
             if a > lo:
                 out.append((lo, a))
             lo = max(lo, b)
@@ -256,7 +259,9 @@ def line_map(old_ch, new_ch) -> LineMap:
     """Which runs of the old line lie beyond the new one (``LineMap``): the old line is
     sampled every 5 cm, with every old vertex and every point where an old segment passes
     the extension of a new end's segment added; between samples where the landing changes
-    (inside / on the start / on the end) the change is found by bisection to below 0.1 mm."""
+    (inside / on the start / on the end) the change is found by bisection to below 0.1 mm.
+    A run of under 1 cm is the same end. An old segment of at least 1 cm whose two ends land
+    within 1 cm of each other (a step across the new line) is a stall: cut away too."""
     length_old, length_new = float(old_ch.length), float(new_ch.length)
     oxy, nxy = np.asarray(old_ch.xy, float), np.asarray(new_ch.xy, float)
     knots = np.r_[0.0, np.cumsum(np.hypot(*np.diff(oxy, axis=0).T))]
@@ -309,7 +314,7 @@ def line_map(old_ch, new_ch) -> LineMap:
     ends = {}
     for k, code in enumerate(states):
         a, b = bounds[k], bounds[k + 1]
-        if code == 1 or b - a < _RUN:
+        if code == 1 or b - a < COLLAPSED:      # within a centimetre: the same end
             continue
         end = 0.0 if code == 0 else length_new
         lo = -math.inf if a <= 0.0 else a
@@ -318,7 +323,13 @@ def line_map(old_ch, new_ch) -> LineMap:
         for edge_s, neighbour in ((a, k - 1), (b, k + 1)):
             if 0 <= neighbour < len(states) and states[neighbour] == 1:
                 ends.setdefault(end, edge_s)
-    return LineMap(old_ch, new_ch, runs, ends)
+    stalls = []
+    landed = remap(old_ch, new_ch, knots)
+    for k0, k1, f0, f1 in zip(knots[:-1], knots[1:], landed[:-1], landed[1:]):
+        if k1 - k0 >= COLLAPSED and abs(f1 - f0) < COLLAPSED and not any(
+                a <= k0 and k1 <= b for a, b, _e in runs):
+            stalls.append((float(k0), float(k1), float(f0)))   # an old step across it
+    return LineMap(old_ch, new_ch, runs, ends, stalls)
 
 
 def _remapped_ground(record: dict, old_ch, new_ch, lmap: LineMap | None = None) -> dict:

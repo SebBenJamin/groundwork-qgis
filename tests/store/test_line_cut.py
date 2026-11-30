@@ -440,3 +440,65 @@ def test_a_cut_that_would_leave_under_a_centimetre_removes_the_piece(line):
     assert st.line_cut_counts(p.id, xy)["removed"] == 1
     st.move_profile_line(p.id, xy)
     assert _now(st, p) == {}
+
+
+# -- fix round 3: millimetres are the same end; a step the line does not run along ------------
+@pytest.mark.parametrize("xy", [[[0.0, 0.0], [99.997, 0.0]], [[0.0, 0.0], [99.991, 0.0]],
+                                [[0.004, 0.0], [100.0, 0.0]], [[0.009, 0.0], [100.0, 0.0]]],
+                         ids=["3mm-end", "9mm-end", "4mm-start", "9mm-start"])
+def test_a_line_a_few_millimetres_shorter_is_the_same_line(line, xy):
+    from groundwork_geophysics.core.field_notes import FieldNote
+    st, p = line
+    _piece(st, p, [(100.0, 199.0)], kind="point", name="end-point")
+    _piece(st, p, [(0.0, 199.0)], kind="point", name="start-point")
+    _piece(st, p, [(90.0, 200.0), (100.0, 201.0)], name="to-the-end")
+    _piece(st, p, [(0.0, 200.0), (10.0, 201.0)], name="from-the-start")
+    _piece(st, p, [(95.0, 190.0), (100.0, 190.0), (100.0, 195.0), (95.0, 195.0)],
+           kind="polygon", name="polygon")
+    st.save_field_note(FieldNote("at-end", p.id, 100.0, None, "well"))
+    st.save_field_note(FieldNote("stretch", p.id, 0.0, 100.0, "fence"))
+    xy = np.array(xy)
+    assert st.line_cut_counts(p.id, xy) == {"removed": 0, "cut": 0, "notes_to_end": 0,
+                                            "notes_shortened": 0}
+    counts = st.move_profile_line(p.id, xy)
+    assert "removed" not in counts and "cut" not in counts
+    now = _now(st, p)
+    assert set(now) == {"end-point", "start-point", "to-the-end", "from-the-start",
+                        "polygon"}
+    length = st.profile(p.id).chainage.length
+    for vertices in [v for vs in now.values() for v in vs]:
+        assert all(-1e-9 <= s <= length + 1e-9 for s, _z in vertices)
+    assert len(now["to-the-end"][0]) == 2 and len(now["polygon"][0]) == 5
+    for n in st.field_notes(p.id):
+        assert -1e-9 <= n.s_from <= length + 1e-9
+        assert n.s_to is None or n.s_to <= length + 1e-9
+
+
+def test_two_centimetres_shorter_is_a_real_cut(line):
+    st, p = line
+    _piece(st, p, [(100.0, 199.0)], kind="point", name="end-point")
+    _piece(st, p, [(90.0, 200.0), (100.0, 201.0)], name="to-the-end")
+    xy = np.array([[0.0, 0.0], [99.98, 0.0]])
+    counts = st.line_cut_counts(p.id, xy)
+    assert (counts["removed"], counts["cut"]) == (1, 1)
+
+
+def test_a_step_the_new_line_does_not_run_along_is_cut_out(tmp_path):
+    from groundwork_geophysics.core.model import profile_from_polyline
+    from groundwork_geophysics.store.gpkg_store import ProjectStore
+    st = ProjectStore.create(tmp_path / "step.gpkg", CRS)
+    p = profile_from_polyline("S", CRS, np.array([[0.0, 0.0], [40.0, 0.0], [40.0, 10.0],
+                                                  [80.0, 10.0]]))
+    st.save_profile(p)
+    st.ensure_interpretation()
+    _piece(st, p, [(35.0, 200.0), (42.0, 201.0), (48.0, 205.0), (55.0, 206.0)],
+           name="over-the-step")
+    xy = np.array([[0.0, 0.0], [80.0, 0.0]])
+    assert st.line_cut_counts(p.id, xy)["cut"] == 1
+    st.move_profile_line(p.id, xy)
+    parts = _now(st, p)["over-the-step"]
+    assert len(parts) == 2
+    for vertices in parts:                              # no vertical segment on 40 m
+        ss = [s for s, _z in vertices]
+        assert len(ss) == len(set(round(v, 6) for v in ss))
+    assert sorted(min(s for s, _z in v) for v in parts) == pytest.approx([35.0, 40.0])
