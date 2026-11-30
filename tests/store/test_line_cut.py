@@ -592,3 +592,68 @@ def test_notes_on_the_profile_are_the_shown_part_only():
     assert shown == {"over": (90.0, 100.0), "inside": (10.0, None)}
     assert notes[1].s_to == 110.0                       # the stored note is untouched
 
+
+# -- fix round 6: notes on any new line, always finite ------------------------------------------
+def test_a_new_line_wholly_beyond_the_old_keeps_the_notes_finite(line):
+    st, p = line
+    _note(st, p, "one-place", 50.0)
+    _note(st, p, "stretch", 20.0, 80.0)
+    xy = np.array([[200.0, 0.0], [300.0, 0.0]])
+    st.move_profile_line(p.id, xy)
+    notes = _notes(st, p)
+    assert notes["one-place"][0] == pytest.approx(-150.0)        # its real place
+    assert notes["stretch"] == (pytest.approx(-180.0), pytest.approx(-120.0))
+    st.move_profile_line(p.id, np.array([[0.0, 0.0], [100.0, 0.0]]))
+    notes = _notes(st, p)
+    assert notes["one-place"][0] == pytest.approx(50.0, abs=0.01)
+    assert notes["stretch"] == (pytest.approx(20.0, abs=0.01), pytest.approx(80.0, abs=0.01))
+
+
+def test_a_reversed_shorter_line_keeps_a_note_at_its_real_place(line):
+    st, p = line
+    _note(st, p, "past-the-old-start-side", 90.0)
+    st.move_profile_line(p.id, np.array([[80.0, 0.0], [0.0, 0.0]]))
+    assert _notes(st, p)["past-the-old-start-side"][0] == pytest.approx(-10.0)
+
+
+def test_a_turned_line_keeps_a_note_beyond_finite_and_beyond(line):
+    """The stated limit: on a turned line a note beyond the end is measured along the new end's
+    direction, so it is not exactly where it was on a move back."""
+    st, p = line
+    _note(st, p, "beyond", 95.0)
+    st.move_profile_line(p.id, np.array([[0.0, 0.0], [80.0, 20.0]]))
+    length = st.profile(p.id).chainage.length
+    [(s_from, _s_to)] = _notes(st, p).values()
+    assert np.isfinite(s_from) and s_from > length
+    assert s_from == pytest.approx(length + (15.0 * 80.0 - 20.0 * 20.0) / length, abs=1e-6)
+
+
+def test_a_non_finite_note_place_is_never_written(line, monkeypatch):
+    from groundwork_geophysics.store import gpkg_store
+    st, p = line
+    _note(st, p, "one-place", 50.0)
+    monkeypatch.setattr(gpkg_store.LineMap, "carry", lambda self, s: float("-inf"))
+    with pytest.raises(ValueError):
+        st.move_profile_line(p.id, np.array([[0.0, 0.0], [80.0, 0.0]]))
+    monkeypatch.undo()
+    assert _notes(st, p)["one-place"] == (50.0, None)
+    assert np.allclose(st.profile(p.id).xy, [[0.0, 0.0], [100.0, 0.0]])
+
+
+def test_notes_switched_off_are_not_counted(line):
+    from groundwork_geophysics.core.field_notes import FieldNote
+    st, p = line
+    st.save_field_note(FieldNote("off", p.id, 90.0, None, "x", shown=False))
+    _note(st, p, "on", 92.0)
+    counts = st.line_cut_counts(p.id, np.array([[0.0, 0.0], [80.0, 0.0]]))
+    assert counts["notes_beyond"] == 1
+
+
+def test_a_stretch_touching_an_end_only_is_not_on_the_profile():
+    from groundwork_geophysics.core.field_notes import FieldNote, on_profile
+    notes = [FieldNote("touch-start", "p", -20.0, 0.0, "a"),
+             FieldNote("touch-end", "p", 100.0, 130.0, "b"),
+             FieldNote("point-at-end", "p", 100.0, None, "c"),
+             FieldNote("tiny-inside", "p", 50.0, 50.004, "d")]
+    assert [n.id for n in on_profile(notes, 100.0)] == ["point-at-end", "tiny-inside"]
+

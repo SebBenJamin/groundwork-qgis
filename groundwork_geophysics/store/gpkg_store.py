@@ -252,18 +252,25 @@ class LineMap:
 
     def carry(self, s: float) -> float:
         """Where old chainage ``s`` goes, keeping its real place: beyond the new line it
-        keeps its distance (along the old line) past the end it lies beyond, so it lies
-        before 0 or past the new length; else ``remap``. A field note is moved with this:
-        nothing of it is clamped, and a later move back finds it where it was."""
+        lies as far past the end it lies beyond as its map point lies past that end along
+        the end segment's outward direction, so before 0 or past the new length; else
+        ``remap``. Always finite. A field note is moved with this: nothing of it is
+        clamped, and on a line along the same direction a later move back finds it where
+        it was (on a turned or bent line it is measured along the new end's direction: a
+        stated limit)."""
         s = float(s)
         run = self.run_of(s)
         if run is None:
             return float(remap(self.old_ch, self.new_ch, np.array([s]))[0])
-        lo, hi, end = run
-        edge = hi if lo == -math.inf else lo if hi == math.inf else min(
-            (lo, hi), key=lambda e: abs(s - e))
-        past = abs(s - edge)
-        return float(end) + past if end > 0.0 else float(end) - past
+        end = float(run[2])
+        nxy = np.asarray(self.new_ch.xy, float)
+        tip, back = (nxy[0], nxy[1]) if end == 0.0 else (nxy[-1], nxy[-2])
+        out = (tip - back) / float(np.hypot(*(tip - back)))
+        point = np.asarray(self.old_ch.to_xy(np.array([s])), float).reshape(-1)[:2]
+        past = float(np.dot(point - tip, out))
+        if past <= 0.0:                         # its map point lies along the new line
+            return float(np.asarray(self.new_ch.project(point[None, :])[0]).reshape(-1)[0])
+        return end - past if end == 0.0 else end + past
 
 
 def line_map(old_ch, new_ch) -> LineMap:
@@ -818,15 +825,18 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
                                    datasets)
                 z_ref = shift + float(np.interp(s_ref, *after))
             new.metadata["reference_height"] = {"s": s_ref, "z": z_ref}
+        for note in notes:                      # each keeps its real place
+            note.s_from = lmap.carry(note.s_from)
+            if note.s_to is not None:
+                note.s_to = lmap.carry(note.s_to)
+            if not all(np.isfinite(v) for v in (note.s_from, note.s_to) if v is not None):
+                raise ValueError(f"field note {note.id} would get no place on the new line")
         with self._tx() as ds:
             self._write_profile(ds, new)
             for st in sets:
                 self._write_station_set(ds, st)
                 counts["stations"] += len(st.numbers)
             for note in notes:                  # each keeps its real place
-                note.s_from = lmap.carry(note.s_from)
-                if note.s_to is not None:
-                    note.s_to = lmap.carry(note.s_to)
                 self._write_note(ds.GetLayerByName("field_notes"), note)
                 counts["notes"] += 1
             if version is not None:
@@ -909,14 +919,14 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
         statuses = [status for status, _parts in self.line_cut_plan(old, lmap).values()]
         beyond = 0
         if self.has_field_notes():
-            from ..core.field_notes import note_range
+            from ..core.field_notes import on_profile
             length_old, length_new = float(old.chainage.length), float(new.chainage.length)
             for note in self.field_notes(profile_id):
-                lo, hi = note_range(note)
-                if hi < 0.0 or lo > length_old:
+                if not note.shown or not on_profile([note], length_old):
                     continue                    # not shown on the profile now either
-                places = [lmap.carry(v) for v in (lo, hi)]
-                if max(places) < 0.0 or min(places) > length_new:
+                moved = replace(note, s_from=lmap.carry(note.s_from),
+                                s_to=None if note.s_to is None else lmap.carry(note.s_to))
+                if not on_profile([moved], length_new):
                     beyond += 1                 # kept, not shown after the move
         return {"removed": statuses.count("gone"), "cut": statuses.count("cut"),
                 "notes_beyond": beyond}

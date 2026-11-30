@@ -169,3 +169,22 @@ def test_the_plate_notes_leave_out_notes_beyond_the_profile(store_with_model):
     frame = SimpleNamespace(profile_id=p.id, look=SimpleNamespace(field_notes=True))
     text = field_notes_text(st, SimpleNamespace(frames=[frame]), {p.id: "P1"})
     assert "fence" in text and "well" not in text
+    assert "40–50 m" in text                           # the part on the profile, as drawn
+
+
+def test_the_note_list_says_which_notes_lie_beyond_the_line(store_with_model, qgis_app):
+    from groundwork_geophysics.core.field_notes import FieldNote
+    from groundwork_geophysics.ui.field_notes_dialog import BEYOND_TEXT, FieldNotesDialog
+    st, p, _ = store_with_model                         # 50 m
+    st.save_field_note(FieldNote("past", p.id, 80.0, None, "well"))
+    st.save_field_note(FieldNote("over", p.id, 40.0, 70.0, "fence"))
+    dlg = FieldNotesDialog(st, p.id, lambda: None)
+    try:
+        rows = {dlg.table.item(r, 4).text(): r for r in range(dlg.table.rowCount())}
+        past = next(t for t in rows if t.startswith("well"))
+        assert past == "well " + BEYOND_TEXT
+        assert dlg.table.item(rows[past], 0).toolTip() == BEYOND_TEXT.strip("()")
+        assert "fence" in rows and BEYOND_TEXT not in [t for t in rows if "fence" in t][0]
+    finally:
+        dlg.deleteLater()
+

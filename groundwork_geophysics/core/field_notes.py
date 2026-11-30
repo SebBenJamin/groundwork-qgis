@@ -32,14 +32,23 @@ def note_range(note: FieldNote) -> tuple[float, float]:
     return float(min(note.s_from, note.s_to)), float(max(note.s_from, note.s_to))
 
 
+#: metres: a stretch with less than this of it on the profile is not on the profile (the
+#: plugin keeps nothing finer than a centimetre)
+ON_PROFILE_M = 0.01
+
+
 def on_profile(notes, length: float) -> list:
-    """The part of each note that lies on a profile of ``length`` (0..length), for drawing:
-    a note wholly outside is left out, a stretch reaching over an end is shown up to it.
-    Copies; the notes themselves (their real places) are untouched."""
+    """The part of each note that lies on a profile of ``length`` (0..length), for drawing,
+    reading out and plates: a note wholly outside is left out, and so is a stretch with less
+    than 1 cm on the profile (one that only touches an end); a stretch reaching over an end
+    is shown up to it. Copies; the notes themselves (their real places) are untouched."""
     out = []
     for n in notes:
         lo, hi = note_range(n)
         if hi < 0.0 or lo > length:
+            continue
+        if n.s_to is not None and hi - lo >= ON_PROFILE_M \
+                and min(hi, length) - max(lo, 0.0) < ON_PROFILE_M:
             continue
         out.append(clamp_to_profile(n, length)[0] if (lo < 0.0 or hi > length) else n)
     return out
