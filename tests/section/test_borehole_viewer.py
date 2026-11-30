@@ -1186,10 +1186,11 @@ def test_a_repeat_pair_in_the_viewer_is_split_by_a_divider(fake_dock, qgis_app):
 
 
 # -- polish 2 ---------------------------------------------------------------------------------
-@pytest.mark.parametrize("mode", ["even", "true"])
+@pytest.mark.parametrize("mode", ["even"])
 def test_ticking_a_curve_refits_unless_the_view_was_moved_by_hand(fake_dock, qgis_app, mode):
     """The curve track widens every column: the view is fitted again as Fit does, unless the
-    user zoomed or panned since the last fit (then their view stays)."""
+    user zoomed or panned since the last fit (then their view stays). Even spacing only: at
+    true distance the fit does not depend on the columns' widths."""
     from qgis.core import QgsProject
 
     from groundwork_geophysics.core.context_settings import ContextSettings, SoundingSetting
@@ -1218,5 +1219,76 @@ def test_ticking_a_curve_refits_unless_the_view_was_moved_by_hand(fake_dock, qgi
     finally:
         write_settings(prj, ContextSettings())
         del fake_dock.provider.set_sounding_views
+        v.close()
+        v.deleteLater()
+
+
+
+def _drag(canvas, dx):
+    from qgis.PyQt.QtCore import QEvent, QPointF, Qt
+    from qgis.PyQt.QtGui import QMouseEvent
+    start = QPointF(canvas.width() / 2, canvas.height() / 2)
+    end = QPointF(start.x() + dx, start.y())
+    left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    canvas.mousePressEvent(QMouseEvent(QEvent.Type.MouseButtonPress, start, start, left, left,
+                                       none))
+    canvas.mouseMoveEvent(QMouseEvent(QEvent.Type.MouseMove, end, end, left, left, none))
+    canvas.mouseReleaseEvent(QMouseEvent(QEvent.Type.MouseButtonRelease, end, end, left,
+                                         Qt.MouseButton.NoButton, none))
+
+
+def test_after_a_drag_pan_ticking_a_curve_keeps_the_view(fake_dock, qgis_app):
+    from qgis.core import QgsProject
+
+    from groundwork_geophysics.core.context_settings import ContextSettings, SoundingSetting
+    from groundwork_geophysics.ui.context_dialog import write_settings
+    prj = QgsProject.instance()
+    write_settings(prj, ContextSettings(soundings=[SoundingSetting(
+        "S1", log_layer_id="tab", value_field="rho", method="tem")]))
+    fake_dock.provider.set_sounding_views = lambda views, redraw=True: None
+    v = _fresh(fake_dock, qgis_app, pid=_with_soundings(fake_dock),
+               options={"mode": "even", "axis": "elevation"})
+    try:
+        v.resize(1300, 600)
+        qgis_app.processEvents()
+        v.canvas.fit_view()
+        _drag(v.canvas, 80)                                       # the user pans
+        panned = v.canvas.transform
+        v.curve_check(SOUNDING_KEY).setChecked(True)
+        assert v.canvas.transform == panned
+        v._redraw()                                               # Fit
+        v.curve_check(SOUNDING_KEY).setChecked(False)
+        fitted = v.canvas.transform
+        v.canvas.fit_view()
+        assert v.canvas.transform == fitted                       # after Fit: refits again
+    finally:
+        write_settings(prj, ContextSettings())
+        del fake_dock.provider.set_sounding_views
+        v.close()
+        v.deleteLater()
+
+
+def test_a_borehole_only_viewer_refits_on_a_look_change_unless_panned(fake_dock, qgis_app):
+    """Boreholes only, even spacing: layer text widens the columns (the viewer's own column
+    width does not change with the section's Column setting), so the view is fitted again;
+    after a pan by hand it stays."""
+    v = _fresh(fake_dock, qgis_app, options={"mode": "even", "axis": "elevation"})
+    try:
+        v.resize(1300, 600)
+        qgis_app.processEvents()
+        v.canvas.fit_view()
+        v.show_check["text"].setChecked(True)
+        texted = v.canvas.transform
+        v.canvas.fit_view()
+        assert v.canvas.transform == texted
+        v.column_spin.setValue(v.column_spin.value() + 4)         # refits: the same view
+        assert v.canvas.transform == texted
+        _drag(v.canvas, -60)
+        panned = v.canvas.transform
+        v.show_check["text"].setChecked(False)
+        v.column_spin.setValue(v.column_spin.value() - 4)
+        assert v.canvas.transform == panned
+    finally:
+        v.show_check["text"].setChecked(False)
         v.close()
         v.deleteLater()
