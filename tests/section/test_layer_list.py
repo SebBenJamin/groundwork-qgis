@@ -390,11 +390,9 @@ def test_the_fill_button_stays_in_view_under_many_rows(qgis_app, store_with_mode
         assert ll.rect().contains(button), (button, ll.rect())
         assert not ll._scroll.isAncestorOf(ll.fill_button)
         assert ll.fill_button.visibleRegion().boundingRect() == ll.fill_button.rect()
-        rows = [r.geometry() for r in ll._rows.values()]
         ll.set_fill_offers([])
         qgis_app.processEvents()
         assert not ll.fill_button.isVisible()
-        assert [r.geometry() for r in ll._rows.values()] == rows       # the rows stay put
         assert ll._scroll.geometry().bottom() >= button.top()           # the room is the list's
         ll.set_layers(prov, layers[:2])            # a few rows: right under the last one
         ll.set_fill_offers([("pts", "TEM soundings")])
@@ -403,6 +401,72 @@ def test_the_fill_button_stays_in_view_under_many_rows(qgis_app, store_with_mode
         under = last.mapTo(ll, last.rect().bottomLeft()).y()
         top = ll.fill_button.mapTo(ll, ll.fill_button.rect().topLeft()).y()
         assert 0 < top - under <= 12, (under, top)
+    finally:
+        ll.close()
+        ll.deleteLater()
+        qgis_app.processEvents()
+
+
+def _twelve_rows(qgis_app, store_with_model, height=300):
+    from dataclasses import replace
+
+    from qgis.PyQt.QtGui import QFont
+
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.section.layer_list import LayerList
+
+    st, p, _ = store_with_model
+    prov = SectionDataProvider(st)
+    [one] = prov.layers(p.id)
+    layers = [replace(one, dataset=replace(one.dataset, id=f"d{i}", name=f"Model {i}"))
+              for i in range(12)]
+    ll = LayerList()
+    ll.setFont(QFont("Segoe UI", 9))
+    ll.set_layers(prov, layers)
+    ll.resize(ll.minimumWidth(), height)
+    ll.show()
+    qgis_app.processEvents()
+    return ll, prov, layers
+
+
+def _on_screen(ll):
+    """Where each row stands in the list (what the user sees), top first."""
+    from qgis.PyQt.QtCore import QPoint
+    return [r.mapTo(ll, QPoint(0, 0)).y() for r in ll._rows.values()]
+
+
+def test_showing_the_fill_button_never_moves_a_row_on_screen(qgis_app, store_with_model):
+    """Review: on-screen positions, at the top, in the middle and at the very bottom of the
+    scrolled rows. Showing the button moves nothing; hiding it moves nothing either, except
+    at the very bottom, where the rows may come down by at most the button's height (the
+    room it gives back; a hidden button takes none)."""
+    ll, _prov, _layers = _twelve_rows(qgis_app, store_with_model)
+    bar = ll._scroll.verticalScrollBar()
+    try:
+        ll.set_fill_offers([])
+        qgis_app.processEvents()
+        assert bar.maximum() > 0
+        for where in ("top", "middle", "bottom"):
+            value = {"top": 0, "middle": bar.maximum() // 2, "bottom": bar.maximum()}[where]
+            bar.setValue(value)
+            qgis_app.processEvents()
+            before = _on_screen(ll)
+            ll.set_fill_offers([("pts", "TEM soundings")])
+            qgis_app.processEvents()
+            assert _on_screen(ll) == before, where                  # showing: never
+            if where == "bottom":
+                bar.setValue(bar.maximum())                         # still at the very end
+                qgis_app.processEvents()
+            shown = _on_screen(ll)
+            height = ll._fill_box.height()
+            ll.set_fill_offers([])
+            qgis_app.processEvents()
+            after = _on_screen(ll)
+            if where == "bottom":
+                shifts = {a - b for a, b in zip(after, shown)}
+                assert len(shifts) == 1 and 0 <= shifts.pop() <= height, (shown, after)
+            else:
+                assert after == shown, where                        # hiding: nothing moves
     finally:
         ll.close()
         ll.deleteLater()

@@ -413,7 +413,8 @@ class LayerList(QWidget):
         scrolled.addStretch(1)
         self._scrolled.setAcceptDrops(True)
         self._scrolled.installEventFilter(self)
-        # the room below the rows (and the button) takes a drop too: it lands last
+        # the room below the rows (and the button) takes a drop too: it lands last; above
+        # the rows (the title) is no place to drop
         self.setAcceptDrops(True)
         self.installEventFilter(self)
         # where a dragged row will land: a line in the selection colour
@@ -437,10 +438,14 @@ class LayerList(QWidget):
         layout.addWidget(title)
         layout.addWidget(self._empty)
         # the rows take the room, at most as tall as they are (``_fit_height``): what is
-        # left goes below the button, so it sits right under the last row
-        layout.addWidget(scroll, 1)
-        layout.addWidget(self._fill_box)
-        layout.addStretch(0)
+        # left goes below the button, so it sits right under the last row. No spacing
+        # between the rows and the button's row: hiding it gives back exactly its height
+        rows_and_button = QVBoxLayout()
+        rows_and_button.setSpacing(0)
+        rows_and_button.addWidget(scroll, 1)
+        rows_and_button.addWidget(self._fill_box)
+        rows_and_button.addStretch(0)
+        layout.addLayout(rows_and_button, 1)
         self._hint_width = MIN_WIDTH
         #: the user dragged the splitter (or a saved width was restored): the list no longer
         #: widens by itself, so a list narrowed or collapsed by hand stays that way
@@ -613,6 +618,11 @@ class LayerList(QWidget):
             if kind in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
                 if not event.mimeData().hasFormat(ROW_MIME):
                     return False
+                if obj is self and kind != QEvent.Type.DragEnter and \
+                        event.position().y() < self._scroll.geometry().top():
+                    self._drop_line.hide()          # above the rows: not here
+                    event.ignore()
+                    return True
                 # in the rows' box (the room under the list: past the last row)
                 y = (event.position().y() if obj is self._box else
                      self._box.mapFrom(obj, event.position().toPoint()).y())

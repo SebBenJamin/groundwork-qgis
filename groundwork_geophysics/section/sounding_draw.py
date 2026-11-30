@@ -312,29 +312,41 @@ def _in_view(points, bounds, within):
 
 
 def neighbour_widths(points, bounds, to_px, width_px) -> Callable:
-    """A function: sounding of ``points`` -> the pixel widths (left, right) of the columns of
-    its neighbours of the same entry on screen (None where it has none), when chainage maps
-    to pixel x by ``to_px``. ``bounds``: ``bounds_m(points)``; ``width_px``: a sounding's
-    column width setting, as a function of the point. Worked out per sounding asked for."""
-    near: dict = {}
+    """A function: sounding of ``points`` -> the pixel widths (left, right) of the columns
+    it meets on screen: its nearest neighbours of the same entry that have a pixel of their
+    own (one without, e.g. the middle one of three at one place, is passed over); None where
+    there is none. Chainage maps to pixel x by ``to_px``; ``bounds``: ``bounds_m(points)``;
+    ``width_px``: a sounding's column width setting, as a function of the point. Worked out
+    per sounding asked for, each width once."""
+    place: dict = {}
     for ordered in _by_entry(points):
         for i, q in enumerate(ordered):
-            near[id(q)] = (ordered[i - 1] if i > 0 else None,
-                           ordered[i + 1] if i + 1 < len(ordered) else None)
+            place[id(q)] = (ordered, i)
     flip = to_px(1.0) < to_px(0.0)
+    widths: dict = {}
 
-    def width(q) -> float | None:
-        if q is None:
-            return None
-        left, right = column_span(to_px(q.s), width_px(q), None,
-                                  limits_px(bounds.get(id(q)), to_px))
-        return float(right - left)
+    def width(q) -> float:
+        if id(q) not in widths:
+            left, right = column_span(to_px(q.s), width_px(q), None,
+                                      limits_px(bounds.get(id(q)), to_px))
+            widths[id(q)] = float(right - left)
+        return widths[id(q)]
+
+    def met(ordered, i, step) -> float | None:
+        i += step
+        while 0 <= i < len(ordered):
+            w = width(ordered[i])
+            if w > 0:
+                return w
+            i += step
+        return None
 
     def of(p) -> tuple:
-        before, after = near.get(id(p), (None, None))
-        if flip:
-            before, after = after, before
-        return width(before), width(after)
+        if id(p) not in place:
+            return None, None
+        ordered, i = place[id(p)]
+        before, after = met(ordered, i, -1), met(ordered, i, 1)
+        return (after, before) if flip else (before, after)
     return of
 
 
@@ -403,21 +415,26 @@ def _doi(p, bottom: float) -> float | None:
 
 
 def _run_outline(painter, col: QRectF, sides: tuple[bool, bool],
-                 dividers: tuple[bool, bool] = (False, False)) -> None:
+                 dividers: tuple[bool, bool] = (False, False),
+                 edges: tuple[bool, bool] = (False, False)) -> None:
     """The outline of a column that touches a neighbour: its top and bottom, its free
     sides, and a divider on each side in ``dividers``: the pixel column shared with that
     neighbour (``right`` is the right neighbour's first; ``left`` its own first), over this
     column's own depth. A run of touching columns (a repeat pair, a towed line) is framed
     along its outer edge; where both of two columns are wide enough the two draw their
-    divider on the same pixel column, from the higher top down to the deeper bottom."""
+    divider on the same pixel column, from the higher top down to the deeper bottom. A side
+    in ``edges`` meets a column too narrow for a line: the line goes on this column's own
+    edge pixel, so its frame is closed and the narrow one keeps its colour."""
     left, right, top, bottom = col.left(), col.right(), col.top(), col.bottom()
     end = right if sides[1] else right - 1          # the neighbour's line starts at ``right``
     painter.drawLine(QPointF(left, top), QPointF(end, top))
     painter.drawLine(QPointF(left, bottom), QPointF(end, bottom))
-    if sides[0] or dividers[0]:
+    if sides[0] or dividers[0] or edges[0]:     # its own first pixel either way
         painter.drawLine(QPointF(left, top), QPointF(left, bottom))
     if sides[1] or dividers[1]:
         painter.drawLine(QPointF(right, top), QPointF(right, bottom))
+    elif edges[1]:
+        painter.drawLine(QPointF(right - 1, top), QPointF(right - 1, bottom))
 
 
 def draw_sounding(painter, rc, x_px: float, y_of_depth: Callable[[float], float], p,
@@ -428,7 +445,8 @@ def draw_sounding(painter, rc, x_px: float, y_of_depth: Callable[[float], float]
     tests. ``max_width_px`` limits the width (the distance to the next sounding);
     ``limits`` (``limits_px``) bound it on each side half-way to its neighbours;
     ``beside``: the neighbours' pixel widths, left and right (``neighbour_widths``): a side
-    it shares with a neighbour gets a divider when both are ``MIN_OUTLINE_PX`` or wider."""
+    it shares with a neighbour gets a divider when both are ``MIN_OUTLINE_PX`` or wider, and
+    a line on its own edge pixel when only this one is."""
     layers = _layers(p)
     bottom = layers[-1][1] if layers else float(p.bottom or 0.0)
     left, right = column_span(x_px, opts.width_px, max_width_px, limits)
@@ -471,10 +489,12 @@ def draw_sounding(painter, rc, x_px: float, y_of_depth: Callable[[float], float]
             if w >= MIN_OUTLINE_PX:
                 painter.drawRect(col)
         elif not touches(opts.width_px, max_width_px):      # cut half-way to a neighbour
-            dividers = tuple(not own and w >= MIN_OUTLINE_PX and n is not None
-                             and n >= MIN_OUTLINE_PX
-                             for own, n in zip(sides, beside or (None, None)))
-            _run_outline(painter, col, sides, dividers)
+            met = tuple(not own and w >= MIN_OUTLINE_PX and n is not None
+                        for own, n in zip(sides, beside or (None, None)))
+            narrow = tuple(n is not None and n < MIN_OUTLINE_PX for n in beside or (None, None))
+            _run_outline(painter, col, sides,
+                         tuple(m and not s for m, s in zip(met, narrow)),
+                         tuple(m and s for m, s in zip(met, narrow)))
         if y_doi is not None:
             # as long as the room beside the column allows (none on a dense line)
             tick = TICK_PX if max_width_px is None else min(TICK_PX, (max_width_px - w) / 2)

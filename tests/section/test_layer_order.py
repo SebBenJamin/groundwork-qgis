@@ -242,3 +242,35 @@ def test_a_plate_frame_follows_the_order_with_its_colour_bars(qgis_app, three):
     snap = prov.snapshot(p.id, look=look)
     assert _ids(snap.layers) == ["d2", "d1"]
     assert [d.id for d in frame_models(st, p.id, look, snap)] == ["d2", "d1"]
+
+
+def _drop(ll, obj, y, dataset_id=b"d3"):
+    from qgis.PyQt.QtCore import QMimeData, QPointF, Qt
+    from qgis.PyQt.QtGui import QDropEvent
+
+    from groundwork_geophysics.section.layer_list import ROW_MIME
+    mime = QMimeData()
+    mime.setData(ROW_MIME, dataset_id)
+    event = QDropEvent(QPointF(10, y), Qt.DropAction.MoveAction, mime,
+                       Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    event.setAccepted(False)
+    ll.eventFilter(obj, event)
+    return event
+
+
+def test_a_row_dropped_on_the_layers_title_goes_nowhere(listed, qgis_app):
+    """Review minor 3: above the rows (the "Layers" title) is not a place to drop."""
+    ll, prov, p = listed
+    event = _drop(ll, ll, 5, b"d1")
+    qgis_app.processEvents()
+    assert not event.isAccepted()
+    assert _rows_top_first(ll) == ["d3", "d2", "d1"]
+
+
+def test_a_row_dropped_in_the_room_under_the_rows_goes_last(listed, qgis_app):
+    ll, prov, p = listed
+    assert ll.height() - 10 > ll._scroll.geometry().bottom()      # room under the rows
+    event = _drop(ll, ll, ll.height() - 10, b"d3")
+    qgis_app.processEvents()
+    assert event.isAccepted()
+    assert _rows_top_first(ll) == ["d2", "d1", "d3"]

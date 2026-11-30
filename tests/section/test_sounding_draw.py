@@ -603,3 +603,32 @@ def test_a_dense_line_has_no_dividers(qgis_app):
     fill = _scale_rgb(_scale(), 10.0)
     inner = range(_x(float(ss[0])) + 2, _x(float(ss[-1])) - 1)
     assert all(_close(img.pixel(x, row), fill, tol=3) for x in inner)
+
+
+def test_a_wide_column_beside_a_narrow_one_keeps_its_frame_closed(qgis_app):
+    """Review minor 1, at an overview zoom (10 px per metre, 16 px columns): a repeat pair
+    3 cm apart and a third sounding 50 cm on, all with the same model. The pair's second
+    column is 3 px wide (narrower than MIN_OUTLINE_PX): the wide ones beside it close their
+    frame on their own edge pixel; the narrow one keeps its colour, as on a dense line."""
+    pts = [_sounding(s, tops=(0.0,), values=(10.0,), bottom=2.0, doi=None)
+           for s in (60.0, 60.03, 60.5)]
+    img = _img(_results(_section(pts, column_px=16), layers=[_layer(_scale())]))
+    fill = _scale_rgb(_scale(), 10.0)
+    row = _y(-1.0)
+    # a: [192, 200), b: [200, 203), c: [203, 213)
+    assert _close(img.pixel(199, row), (0, 0, 0), tol=60)          # a's own right edge
+    assert _close(img.pixel(203, row), (0, 0, 0), tol=60)          # c's own left edge
+    assert all(_close(img.pixel(x, row), fill, tol=3) for x in (200, 201, 202))   # b
+    assert all(_close(img.pixel(x, row), fill, tol=3) for x in range(193, 199))
+
+
+def test_soundings_without_a_pixel_between_two_columns_do_not_hide_the_divider(qgis_app):
+    """Review minor 2: three soundings at exactly one place: the middle one has no pixel of
+    its own; the outer two touch and are split by a divider."""
+    pts = [_sounding(60.0, tops=(0.0,), values=(10.0,), bottom=2.0, doi=None, label=f"S{i}",
+                     bid=f"S{i}") for i in range(3)]
+    img = _img(_results(_section(pts, column_px=16), layers=[_layer(_scale())]))
+    fill = _scale_rgb(_scale(), 10.0)
+    row = _y(-1.0)
+    assert _close(img.pixel(200, row), (0, 0, 0), tol=60)
+    assert _close(img.pixel(196, row), fill, tol=3) and _close(img.pixel(204, row), fill, tol=3)
