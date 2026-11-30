@@ -15,7 +15,7 @@ def move_message(name: str, counts: dict) -> str:
     """The move-line question: what moves with the line and, only when the new line does not
     reach everything on it, what happens to what lies beyond (``ProjectStore.line_cut_counts``)."""
     removed, cut = counts.get("removed", 0), counts.get("cut", 0)
-    to_end, shortened = counts.get("notes_to_end", 0), counts.get("notes_shortened", 0)
+    beyond = counts.get("notes_beyond", 0)
     text = (f"Move the line of profile “{name}” to the surveyed points? Moved with it: "
             + _many(counts.get("pieces", 0) - removed, "interpretation piece",
                     "interpretation pieces") + ", "
@@ -28,15 +28,11 @@ def move_message(name: str, counts: dict) -> str:
         said.append(_many(cut, "piece reaches", "pieces reach")
                     + " past the new line and will be cut to it")
     paragraphs = ["; ".join(said) + "."] if said else []
-    said = []
-    if to_end:
-        said.append(_many(to_end, "field note lies", "field notes lie")
-                    + " beyond the new line and will be placed at its end")
-    if shortened:
-        said.append(_many(shortened, "field note reaches", "field notes reach")
-                    + " past the new line and will be shortened to it")
-    if said:
-        paragraphs.append("; ".join(said) + ".")
+    if beyond:
+        paragraphs.append(_many(beyond, "field note lies", "field notes lie")
+                          + " beyond the new line; "
+                          + ("it is" if beyond == 1 else "they are")
+                          + " kept and not shown on this profile.")
     last = "Delivered interpretation versions keep their old positions."
     if not paragraphs:
         return text + " " + last

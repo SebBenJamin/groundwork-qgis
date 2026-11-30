@@ -110,20 +110,17 @@ def test_plate_frame_of_deleted_profile(plugin, monkeypatch):
 def test_move_message_says_what_lies_beyond_the_new_line():
     from groundwork_geophysics.ui.profile_actions import move_message
     text = move_message("P1", {"pieces": 5, "notes": 4, "removed": 2, "cut": 1,
-                               "notes_to_end": 2, "notes_shortened": 1})
+                               "notes_beyond": 2})
     assert text == ("Move the line of profile “P1” to the surveyed points? Moved with it: "
                     "3 interpretation pieces, 4 field notes.\n\n"
                     "2 interpretation pieces do not lie along the new line and will be "
                     "deleted; 1 piece reaches past the new line and will be cut to it.\n\n"
-                    "2 field notes lie beyond the new line and will be placed at its end; "
-                    "1 field note reaches past the new line and will be shortened to it."
-                    "\n\nDelivered interpretation versions keep their old positions.")
-    one = move_message("P1", {"pieces": 1, "notes": 1, "removed": 1})
+                    "2 field notes lie beyond the new line; they are kept and not shown on "
+                    "this profile.\n\nDelivered interpretation versions keep their old "
+                    "positions.")
+    one = move_message("P1", {"pieces": 1, "notes": 1, "notes_beyond": 1})
     assert one == ("Move the line of profile “P1” to the surveyed points? Moved with it: "
-                   "0 interpretation pieces, 1 field note.\n\n1 interpretation piece does "
-                   "not lie along the new line and will be deleted.\n\nDelivered "
+                   "1 interpretation piece, 1 field note.\n\n1 field note lies beyond the "
+                   "new line; it is kept and not shown on this profile.\n\nDelivered "
                    "interpretation versions keep their old positions.")
-    notes = move_message("P1", {"pieces": 2, "notes": 2, "notes_shortened": 2})
-    assert "interpretation piece" not in notes.split("\n\n", 1)[1]
-    assert "2 field notes reach past the new line" in notes   # over one end or both
-    assert "shorter" not in text + one + notes and "one of its ends" not in text + notes
+    assert "placed at" not in text + one and "shortened" not in text + one
