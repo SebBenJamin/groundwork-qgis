@@ -262,15 +262,20 @@ class LineMap:
         run = self.run_of(s)
         if run is None:
             return float(remap(self.old_ch, self.new_ch, np.array([s]))[0])
-        end = float(run[2])
         nxy = np.asarray(self.new_ch.xy, float)
-        tip, back = (nxy[0], nxy[1]) if end == 0.0 else (nxy[-1], nxy[-2])
-        out = (tip - back) / float(np.hypot(*(tip - back)))
+        length = float(self.new_ch.length)
         point = np.asarray(self.old_ch.to_xy(np.array([s])), float).reshape(-1)[:2]
-        past = float(np.dot(point - tip, out))
-        if past <= 0.0:                         # its map point lies along the new line
-            return float(np.asarray(self.new_ch.project(point[None, :])[0]).reshape(-1)[0])
-        return end - past if end == 0.0 else end + past
+        # the end it lands on first, then the other one: past either, it keeps that distance
+        ends = [(0.0, nxy[0], nxy[1]), (length, nxy[-1], nxy[-2])]
+        if float(run[2]) != 0.0:
+            ends.reverse()
+        for end, tip, back in ends:
+            out = (tip - back) / float(np.hypot(*(tip - back)))
+            past = float(np.dot(point - tip, out))
+            if past > 0.0:
+                return end - past if end == 0.0 else end + past
+        # its map point lies along the new line
+        return float(np.asarray(self.new_ch.project(point[None, :])[0]).reshape(-1)[0])
 
 
 def line_map(old_ch, new_ch) -> LineMap:

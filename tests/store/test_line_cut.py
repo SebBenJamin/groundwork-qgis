@@ -657,3 +657,20 @@ def test_a_stretch_touching_an_end_only_is_not_on_the_profile():
              FieldNote("tiny-inside", "p", 50.0, 50.004, "d")]
     assert [n.id for n in on_profile(notes, 100.0)] == ["point-at-end", "tiny-inside"]
 
+
+@pytest.mark.parametrize("place, away", [(-4.0, [[200.0, 0.0], [300.0, 0.0]]),
+                                         (105.0, [[-300.0, 0.0], [-200.0, 0.0]])],
+                         ids=["before-the-start", "past-the-end"])
+def test_a_note_beyond_the_far_end_comes_back_to_its_place(line, place, away):
+    """A note kept beyond one end, the line moved wholly beyond the OTHER side and back: its
+    map point lies past the new line's far end and is measured there, never projected onto
+    it."""
+    st, p = line
+    _note(st, p, "kept", place)
+    st.move_profile_line(p.id, np.array(away))
+    there = _notes(st, p)["kept"][0]
+    length = st.profile(p.id).chainage.length
+    assert there < 0.0 or there > length                     # beyond, finite
+    st.move_profile_line(p.id, np.array([[0.0, 0.0], [100.0, 0.0]]))
+    assert _notes(st, p)["kept"][0] == pytest.approx(place, abs=0.01)
+
