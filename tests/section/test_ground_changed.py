@@ -191,7 +191,8 @@ def _sequence(dock, st, p, give, take):
     take()
     _draw(ctl, [(10.0, -3.0), (12.0, -3.0)])
     _draw(ctl, [(30.0, -5.0), (32.0, -5.0)])
-    assert st.profile(p.id).metadata.get("local_pieces") is True
+    meta = st.profile(p.id).metadata                   # each listed (no profile-wide flag)
+    assert "local_pieces" not in meta and len(meta["local_piece_ids"]) == 2
     give(0.0)
     ground = dock.provider.surface(p.id).line
     settled = [q.vertices[0][1] for q in _pieces(st, p.id)]
@@ -343,12 +344,13 @@ def test_reference_height_on_a_profile_that_never_had_heights_is_as_before(drawn
     st, p, dock, source, _told = drawn
     _take(dock, source)
     _draw(dock.interp, [(20.0, -3.0), (25.0, -3.0)])
-    assert st.profile(p.id).metadata.get("local_pieces") is True
+    listed = [_pieces(st, p.id)[0].id]
+    assert st.profile(p.id).metadata.get("local_piece_ids") == listed
     dock.set_reference_height(20.0, 50.0)
     assert [v[1] for v in _pieces(st, p.id)[0].vertices] == pytest.approx([47.0, 47.0])
     dock.interp.undo.stack.undo()
-    assert [v[1] for v in _pieces(st, p.id)[0].vertices] == pytest.approx([-3.0, -3.0])
-    assert st.profile(p.id).metadata.get("local_pieces") is True
+    assert [v[1] for v in _pieces(st, p.id)[0].vertices] == [-3.0, -3.0]
+    assert st.profile(p.id).metadata.get("local_piece_ids") == listed
 
 
 def test_a_change_made_before_a_piece_was_drawn_never_moves_it(drawn):

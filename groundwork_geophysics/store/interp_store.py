@@ -28,6 +28,12 @@ PIECE_FIELDS = [("id", _S), ("version_id", _S), ("feature_id", _S), ("profile_id
 DERIVED = {"interp_lines_3d": ogr.wkbLineString25D, "interp_polygons_3d": ogr.wkbPolygon25D,
            "interp_points_3d": ogr.wkbPoint25D, "interp_footprints": ogr.wkbLineString}
 DERIVED_KEYS = [("piece_id", _S), ("feature_id", _S), ("profile_id", _S), ("version_id", _S)]
+#: ``interp_grounds``: per frozen version and profile it has pieces on, the remembered ground
+#: (JSON record or empty), the ids of its pieces drawn without heights (JSON), a Keep made
+#: while the profile had no heights and the shift of the local surface those pieces hang
+#: below (the reference height then; NULL without such pieces)
+GROUND_FIELDS = [("version_id", _S), ("profile_id", _S), ("ground", _S), ("marked", _S),
+                 ("kept", _I), ("shift", ogr.OFTReal)]
 _BASE = {n for n, _ in FEATURE_FIELDS}
 
 
@@ -169,6 +175,38 @@ class InterpStoreMixin:
             if profile is not None:
                 self._write_profile(ds, profile)
 
+    def write_interp(self, features=(), pieces=(), deleted=(), profile=None) -> None:
+        """One undo step's rows in ONE transaction: delete the pieces ``deleted`` (ids; a
+        feature left without pieces goes with its last one), save ``features`` and
+        ``pieces`` (of writable versions) and, when given, ``profile``. A failure leaves all
+        of them as they were."""
+        for row in (*features, *pieces):
+            self._writable(row.version_id)
+        stamp = now()
+        with self._tx() as ds:
+            fl, pl = ds.GetLayerByName("interp_features"), ds.GetLayerByName("interp_pieces")
+            for piece_id in deleted:
+                rows = self._select(pl, f"id = {_q(piece_id)}")
+                if not rows:
+                    continue
+                self._writable(rows[0]["version_id"])
+                fid = rows[0]["feature_id"]
+                self._delete_where(pl, f"id = {_q(piece_id)}")
+                if not self._select(pl, f"feature_id = {_q(fid)}"):
+                    self._delete_where(fl, f"id = {_q(fid)}")
+            for feat in features:
+                feat.created = feat.created or stamp
+                feat.modified = stamp
+                self._write_feature(fl, feat)
+            for piece in pieces:
+                p = normalise(piece)
+                p.created = p.created or stamp
+                p.modified = stamp
+                self._write_piece(pl, p)
+                piece.vertices = p.vertices
+            if profile is not None:
+                self._write_profile(ds, profile)
+
     def delete_piece(self, piece_id: str) -> None:
         with self._tx() as ds:
             pl = ds.GetLayerByName("interp_pieces")
@@ -223,9 +261,11 @@ class InterpStoreMixin:
         return len(pieces)
 
     # -- copying versions --------------------------------------------------------------------
-    def _copy_into(self, ds, src_id: str, dst_id: str) -> None:
+    def _copy_into(self, ds, src_id: str, dst_id: str) -> dict:
+        """Copy every feature and piece of ``src_id`` into ``dst_id`` (new ids); returns
+        piece id -> (its copy's id, profile id)."""
         fl, pl = ds.GetLayerByName("interp_features"), ds.GetLayerByName("interp_pieces")
-        ids = {}
+        ids, copies = {}, {}
         for row in self._select(fl, f"version_id = {_q(src_id)}"):
             feat = self._feature_from(row)
             ids[feat.id] = new_id()
@@ -233,30 +273,105 @@ class InterpStoreMixin:
             self._write_feature(fl, feat)
         for row in self._select(pl, f"version_id = {_q(src_id)}"):
             p = self._piece_from(row)
+            old = p.id
             p.id, p.version_id, p.feature_id = new_id(), dst_id, ids.get(p.feature_id, "")
+            copies[old] = (p.id, p.profile_id)
             self._write_piece(pl, p)
+        return copies
 
-    def freeze_current(self, name: str, note: str = "") -> InterpVersion:
+    def freeze_current(self, name: str, note: str = "", grounds: dict | None = None
+                       ) -> InterpVersion:
+        """Copy the current version into a new frozen one. ``grounds`` (profile id ->
+        {"ground": record or None, "marked": piece ids, "kept": bool, "shift": the local
+        surface's shift those pieces were drawn below, or None}), when given, is kept
+        with the frozen version for each profile it has pieces on (``frozen_grounds``), the
+        marked ids those of the copies; all in one transaction."""
         cur = self.current_version()
         v = InterpVersion(new_id(), name, True, now(), note)
+        if grounds is not None:
+            self._ensure_grounds()
         with self._tx() as ds:
             vl = ds.GetLayerByName("interp_versions")
             f = ogr.Feature(vl.GetLayerDefn())
             f["id"], f["name"], f["frozen"], f["created"], f["note"] = (v.id, v.name, 1,
                                                                       v.created, v.note)
             vl.CreateFeature(f)
-            self._copy_into(ds, cur.id, v.id)
+            copies = self._copy_into(ds, cur.id, v.id)
+            if grounds is not None:
+                self._write_grounds(ds, v.id, grounds, copies)
         return v
 
-    def restore_from(self, version_id: str) -> None:
+    def restore_from(self, version_id: str, grounds=None) -> None:
+        """Replace the current version's features and pieces by copies of the frozen
+        ``version_id``. ``grounds(records, copies)``, when given, returns the profiles to
+        save in the same transaction and {copy id: dz} of copies to move up by dz there:
+        ``records`` is profile id -> the state kept with the frozen version
+        (``frozen_grounds``, marked ids mapped onto the new copies), ``copies`` profile id
+        -> the sorted ids of its new copies."""
         cur = self.current_version()
         source = next((v for v in self.versions() if v.id == version_id), None)
         if source is None or not source.frozen:
             raise ValueError(f"can only start from a frozen version, not {version_id!r}")
+        kept = self.frozen_grounds(version_id) if grounds is not None else {}
         with self._tx() as ds:
             for name in ("interp_features", "interp_pieces"):
                 self._delete_where(ds.GetLayerByName(name), f"version_id = {_q(cur.id)}")
-            self._copy_into(ds, version_id, cur.id)
+            copies = self._copy_into(ds, version_id, cur.id)
+            if grounds is None:
+                return
+            per_profile = {}
+            for new, pid in copies.values():
+                per_profile.setdefault(pid, []).append(new)
+            mapped = {pid: dict(rec, marked=sorted(copies[i][0] for i in rec["marked"]
+                                                   if i in copies))
+                      for pid, rec in kept.items()}
+            profiles, moves = grounds(mapped, {k: sorted(v) for k, v in per_profile.items()})
+            pl = ds.GetLayerByName("interp_pieces")
+            for piece_id, dz in moves.items():
+                for row in self._select(pl, f"id = {_q(piece_id)}"):
+                    p = self._piece_from(row)
+                    p.vertices = [(float(s), float(z) + dz) for s, z in p.vertices]
+                    self._write_piece(pl, p)
+            for profile in profiles:
+                self._write_profile(ds, profile)
+
+    # -- the ground a frozen version's pieces hang on ----------------------------------------
+    def _ensure_grounds(self) -> None:
+        """The ``interp_grounds`` table, made on first use (as the other interpretation
+        tables: a store without it opens as before)."""
+        from .gpkg_store import _make_layer
+        with self._ds(write=True) as ds:
+            if ds.GetLayerByName("interp_grounds") is None:
+                _make_layer(ds, "interp_grounds", GROUND_FIELDS)
+
+    def _write_grounds(self, ds, version_id: str, grounds: dict, copies: dict) -> None:
+        """One ``interp_grounds`` row per profile the frozen ``version_id`` has pieces on."""
+        lyr = ds.GetLayerByName("interp_grounds")
+        on = {pid for _new, pid in copies.values()}
+        for pid, rec in grounds.items():
+            if pid not in on:
+                continue
+            f = ogr.Feature(lyr.GetLayerDefn())
+            f["version_id"], f["profile_id"] = version_id, pid
+            f["ground"] = json.dumps(rec.get("ground")) if rec.get("ground") else ""
+            f["marked"] = json.dumps(sorted(copies[i][0] for i in rec.get("marked") or ()
+                                            if i in copies))
+            f["kept"] = 1 if rec.get("kept") else 0
+            if rec.get("shift") is not None:
+                f["shift"] = float(rec["shift"])
+            lyr.CreateFeature(f)
+
+    def frozen_grounds(self, version_id: str) -> dict:
+        """Profile id -> {"ground", "marked", "kept", "shift"} kept with the frozen ``version_id``
+        (empty for a version frozen before this was kept). Read only when asked."""
+        with self._ds() as ds:
+            lyr = ds.GetLayerByName("interp_grounds")
+            rows = [] if lyr is None else self._select(lyr, f"version_id = {_q(version_id)}")
+            return {f["profile_id"]: {"ground": json.loads(f["ground"]) if f["ground"]
+                                      else None,
+                                      "marked": list(json.loads(f["marked"] or "[]")),
+                                      "kept": bool(f["kept"]),
+                                      "shift": f["shift"]} for f in rows}
 
     def drop_orphan_pieces(self, version_id: str) -> int:
         """Delete pieces whose feature no longer exists (e.g. deleted in QGIS's attribute

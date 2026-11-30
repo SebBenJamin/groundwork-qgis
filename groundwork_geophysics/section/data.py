@@ -43,10 +43,11 @@ from ..store.gpkg_store import ProjectStore
 from .context_cache import GatheredContext
 from .placement_resolve import NO_STATIONS_NOTE, ProfileLayout, Resolution, resolve
 from .topography import (FROZEN_GROUNDS, GROUND_CHANGE_M, INTERP_GROUND, KEPT_LOCAL,
-                         LOCAL_PIECE_IDS,
-                         REAL_KINDS, TOPOGRAPHY_SOURCES, Surface, dem_line, flat_line,
-                         ground_record, largest_change, local_surface, remembered_ground,
-                         sounding_line, station_line, station_marks, topo_set)
+                         LEGACY_LOCAL, LOCAL_PIECE_IDS, REAL_KINDS, TOPOGRAPHY_SOURCES,
+                         Surface, dem_line, flat_line, ground_record, ground_state,
+                         hung_stretch, largest_change, local_surface, marked_ids,
+                         put_ground_state, remembered_ground, sounding_line, station_line,
+                         station_marks, topo_set, waits_to_settle)
 
 #: reader_options keys applied by the provider, not passed to the reader as such: the
 #: placement, and how a trace section is hung (velocity, the height of time zero)
@@ -1132,7 +1133,7 @@ class SectionDataProvider:
                 # the remembered ground of the interpretation changes no placement
                 json.dumps({k: v for k, v in profile.metadata.items()
                             if k not in (INTERP_GROUND, LOCAL_PIECE_IDS, KEPT_LOCAL,
-                                         FROZEN_GROUNDS)},
+                                         LEGACY_LOCAL, FROZEN_GROUNDS)},
                            sort_keys=True, default=str),
                 tuple((s.id, _array_key(s.numbers), _array_key(s.xyz), _array_key(s.chainage),
                        _array_key(s.offset), _array_key(s.inline), float(s.metre0))
@@ -1243,12 +1244,10 @@ class SectionDataProvider:
     def set_reference_height(self, profile_id: str, s: float | None,
                              z: float | None) -> float:
         """Save the profile's reference height (chainage ``s``, height ``z``) or, with
-        ``None``, clear it; the current version's pieces drawn without heights move by the
-        change of the surface's shift (stored as elevations, they stay where they were drawn
-        relative to the surface): on a profile that never had a remembered real ground all
-        its pieces, as before; on one that lost its heights only the pieces drawn since
-        (``LOCAL_PIECE_IDS``) — a piece stored at elevations and the remembered ground stay.
-        Returns that change; 0 when nothing moved."""
+        ``None``, clear it; the editable version's pieces drawn without heights (listed in
+        ``LOCAL_PIECE_IDS``) move by the change of the local surface's shift, so they stay
+        where they were drawn relative to it. A piece stored at elevations and the remembered
+        ground never move. Returns that change (0 when the surface did not move)."""
         built = self._build(profile_id)
         profile = built.profile
         if profile is None:
@@ -1262,14 +1261,10 @@ class SectionDataProvider:
                             lambda: self._placed_of(built))
         dz = float(new.shift - old.shift)
         version = self._current_version()
-        remembered = INTERP_GROUND in profile.metadata
-        ids = set(profile.metadata.get(LOCAL_PIECE_IDS) or ()) if remembered else None
-        if (dz != 0.0 and version is not None and ids != set()
-                and self.store.pieces(version, profile_id)):
-            if not remembered:
-                # shifted pieces hang from the local surface (whenever they were drawn):
-                # settle them once real heights arrive
-                profile.metadata["local_pieces"] = True
+        state = self._state_of(profile, version)
+        put_ground_state(profile.metadata, state)       # an older store's flag: as the list
+        ids = marked_ids(state)
+        if dz != 0.0 and version is not None and ids:
             if self.store.shift_pieces(version, profile_id, dz, profile=profile, ids=ids):
                 self.store.rebuild_derived(version, self._chainages())
         else:
@@ -1277,40 +1272,54 @@ class SectionDataProvider:
         self.notify_changed()
         return dz
 
+    def write_interp_snapshot(self, profile_id: str, reference, pieces: list,
+                              state: dict) -> None:
+        """Put back the profile's reference height (``reference``: {"s", "z"} or None), the
+        editable version's ``pieces`` on it and its remembered ``state`` exactly as they
+        were (an undo or redo of Reference Height…), in one transaction."""
+        profile = self.store.profile(profile_id)
+        if reference is None:
+            profile.metadata.pop("reference_height", None)
+        else:
+            profile.metadata["reference_height"] = dict(reference)
+        put_ground_state(profile.metadata, state)
+        self.store.save_pieces(copy.deepcopy(pieces), profile)
+        version = self._current_version()
+        if pieces and version is not None:
+            self.store.rebuild_derived(version, self._chainages())
+        self.notify_changed()
+
     def settle_local_interpretation(self, profile_id: str) -> int:
-        """Pieces drawn while the profile had no real heights are re-hung once, keeping
-        their depth, from the local surface the profile would have without real heights
-        (with its reference shift) onto real ground, now that it has station, DEM, model or
-        soundings heights: all its pieces when the whole profile waits
-        (``metadata["local_pieces"]``: no ground was remembered yet), the remembered real
-        ground becoming the current one; else only the pieces drawn without heights after a
-        real ground was remembered (``LOCAL_PIECE_IDS``), onto that remembered ground (a
-        difference to the current one is then the user's to decide, ``ground_change``).
-        The only automatic move; each piece moves once. Returns how many pieces moved (0
-        also when only the profile's record was settled). Not undoable."""
+        """Pieces drawn while the profile had no real heights (``LOCAL_PIECE_IDS``) are
+        re-hung once, keeping their depth, from the local surface the profile would have
+        without real heights (with its reference shift) onto real ground, now that it has
+        station, DEM, model or soundings heights: onto the remembered real ground when there
+        is one (a difference to the current ground is then the user's to decide,
+        ``ground_change``), else onto the current ground, which is remembered. Their marks
+        and a Keep made while the profile had no heights go in the same transaction. The
+        only automatic move; each piece moves once. Returns how many pieces moved (0 also
+        when only the remembered state changed). Not undoable."""
         built = self._build(profile_id)
         profile = built.profile
-        meta = None if profile is None else profile.metadata
-        if meta is None or not (meta.get("local_pieces") or meta.get(LOCAL_PIECE_IDS)
-                                or meta.get(KEPT_LOCAL)):
-            return False
+        if profile is None or not waits_to_settle(profile.metadata):
+            return 0
         real = self._surface_of(built)
-        if real.kind not in REAL_KINDS:
-            return False
-        old = self._local_kind_surface(profile, built.datasets, self._placed_of(built))
-        ids, onto = None, real.line
-        if meta.pop("local_pieces", None):
-            meta[INTERP_GROUND] = ground_record(real.line)
-            meta.pop(LOCAL_PIECE_IDS, None)
-        else:
-            ids = set(meta.pop(LOCAL_PIECE_IDS, None) or ())
-            onto = remembered_ground(meta) or real.line
-        meta.pop(KEPT_LOCAL, None)
+        if real is None or real.kind not in REAL_KINDS:
+            return 0
         version = self._current_version()
+        state = self._state_of(profile, version)
+        ids = marked_ids(state)
+        onto = remembered_ground(state)
+        if onto is None:
+            onto = real.line
+            state[INTERP_GROUND] = ground_record(real.line)
+        state[LOCAL_PIECE_IDS] = state[KEPT_LOCAL] = None
+        put_ground_state(profile.metadata, state)
         moved = 0
-        if version is None or ids == set():
+        if version is None or not ids:
             self.store.save_profile(profile)
         else:
+            old = self._local_kind_surface(profile, built.datasets, self._placed_of(built))
             moved = self.store.rehang_pieces(version, profile_id, old.line, onto,
                                              profile=profile, ids=ids)
             if moved:
@@ -1319,83 +1328,151 @@ class SectionDataProvider:
         return moved
 
     # -- the ground line the interpretation hangs on -----------------------------------------
+    def _state_of(self, profile: Profile, version: str | None) -> dict:
+        """``topography.ground_state`` of ``profile`` (the pieces of the editable version
+        read only for an older store's flag)."""
+        ids = ()
+        if profile.metadata.get(LEGACY_LOCAL) and version is not None:
+            ids = [p.id for p in self.store.pieces(version, profile.id)]
+        return ground_state(profile.metadata, ids)
+
+    def interp_state(self, profile_id: str) -> dict:
+        """What is remembered about how the profile's interpretation hangs on the ground
+        (``topography.ground_state``); KeyError for an unknown profile."""
+        return self._state_of(self.store.profile(profile_id), self._current_version())
+
+    def convert_legacy_marks(self, profile_id: str) -> bool:
+        """An older store's profile-wide flag ("every piece was drawn without heights")
+        becomes the list of those pieces, once. True when it was converted."""
+        profile = self._profile(profile_id)
+        if profile is None or not profile.metadata.get(LEGACY_LOCAL):
+            return False
+        put_ground_state(profile.metadata, self._state_of(profile, self._current_version()))
+        self.store.save_profile(profile)
+        return True
+
     def interp_ground(self, profile_id: str):
         """The real ground line the profile's interpretation was last drawn on, settled or
         confirmed on (``topography.remembered_ground``); None when none is remembered."""
         profile = self._profile(profile_id)
         return None if profile is None else remembered_ground(profile.metadata)
 
-    def freeze_grounds(self, frozen_id: str) -> None:
-        """Keep each profile's remembered ground (and whether its pieces wait to settle)
-        with the frozen version ``frozen_id``, for Start from This Version."""
+    def freeze_interpretation(self, name: str):
+        """Freeze the editable version as ``name`` (``store.freeze_current``) with, for each
+        profile it has pieces on, the remembered state of its own copies, in one
+        transaction. Returns the frozen version."""
+        version = self._current_version()
+        grounds = {}
         for profile in self.store.profiles():
-            meta = profile.metadata
-            if INTERP_GROUND not in meta and not meta.get("local_pieces"):
-                continue
-            kept = dict(meta.get(FROZEN_GROUNDS) or {})
-            kept[frozen_id] = {"ground": meta.get(INTERP_GROUND),
-                               "local": bool(meta.get("local_pieces"))}
-            meta[FROZEN_GROUNDS] = kept
-            self.store.save_profile(profile)
+            state = self._state_of(profile, version)
+            grounds[profile.id] = {"ground": state[INTERP_GROUND],
+                                   "marked": state[LOCAL_PIECE_IDS] or [],
+                                   "kept": bool(state[KEPT_LOCAL]),
+                                   "shift": self._local_shift(profile.id)
+                                   if state[LOCAL_PIECE_IDS] else None}
+        return self.store.freeze_current(name, grounds=grounds)
 
-    def restore_grounds(self, frozen_id: str) -> None:
-        """After Start from This Version: each profile's remembered ground as it was when
-        ``frozen_id`` was frozen; for an older frozen version without one, the current
-        real ground is remembered silently (as for an older project)."""
-        for profile in self.store.profiles():
+    def _local_shift(self, profile_id: str) -> float:
+        """The shift of the local surface the profile's pieces drawn without heights hang
+        below (its reference height)."""
+        built = self._build(profile_id)
+        return float(self._local_kind_surface(built.profile, built.datasets,
+                                              self._placed_of(built)).shift)
+
+    def restore_interpretation(self, frozen_id: str) -> None:
+        """Start from the frozen version ``frozen_id`` (``store.restore_from``): its pieces
+        replace the editable ones and each profile's remembered state becomes the one kept
+        with it, in one transaction; its pieces drawn without heights keep their depth below
+        the local surface (moved by a reference height changed since). A version frozen
+        before this build kept none: the
+        profile's present remembered ground stays, and its restored pieces count as drawn
+        without heights exactly when the profile carries an older store's flag, or has no
+        remembered ground and no heights now (they can only have been drawn in depth)."""
+        profiles = self.store.profiles()
+        kept = self.store.frozen_grounds(frozen_id)
+        drawn = {p.profile_id for p in self.store.pieces(frozen_id)}
+        fallback = {p.id: (p.metadata.get(INTERP_GROUND), False) for p in profiles}
+        for profile in profiles:
+            if profile.id in kept or profile.id not in drawn:
+                continue                        # kept with it, or nothing restored there
             meta = profile.metadata
-            kept = (meta.get(FROZEN_GROUNDS) or {}).get(frozen_id)
-            for key in (INTERP_GROUND, "local_pieces", LOCAL_PIECE_IDS, KEPT_LOCAL):
-                meta.pop(key, None)
-            if kept is not None:
-                if kept.get("ground") is not None:
-                    meta[INTERP_GROUND] = kept["ground"]
-                if kept.get("local"):
-                    meta["local_pieces"] = True
-            self.store.save_profile(profile)
-            if kept is None:
-                self.remember_ground_if_missing(profile.id)
+            old = (meta.get(FROZEN_GROUNDS) or {}).get(frozen_id)
+            if isinstance(old, dict):           # kept by a development build
+                fallback[profile.id] = (old.get("ground"), bool(old.get("local")))
+                continue
+            surface = self.surface(profile.id)
+            local = surface is not None and surface.kind not in REAL_KINDS
+            fallback[profile.id] = (meta.get(INTERP_GROUND), bool(meta.get(LEGACY_LOCAL))
+                                    or (INTERP_GROUND not in meta and local))
+
+        def states(records: dict, copies: dict) -> tuple[list, dict]:
+            """The profiles with their remembered state for the restored pieces, and how
+            far each restored piece drawn without heights moves to stay at its depth below
+            the local surface if the reference height changed since (``records``: profile
+            id -> kept state, ids mapped; ``copies``: profile id -> the ids of its restored
+            pieces)."""
+            moves = {}
+            for profile in profiles:
+                rec = records.get(profile.id)
+                if rec is not None:
+                    state = {INTERP_GROUND: rec["ground"], LOCAL_PIECE_IDS: rec["marked"],
+                             KEPT_LOCAL: rec["kept"]}
+                    dz = (shifts.get(profile.id, 0.0) - rec["shift"]
+                          if rec["marked"] and rec.get("shift") is not None else 0.0)
+                    if dz:
+                        moves.update({i: dz for i in rec["marked"]})
+                else:
+                    ground, marked = fallback[profile.id]
+                    state = {INTERP_GROUND: ground,
+                             LOCAL_PIECE_IDS: copies.get(profile.id) if marked else None}
+                put_ground_state(profile.metadata, ground_state(state))
+            return profiles, moves
+        shifts = {pid: self._local_shift(pid) for pid, rec in kept.items()
+                  if rec["marked"] and pid in fallback}
+        self.store.restore_from(frozen_id, grounds=states)
         self.notify_changed()
 
     def remember_ground_if_missing(self, profile_id: str) -> bool:
         """An older project (or a profile drawn on before this was kept): when the profile
-        has real heights and interpretation in the editable version, no remembered ground
-        and nothing waiting to settle, its current ground is remembered silently. True when
-        it was."""
+        has real heights, pieces in the editable version stored at elevations and no
+        remembered ground, its current ground is remembered silently. True when it was."""
         profile = self._profile(profile_id)
         version = self._current_version()
-        if profile is None or version is None or INTERP_GROUND in profile.metadata \
-                or profile.metadata.get("local_pieces"):
+        if profile is None or version is None or INTERP_GROUND in profile.metadata:
             return False
         surface = self.surface(profile_id)
-        if surface is None or surface.local or not self.store.pieces(version, profile_id):
+        if surface is None or surface.kind not in REAL_KINDS:
             return False
-        profile.metadata[INTERP_GROUND] = ground_record(surface.line)
+        state = self._state_of(profile, version)
+        if hung_stretch(self.store.pieces(version, profile_id), state) is None:
+            return False
+        state[INTERP_GROUND] = ground_record(surface.line)
+        put_ground_state(profile.metadata, state)
         self.store.save_profile(profile)
         return True
 
     def ground_change(self, profile_id: str) -> float | None:
         """By how much (metres) the profile's current ground differs from the remembered
         real one, at most, over the stretch the editable version's pieces hung on it cover
-        (not those drawn without heights since, which settle onto it); None when it does
-        not differ by more than 5 cm, nothing is remembered or drawn, pieces still wait to
-        settle, or the user kept the elevations while the profile has no heights."""
+        (not those drawn without heights, which settle onto it); None when it does not
+        differ by more than 5 cm, nothing is remembered or drawn, or the user kept the
+        elevations while the profile has no heights."""
         profile = self._profile(profile_id)
         version = self._current_version()
-        if profile is None or version is None or profile.metadata.get("local_pieces"):
+        if profile is None or version is None:
             return None
         old = remembered_ground(profile.metadata)
         if old is None:
             return None
         surface = self.surface(profile_id)
-        if surface is None or (surface.local and profile.metadata.get(KEPT_LOCAL)):
+        if surface is None or (surface.kind not in REAL_KINDS
+                               and profile.metadata.get(KEPT_LOCAL)):
             return None
-        waiting = set(profile.metadata.get(LOCAL_PIECE_IDS) or ())
-        s = [v[0] for p in self.store.pieces(version, profile_id) if p.id not in waiting
-             for v in p.vertices]
-        if not s:
+        state = self._state_of(profile, version)
+        stretch = hung_stretch(self.store.pieces(version, profile_id), state)
+        if stretch is None:
             return None
-        change = largest_change(old, surface.line, float(min(s)), float(max(s)))
+        change = largest_change(old, surface.line, *stretch)
         return change if change > GROUND_CHANGE_M + 1e-9 else None    # not on rounding
 
     def coverage(self, profile_id: str) -> tuple[float, float] | None:

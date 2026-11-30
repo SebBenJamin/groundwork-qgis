@@ -623,23 +623,30 @@ class SectionDock(QDockWidget):
     # -- reference height and the interpretation of a profile without heights ----------------
     def _settle(self, profile) -> str | None:
         """Re-hang the interpretation drawn on ``profile`` while it had no heights, once it
-        has real ones (``settle_local_interpretation``); the message to show, or None. Not
-        undoable: the undo stack's piece states predate the move, so it is cleared. A store
-        that cannot be written gives a message instead (it is tried again on the next
-        refresh); the undo stack is cleared then too, as the pieces may have moved."""
+        has real ones (``settle_local_interpretation``); the message to show, or None. An
+        older store's flag becomes the list of its pieces first, and an older project's
+        ground is remembered silently. None of these is undoable: when one changed what is
+        remembered, the undo stack (whose states predate it) is cleared. A store that cannot
+        be written gives a message instead (it is tried again on the next refresh); the
+        undo stack is cleared then too."""
         if not waits_to_settle(profile.metadata):        # the usual case
             if INTERP_GROUND not in profile.metadata:
                 try:                            # an older project: remembered silently
-                    self.provider.remember_ground_if_missing(profile.id)
+                    if self.provider.remember_ground_if_missing(profile.id):
+                        self.interp.undo.clear()
                 except STORE_ERRORS:
                     pass
             return None
         name = profile.name or profile.id
         try:
+            if self.provider.convert_legacy_marks(profile.id):
+                self.interp.undo.clear()
+            before = self.provider.interp_state(profile.id)
             n = self.provider.settle_local_interpretation(profile.id)
-            if not n:                           # nothing moved: no message, stack kept
+            if self.provider.interp_state(profile.id) != before:
+                self.interp.undo.clear()
+            if not n:                           # nothing moved: no message
                 return None
-            self.interp.undo.clear()
             self._reload_interp_layers()
         except STORE_ERRORS as exc:
             self.interp.undo.clear()
@@ -674,40 +681,47 @@ class SectionDock(QDockWidget):
         if wanted == current:
             return None
         text = "Remove reference height" if wanted is None else "Set reference height"
-        from .topography import ground_keys
-        meta = ground_keys(self.provider.store.profile(profile_id).metadata)
-        # the step restores how the interpretation hangs on the ground exactly: the before
-        # side now, the after side once it has been applied
-        self.interp.undo.push_with(self._apply_reference, text, (profile_id, current, meta),
-                                   (profile_id, wanted, {}))
+        try:                                    # the step puts back exactly what it found
+            before = self._reference_snapshot(profile_id)
+        except (*STORE_ERRORS, KeyError) as exc:
+            return self._reference_failed(exc)
+        self.interp.undo.push_with(self._apply_reference, text,
+                                   (profile_id, current, before), (profile_id, wanted, {}))
         return self._reference_error
+
+    def _reference_snapshot(self, profile_id: str) -> dict:
+        """The pieces of the editable version on the profile and what is remembered about
+        how they hang on the ground, as a reference-height step keeps them."""
+        import copy
+        store = self.provider.store
+        pieces = (store.pieces(store.current_version().id, profile_id)
+                  if store.has_interpretation() else [])
+        return {"pieces": copy.deepcopy(pieces),
+                "ground": self.provider.interp_state(profile_id)}
 
     def _apply_reference(self, state, _other) -> bool:
         """Apply one side of a reference-height step and zoom the open profile to its full
-        extent. False (the stack drops the step) when the store could not be written; a
-        failure after the store changed (reloading the map's layers) keeps the step."""
-        import copy
-
-        from .topography import ground_keys
-        profile_id, ref, meta = state
+        extent: the first time the provider works it out (``set_reference_height``) and the
+        result is kept in the step; an undo or a later redo puts the kept reference height,
+        pieces and remembered state back exactly, in one transaction. False (the stack drops
+        the step) when the store could not be written; a failure after the store changed
+        (reloading the map's layers) keeps the step."""
+        profile_id, ref, snap = state
         if self.provider is None:
             return False
         try:
-            if ref is None:
-                self.provider.set_reference_height(profile_id, None, None)
+            if snap:
+                self.provider.write_interp_snapshot(profile_id, ref, snap["pieces"],
+                                                    snap["ground"])
             else:
-                self.provider.set_reference_height(profile_id, ref["s"], ref["z"])
-            profile = self.provider.store.profile(profile_id)
-            if meta:                            # back as it was when the step was made
-                for key, value in meta.items():
-                    if value is None:
-                        profile.metadata.pop(key, None)
-                    else:
-                        profile.metadata[key] = copy.deepcopy(value)
-                self.provider.store.save_profile(profile)
-                self.provider.notify_changed()
-            else:
-                meta.update(ground_keys(profile.metadata))
+                if ref is None:
+                    self.provider.set_reference_height(profile_id, None, None)
+                else:
+                    self.provider.set_reference_height(profile_id, ref["s"], ref["z"])
+                try:
+                    snap.update(self._reference_snapshot(profile_id))
+                except (*STORE_ERRORS, KeyError):
+                    snap.clear()                # unknown: worked out again next time
             self._reload_interp_layers()
             if profile_id == self.current_profile_id():     # the data moved: keep them in view
                 self._refresh_now()

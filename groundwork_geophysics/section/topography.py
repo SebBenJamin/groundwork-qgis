@@ -200,29 +200,90 @@ def dem_line(dem: tuple[np.ndarray, np.ndarray] | None,
 # -- the ground line a profile's interpretation hangs on -------------------------------------
 #: metadata key of the remembered real ground line ({"s": [...], "z": [...]})
 INTERP_GROUND = "interp_ground"
-#: metadata key: ids of pieces drawn without heights while a real ground is remembered
-#: (they settle onto it once heights return)
+#: metadata key: ids of the pieces drawn while the profile had no heights (stored in depth
+#: below its local surface; they settle once real heights arrive)
 LOCAL_PIECE_IDS = "local_piece_ids"
 #: metadata key: the user kept the elevations while the profile has no heights
 KEPT_LOCAL = "kept_local"
-#: metadata key: frozen version id -> {"ground": record or None, "local": bool}
+#: metadata key of stores written before this build: every piece of the profile was drawn
+#: without heights. Only read (as every piece of the editable version listed in
+#: ``LOCAL_PIECE_IDS``); never written again
+LEGACY_LOCAL = "local_pieces"
+#: metadata key of a development build: frozen version id -> {"ground", "local"}; only read
+#: when a version frozen then is restored (frozen grounds live in the interpretation store)
 FROZEN_GROUNDS = "interp_ground_versions"
 
 
 #: the profile metadata that says how its interpretation hangs on the ground
-GROUND_KEYS = (INTERP_GROUND, "local_pieces", LOCAL_PIECE_IDS, KEPT_LOCAL)
+GROUND_KEYS = (INTERP_GROUND, LEGACY_LOCAL, LOCAL_PIECE_IDS, KEPT_LOCAL)
 
 
-def ground_keys(metadata: dict) -> dict:
-    """A copy of ``GROUND_KEYS`` of ``metadata`` (None for a missing one)."""
+def ground_state(metadata: dict, piece_ids=()) -> dict:
+    """What is remembered about how a profile's interpretation hangs on the ground, as this
+    build writes it: ``GROUND_KEYS`` with None for "not there": the remembered real ground,
+    the sorted ids of the pieces drawn without heights, ``KEPT_LOCAL`` True. The flag of an
+    older store (``LEGACY_LOCAL``) is read as every id in ``piece_ids`` (the pieces of the
+    editable version on the profile) drawn without heights, and is None in the result."""
     import copy
-    return {k: copy.deepcopy((metadata or {}).get(k)) for k in GROUND_KEYS}
+    meta = metadata or {}
+    marked = set(meta.get(LOCAL_PIECE_IDS) or ())
+    if meta.get(LEGACY_LOCAL):
+        marked |= set(piece_ids)
+    return {INTERP_GROUND: copy.deepcopy(meta.get(INTERP_GROUND)), LEGACY_LOCAL: None,
+            LOCAL_PIECE_IDS: sorted(marked) or None, KEPT_LOCAL: True if meta.get(KEPT_LOCAL)
+            else None}
+
+
+def put_ground_state(metadata: dict, state: dict) -> None:
+    """Write ``state`` (``ground_state``'s form) into ``metadata``: a None key is removed."""
+    import copy
+    for key in GROUND_KEYS:
+        value = state.get(key)
+        if value is None:
+            metadata.pop(key, None)
+        else:
+            metadata[key] = copy.deepcopy(value)
+
+
+def marked_ids(state: dict) -> set:
+    """The ids of the pieces drawn without heights in ``state``."""
+    return set(state.get(LOCAL_PIECE_IDS) or ())
 
 
 def waits_to_settle(metadata: dict) -> bool:
-    """Whether pieces of the profile drawn without heights wait for real heights."""
+    """Whether pieces of the profile drawn without heights wait for real heights (or the
+    elevations were kept while it had none)."""
     meta = metadata or {}
-    return bool(meta.get("local_pieces") or meta.get(LOCAL_PIECE_IDS) or meta.get(KEPT_LOCAL))
+    return bool(meta.get(LEGACY_LOCAL) or meta.get(LOCAL_PIECE_IDS) or meta.get(KEPT_LOCAL))
+
+
+def hung_stretch(pieces, state: dict) -> tuple[float, float] | None:
+    """(min, max) chainage of the vertices of the pieces hung on the remembered ground (not
+    those drawn without heights); None when there are none."""
+    marked = marked_ids(state)
+    s = [v[0] for p in pieces if p.id not in marked for v in p.vertices]
+    return (float(min(s)), float(max(s))) if s else None
+
+
+def agreed_ground(record, line, stretch) -> dict:
+    """The remembered ground once a piece is saved with nothing to decide: ``line`` (the
+    current ground) outside ``stretch``, the remembered ``record`` kept inside it unchanged
+    (so small changes there add up until they are said), its value at the ends of the
+    stretch included. Without a usable record or stretch: ``line`` itself."""
+    old = remembered_ground({INTERP_GROUND: record})
+    new = ground_record(line)
+    if old is None or stretch is None:
+        return new
+    a, b = stretch
+    os_, oz = old
+    ns, nz = np.asarray(new["s"]), np.asarray(new["z"])
+    inside = (os_ > a) & (os_ < b)
+    ends = np.round(np.interp([a, b], os_, oz), 2)
+    s = np.concatenate([ns[ns < a], [a], os_[inside], [b], ns[ns > b]])
+    z = np.concatenate([nz[ns < a], [ends[0]], oz[inside], [ends[1]], nz[ns > b]])
+    if a == b:                                  # one point: kept once
+        s, z = np.delete(s, np.sum(ns < a) + 1), np.delete(z, np.sum(ns < a) + 1)
+    return {"s": [float(v) for v in s], "z": [float(v) for v in z]}
 #: metres: a ground that differs from the remembered one by more than this has changed (the
 #: plugin keeps positions to the centimetre; 5 cm stays clear of rounding on steep ground)
 GROUND_CHANGE_M = 0.05

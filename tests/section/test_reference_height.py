@@ -12,9 +12,9 @@ CRS = "EPSG:25832"
 LINE = [(10.0, -3.0), (30.0, -3.0)]
 
 
-def _local_store(tmp_path, piece=True):
+def _local_store(tmp_path, piece=True, listed=True):
     """A drawn profile D (0,0)-(60,0) without heights or models: a flat local section, and
-    one line piece 3 m below its surface."""
+    one line piece 3 m below its surface, listed as drawn without heights (``listed``)."""
     st = ProjectStore.create(tmp_path / "p.gpkg", CRS)
     p = profile_from_polyline("D", CRS, np.array([[0.0, 0.0], [60.0, 0.0]]))
     st.save_profile(p)
@@ -23,7 +23,11 @@ def _local_store(tmp_path, piece=True):
         v = st.current_version().id
         f = InterpFeature(new_id(), v, type="clay", name="A")
         st.save_feature(f)
-        st.save_piece(InterpPiece(new_id(), v, f.id, p.id, "line", list(LINE)))
+        piece = InterpPiece(new_id(), v, f.id, p.id, "line", list(LINE))
+        st.save_piece(piece)
+        if listed:
+            p.metadata["local_piece_ids"] = [piece.id]
+            st.save_profile(p)
     return st, p
 
 
@@ -45,7 +49,8 @@ def test_reference_height_moves_pieces_and_undo_restores(qgis_app, fake_iface, t
     dock.open_profile(p.id)
     dock.interp.form_factory = lambda f, s, names: f
     dock.interp._finished("line", list(LINE))           # drawn on the local section
-    assert st.profile(p.id).metadata["local_pieces"] is True
+    [piece] = st.pieces(st.current_version().id, p.id)
+    assert st.profile(p.id).metadata["local_piece_ids"] == [piece.id]
     assert _z(st, p.id) == [-3.0, -3.0]
     dock.set_reference_height(20.0, 57.5)
     assert st.profile(p.id).metadata["reference_height"] == {"s": 20.0, "z": 57.5}
@@ -210,11 +215,14 @@ def test_export_settles_profiles_that_gained_heights(qgis_app, tmp_path, make_do
     assert "no heights" not in said[0]
 
 
-def test_reference_shift_marks_pieces_for_settling(tmp_path):
-    st, p = _local_store(tmp_path)                          # a piece, no "local_pieces"
-    assert "local_pieces" not in st.profile(p.id).metadata
+def test_reference_shift_moves_only_pieces_drawn_without_heights(tmp_path):
+    # round 3, R1: a piece not listed as drawn without heights is stored at elevations; the
+    # reference height neither moves nor lists it (it used to mark the whole profile)
+    st, p = _local_store(tmp_path, listed=False)
     SectionDataProvider(st).set_reference_height(p.id, 20.0, 57.5)
-    assert st.profile(p.id).metadata["local_pieces"] is True
+    assert _z(st, p.id) == [-3.0, -3.0]
+    meta = st.profile(p.id).metadata
+    assert "local_pieces" not in meta and "local_piece_ids" not in meta
 
 
 # -- store errors never leave a slot or an undo step (fix wave, I3) -------------------------

@@ -166,11 +166,13 @@ def test_piece_saves_on_a_local_section_place_nothing(qgis_app, store_with_model
     real = dock.provider._placed
     monkeypatch.setattr(dock.provider, "_placed",
                         lambda *args: calls.append(1) or real(*args))
-    dock.interp._mark_local(p.id)                 # the surface worked out for drawing
-    assert st.profile(p.id).metadata.get("local_pieces") is True and calls == []
-    monkeypatch.setattr(dock.provider, "surface",
-                        lambda pid: pytest.fail("surface asked again"))
-    dock.interp._mark_local(p.id)                 # already marked: returns at once
+    # round 3 (R1): each piece drawn without heights is listed, from the surface worked out
+    # for drawing (no placement per save)
+    ctl = dock.interp
+    ctl.form_factory = lambda f, s, names: f
+    ctl._finished("line", [(5.0, -3.0), (10.0, -3.0)])
+    [piece] = st.pieces(st.current_version().id, p.id)
+    assert st.profile(p.id).metadata.get("local_piece_ids") == [piece.id] and calls == []
 
 
 def _soundings_and_a_borehole():
