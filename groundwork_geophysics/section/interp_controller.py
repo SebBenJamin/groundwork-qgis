@@ -41,6 +41,8 @@ FOLLOWED = "{n} interpretation pieces moved with the ground line (by up to {x} m
 FOLLOWED_ONE = "1 interpretation piece moved with the ground line (by up to {x} m)."
 KEPT = "The interpretation keeps its elevations."
 GROUND_FAILED = "The interpretation could not be saved: {error}. Nothing was changed."
+LAYERS_NOT_REFRESHED = ("The interpretation was saved, but the interpretation layers on the "
+                        "map could not be refreshed: {error}.")
 #: a piece stored at elevations on a profile that lost its heights
 KEEPS_ELEVATIONS = ("This piece keeps the elevations it was drawn at. It can be edited again "
                     "when the profile has heights.")
@@ -50,6 +52,7 @@ TOOL_STOPPED = ("The ground line changed: choose Follow the New Ground Line or K
 STORE_ERRORS = (OSError, ValueError, RuntimeError)
 #: messages shown as warnings in the message bar (the others are confirmations)
 WARNING_STARTS = ("The interpretation could not be saved", "The version could not be",
+                  "The interpretation was saved, but", "Could not remember",
                   "The current interpretation was frozen", "This piece keeps",
                   "The ground line changed:", "The interpretation on ")
 TOOLS = (("pan", "Pan"), ("line", "Line"), ("polygon", "Polygon"), ("point", "Point"),
@@ -614,7 +617,7 @@ class InterpController(QObject):
         try:
             self.changed(version)
         except STORE_ERRORS as exc:             # saved; only the map's layers lag behind
-            self.notify(GROUND_FAILED.format(error=exc))
+            self.notify(LAYERS_NOT_REFRESHED.format(error=exc))
 
     # -- the ground line changed under the interpretation -----------------------------------
     def ground_change(self) -> float | None:
@@ -790,8 +793,8 @@ class InterpController(QObject):
             return False
         try:
             self.changed(store.current_version().id)
-        except STORE_ERRORS as exc:
-            self.notify(GROUND_FAILED.format(error=exc))
+        except STORE_ERRORS as exc:             # saved; only the map's layers lag behind
+            self.notify(LAYERS_NOT_REFRESHED.format(error=exc))
         self.dock._update_info()
 
     def _start_note(self) -> None:
