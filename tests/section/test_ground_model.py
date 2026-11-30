@@ -58,7 +58,7 @@ TOL = 0.015
 NOTE_M = 0.05
 SOUNDINGS = (20.0, 60.0, 90.0)
 #: steps of the guided opening
-OPENING = 20
+OPENING = 21
 KINDS = ("soundings", "dem", "stations", "soundings")
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "ert" / "f001_res.dat"
 
@@ -171,8 +171,12 @@ class World:
                 [_sounding(float(s), z) for s, z in zip(s_top, self.tops)],
                 key=lambda q: q.s) if on else []
         elif self.kind == "dem":
+            # sloping 0.1 m/m beyond the outer soundings, so a shortened line cuts slope
             grid = np.linspace(0.0, self.length, 23)
-            z = np.interp(grid, s_top[order], np.asarray(self.tops)[order])
+            x = self.x0 + self.way * grid
+            z = (np.interp(grid, s_top[order], np.asarray(self.tops)[order])
+                 + 0.1 * np.clip(x - SOUNDINGS[-1], 0.0, None)
+                 - 0.1 * np.clip(SOUNDINGS[0] - x, 0.0, None))
             self.source.dem = (grid, np.round(z, 2)) if on else None
         else:
             from groundwork_geophysics.core.model import attach_station_set
@@ -735,9 +739,10 @@ class World:
         self.step("follow")
         self.step("lose")
         self.step("keep")                           # the picks at elevations keep theirs
-        self.step("draw", at=85.0)                  # in depth, beyond the picks at elevations
+        self.step("draw", at=82.0)                  # in depth, beyond the picks at elevations
         self.step("regain", corrected=True, i=2)    # corrected there: settles onto it (M-1)
         self.step("follow")
+        self.step("move", how="shorten-end")        # a DEM's slope cut (I-1, round 5)
         self.step("move", how="extend-start")       # on sloping ground
         self.step("draw", at=50.0)
         self.step("draw", at=80.0)
@@ -824,14 +829,30 @@ def _settle_onto_the_whole_remembered_line(monkeypatch):
     monkeypatch.setattr(data, "agreed_ground", whole)
 
 
+def _squeezed_ground(monkeypatch):
+    """Round 4: a shortened line clamps the remembered points past its new end onto it, with
+    their own heights."""
+    from groundwork_geophysics.core.chainage import remap
+    from groundwork_geophysics.store import gpkg_store
+
+    def squeezed(record, old, new):
+        s = np.round(remap(old, new, np.asarray(record["s"], dtype=float)), 2)
+        z = np.asarray(record["z"], dtype=float)
+        order = np.argsort(s, kind="stable")
+        s, z = s[order], z[order]
+        keep = np.r_[True, np.diff(s) > 0]
+        return {"s": [float(v) for v in s[keep]], "z": [float(v) for v in z[keep]]}
+    monkeypatch.setattr(gpkg_store, "_remapped_ground", squeezed)
+
+
 @pytest.mark.parametrize("fault", [_drift, _redo_keeps_the_stack, _unremapped_ground,
-                                   _settle_onto_the_whole_remembered_line],
+                                   _settle_onto_the_whole_remembered_line, _squeezed_ground],
                          ids=["drift", "redo-keeps-the-stack", "unremapped-ground",
-                              "settle-onto-the-whole-line"])
+                              "settle-onto-the-whole-line", "squeezed-ground"])
 def test_the_hunt_catches_known_faults(tmp_path, make_dock, quiet, monkeypatch, fault):
     from groundwork_geophysics.store.gpkg_store import ProjectStore
     dock = make_dock(ProjectStore.create(tmp_path / "start.gpkg", CRS))
     fault(monkeypatch)
     with pytest.raises(Failure) as caught:
-        _run(dock, tmp_path, [FIRST], OPENING)      # the first sequence's opening
+        _run(dock, tmp_path, [FIRST, FIRST + 1], OPENING)   # the openings on soundings, DEM
     print(str(caught.value).splitlines()[0])
