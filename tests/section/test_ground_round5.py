@@ -98,3 +98,41 @@ def test_only_a_missing_height_layer_keeps_an_old_depth_pick_at_elevations(
     [piece] = _pieces(st, p.id)
     listed = st.profile(p.id).metadata.get("local_piece_ids")
     assert listed == (None if missing else [piece.id])
+
+
+# -- Minor 3 and 4: what the message bar says -----------------------------------------------
+def test_a_failed_remembering_goes_to_the_message_bar(tmp_path, make_dock, store_with_model,
+                                                      monkeypatch):
+    from groundwork_geophysics.core.context import ContextItems
+    from groundwork_geophysics.core.interpretation import InterpFeature, InterpPiece, new_id
+    st, p, _ = store_with_model
+    st.ensure_interpretation()
+    v = st.current_version().id
+    f = InterpFeature(new_id(), v, type="clay", name="A")
+    st.save_feature(f)
+    st.save_piece(InterpPiece(new_id(), v, f.id, p.id, "line", [(10.0, 98.0), (20.0, 98.0)]))
+    dock = make_dock(st)
+    dock.provider.context_source = lambda profile: ContextItems()
+    told = []
+    dock.interp.notify = told.append
+
+    def broken(*_a, **_k):
+        raise RuntimeError("attempt to write a readonly database")
+    monkeypatch.setattr(st, "_tx", broken)
+    dock.open_profile(p.id)
+    assert told and told[-1].startswith("Could not remember") and "readonly" in told[-1]
+
+
+def test_a_save_whose_map_layers_lag_says_it_was_saved(drawn, monkeypatch):  # noqa: F811
+    from groundwork_geophysics.section import interp_controller
+    st, p, dock, _source, told = drawn
+    ctl = dock.interp
+
+    def lagging(*_a, **_k):
+        raise OSError("layer locked")
+    monkeypatch.setattr(ctl, "changed", lagging)
+    _draw(ctl, [(20.0, 205.0), (25.0, 205.0)])
+    assert len(_pieces(st, p.id)) == 1
+    assert told[-1] == ("The interpretation was saved, but the interpretation layers on the map "
+                        "could not be refreshed: layer locked.")
+    assert told[-1].startswith(interp_controller.WARNING_STARTS)

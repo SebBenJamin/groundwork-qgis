@@ -638,8 +638,10 @@ class SectionDock(QDockWidget):
                     if self.provider.remember_ground_if_missing(profile.id):
                         self.interp.undo.clear()
                 except STORE_ERRORS as exc:     # nothing changed; tried again next time
-                    return REMEMBER_FAILED.format(profile=profile.name or profile.id,
+                    text = REMEMBER_FAILED.format(profile=profile.name or profile.id,
                                                   error=exc)
+                    self.interp.notify(text)    # the message bar, as a warning
+                    return text
             return None
         name = profile.name or profile.id
         try:
