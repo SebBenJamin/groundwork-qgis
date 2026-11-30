@@ -515,8 +515,9 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
         """Replace the profile's line by ``xy`` and carry everything that sits on it along,
         in one transaction (a failure changes nothing): field notes, the current
         interpretation version's piece vertices, the ground line they hang on
-        (``interp_ground``) and the reference height are remapped with ``chainage.remap`` (what lies past the old ends goes along 1:1); every
-        station set is projected onto the new line again.
+        (``interp_ground``) and the reference height are remapped with ``chainage.remap``
+        (what lies past the old ends goes along 1:1); every station set is projected onto
+        the new line again.
         ``station_set`` (made on the new line) is saved with them, ``metadata`` replaces
         the profile's and ``name`` renames it (checked before anything is written). A
         dataset's ``placement.zero`` (a chainage) is remapped too. Frozen versions are not touched.
