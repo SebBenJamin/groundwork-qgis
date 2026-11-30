@@ -1467,7 +1467,8 @@ class SectionDataProvider:
         the last gather skipped. Then "no heights" may only mean that. Other layers (lines,
         geology, boreholes) never count."""
         for d in self.store.datasets(profile_id):
-            if not is_fill_kind(d.kind) and d.source_path                     and not os.path.exists(self.source_path(d)):
+            if not is_fill_kind(d.kind) and d.source_path and (
+                    not os.path.exists(self.source_path(d))):
                 return True
         ids = [i for i in (self.height_layers() if self.height_layers is not None else [])
                if i]
