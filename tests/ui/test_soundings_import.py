@@ -17,6 +17,10 @@ def _plan(files, **kw):
     return ImportPlan(**base)
 
 
+#: the import's last sentence in a project without a profile (polish 2, item 5)
+NOWHERE = "The soundings are on the map; they show on any profile drawn within 40 m of them."
+
+
 def _names(project):
     return sorted(layer.name() for layer in project.mapLayers().values())
 
@@ -48,7 +52,7 @@ def test_a_workbench_file_becomes_two_layers_and_an_entry(project_store, tmp_pat
         distance=40.0)
     assert settings.soundings == [result.setting] and result.entry == 0
     assert result.imported == 3 and result.left_out == [] and result.profiles == []
-    assert result.message == "3 soundings on 1 line imported."
+    assert result.message == "3 soundings on 1 line imported. " + NOWHERE
     assert points.featureCount() == 3 and table.featureCount() == 12
     assert points.crs().authid() == "EPSG:25832"           # moved into the store's CRS
     # beside the plugin's other layers (where "LAS curves" goes)
@@ -197,7 +201,7 @@ def test_positions_from_a_layer_leave_out_the_unmatched_and_the_ambiguous(projec
     assert result.left_out == [("C", "with more than one matching point"),
                                ("D", "without a matching point")]
     assert result.message == ("2 soundings imported; 2 left out: 1 with more than one matching "
-                              "point (C), 1 without a matching point (D).")
+                              "point (C), 1 without a matching point (D). " + NOWHERE)
     points = prj.mapLayer(result.setting.layer_id)
     assert points.name() == "VES soundings"
     got = {f["name"]: (f.geometry().asPoint().x(), f["elevation"]) for f in points.getFeatures()}
@@ -227,7 +231,7 @@ def test_left_out_soundings_are_counted_by_reason(project_store, tmp_path):
     result = run_import(_plan([path]), st, prj, _settings())
     assert result.left_out == [("V3", "a resistivity is missing")]
     assert result.message == ("3 soundings on 1 line imported; 1 left out: "
-                              "1 (V3): a resistivity is missing.")
+                              "1 (V3): a resistivity is missing. " + NOWHERE)
 
 
 def test_soundings_without_a_position_are_left_out(project_store, tmp_path):
@@ -236,7 +240,8 @@ def test_soundings_without_a_position_are_left_out(project_store, tmp_path):
     files = _ves_files(tmp_path, ["A"]) + [workbench_xyz(tmp_path / "s.xyz", n_soundings=2)]
     result = run_import(_plan(files), st, prj, _settings())
     assert result.imported == 2 and result.left_out == [("A", "without a position")]
-    assert result.message == "2 soundings on 1 line imported; 1 left out: without a position (A)."
+    assert result.message == ("2 soundings on 1 line imported; 1 left out: without a position "
+                              "(A). " + NOWHERE)
 
 
 def test_a_file_that_cannot_be_read_is_named_and_the_others_come_in(project_store, tmp_path):
@@ -390,7 +395,7 @@ def test_doubles_and_soundings_already_imported_are_left_out(project_store, tmp_
     first = run_import(_plan([xyz, twin]), st, prj, settings)
     assert first.imported == 3
     assert first.message == ("3 soundings on 1 line imported; 3 left out: the same sounding "
-                             "twice (Station1, Station2, Station3).")
+                             "twice (Station1, Station2, Station3). " + NOWHERE)
     layers = len(prj.mapLayers())
     again = run_import(_plan([xyz], profiles_per_line=True), st, prj, settings)
     assert again.setting is None and again.imported == 0 and len(settings.soundings) == 1
@@ -426,7 +431,7 @@ def test_the_readers_notes_and_lines_without_a_profile_are_in_the_result(project
     result = run_import(_plan([path], profiles_per_line=True), st, prj, _settings())
     assert result.message == ("1 sounding on 1 line imported. Conductivity (mS/m) was "
                               "converted to resistivity. 1 line with a single sounding got no "
-                              "profile.")
+                              "profile. " + NOWHERE)
 
 
 def test_a_profile_that_fails_part_way_says_which(project_store, tmp_path, monkeypatch):
@@ -690,7 +695,7 @@ def test_a_failure_after_writing_still_makes_the_entry(project_store, tmp_path, 
     assert settings.soundings == [result.setting] and result.imported == 3
     assert result.message == ("3 soundings on 1 line imported. No style was made for the "
                               "layers (no style today). No profile was made for the lines: "
-                              "the line has no length")
+                              "the line has no length " + NOWHERE)
 
 
 def test_disabled_elevation_choices_say_why(project_store, tmp_path, make_dialog):
@@ -1002,7 +1007,7 @@ def test_repeats_are_a_tick_box_shown_only_when_there_are_some(project_store, tm
     settings = _settings()
     first = run_import(dlg.plan(), st, prj, settings)                # ticked: as today
     assert first.imported == 1 and first.message.endswith(
-        "1 left out: the same sounding twice (X).")
+        "1 left out: the same sounding twice (X). " + NOWHERE)
     again = make_dialog(prj, st, twins, settings.soundings)
     assert again.stored_check.isVisibleTo(again)
     assert again.stored_check.text() == "Leave out 2 soundings that are already in the project"
@@ -1101,3 +1106,13 @@ def test_the_line_profiles_tooltip_says_the_profile_follows_the_soundings(projec
     tip = dlg.lines_check.toolTip()
     assert "straight" not in tip.lower()
     assert "follows" in tip and "soundings" in tip
+
+
+def test_without_a_profile_the_result_says_where_the_soundings_are(project_store, tmp_path):
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    assert not st.profiles()
+    result = run_import(_plan([workbench_xyz(tmp_path / "s.xyz", n_soundings=2)]), st, prj,
+                        _settings(buffer=25.0))
+    assert result.message.endswith(
+        "The soundings are on the map; they show on any profile drawn within 25 m of them.")

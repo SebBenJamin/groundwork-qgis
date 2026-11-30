@@ -766,6 +766,11 @@ def import_message(imported: int, lines: int, left_out: list, refused: list,
     return text
 
 
+#: the result of an import into a project without a profile: where the soundings are
+NO_PROFILE_WORDS = ("The soundings are on the map; they show on any profile drawn within "
+                    "{distance} of them.")
+
+
 def reach_words(offsets, distance: float) -> str:
     """How many of the soundings lie within ``distance`` of a profile, when not all do."""
     if offsets is None or not len(offsets):
@@ -936,7 +941,10 @@ def _after_write(plan, store, project, settings, got, kept, moved, heights, targ
                             "profile.")
     lines = len({(s.line or "").strip() for s in kept} - {""})
     message = import_message(len(ids), lines, left_out, refused, len(made), got.notes)
-    reach = reach_words(profile_reach(store, on_store), entry.distance)
+    offsets = profile_reach(store, on_store)
+    reach = reach_words(offsets, entry.distance)
+    if offsets is None and len(on_store):           # no profile in the project yet
+        reach = NO_PROFILE_WORDS.format(distance=f"{fmt_trim(entry.distance, 2)} m")
     ground = gives_ground(store, on_store, heights, entry.distance, settings, project)
     message = " ".join([message] + problems + ([reach] if reach else [])
                        + ([GROUND_WORDS] if ground else []))
