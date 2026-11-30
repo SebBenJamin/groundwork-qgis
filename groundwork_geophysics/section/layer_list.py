@@ -390,10 +390,9 @@ class LayerList(QWidget):
         self._box_layout.addStretch(1)
         self._box.setAcceptDrops(True)
         self._box.installEventFilter(self)
-        # Fill Between Soundings: right under the rows (or the empty text), so nothing above
-        # moves when it appears; hidden until the profile offers a fill. The rows' box, the
-        # button and the room below share the scrolled widget (a drop below the rows lands
-        # last, as on the rows' box)
+        # Fill Between Soundings: under the rows (or the empty text), outside their scroll
+        # area, so it is in view however many rows there are and nothing above moves when
+        # it appears; hidden (taking no room) until the profile offers a fill
         self.fill_button = QToolButton()
         self.fill_button.setText(FILL_TEXT)
         self.fill_button.setToolTip(FILL_BUTTON_TIP)
@@ -411,10 +410,12 @@ class LayerList(QWidget):
         scrolled.setContentsMargins(0, 0, 0, 0)
         scrolled.setSpacing(0)
         scrolled.addWidget(self._box)
-        scrolled.addWidget(self._fill_box)
         scrolled.addStretch(1)
         self._scrolled.setAcceptDrops(True)
         self._scrolled.installEventFilter(self)
+        # the room below the rows (and the button) takes a drop too: it lands last
+        self.setAcceptDrops(True)
+        self.installEventFilter(self)
         # where a dragged row will land: a line in the selection colour
         self._drop_line = QFrame(self._box)
         self._drop_line.setFrameShape(QFrame.Shape.HLine)
@@ -435,7 +436,11 @@ class LayerList(QWidget):
         layout.setContentsMargins(4, 4, 4, 4)
         layout.addWidget(title)
         layout.addWidget(self._empty)
+        # the rows take the room, at most as tall as they are (``_fit_height``): what is
+        # left goes below the button, so it sits right under the last row
         layout.addWidget(scroll, 1)
+        layout.addWidget(self._fill_box)
+        layout.addStretch(0)
         self._hint_width = MIN_WIDTH
         #: the user dragged the splitter (or a saved width was restored): the list no longer
         #: widens by itself, so a list narrowed or collapsed by hand stays that way
@@ -467,6 +472,7 @@ class LayerList(QWidget):
             row.handle.setVisible(len(self._rows) > 1)
         self._empty.setVisible(not ids)
         self._empty.setText(NO_DATASETS)
+        self._fit_height()
         self._fit_width()
 
     def set_fill_offers(self, offers: list[tuple[str, str]]) -> None:
@@ -510,6 +516,12 @@ class LayerList(QWidget):
         """A profile without datasets whose section shows soundings or boreholes: the empty
         text says where those come from."""
         self._empty.setText(NO_DATASETS_COLUMNS if shown else NO_DATASETS)
+
+    def _fit_height(self) -> None:
+        """The rows' scroll area no taller than the rows (it scrolls when the list is
+        shorter)."""
+        rows = sum(r.sizeHint().height() for r in self._rows.values())   # no spacing
+        self._scroll.setMaximumHeight(rows + 2 * self._scroll.frameWidth())
 
     def _fit_width(self) -> None:
         """Wide enough for every row's controls (the list never scrolls sideways). The
@@ -594,12 +606,16 @@ class LayerList(QWidget):
         self._drop_line.show()
 
     def eventFilter(self, obj, event):
-        if obj is self._box or obj is self._scrolled:     # the box sits at the top: same y
+        if obj is self._scrolled and event.type() == QEvent.Type.LayoutRequest:
+            self._fit_height()                  # rows added, removed or grown
+        if obj is self._box or obj is self._scrolled or obj is self:
             kind = event.type()
             if kind in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
                 if not event.mimeData().hasFormat(ROW_MIME):
                     return False
-                y = event.position().y()
+                # in the rows' box (the room under the list: past the last row)
+                y = (event.position().y() if obj is self._box else
+                     self._box.mapFrom(obj, event.position().toPoint()).y())
                 if kind == QEvent.Type.Drop:
                     self._drop_line.hide()
                     dataset_id = bytes(event.mimeData().data(ROW_MIME)).decode("utf-8")

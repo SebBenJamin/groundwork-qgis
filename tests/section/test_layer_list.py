@@ -358,3 +358,52 @@ def test_the_fill_button_sits_under_the_rows_and_moves_nothing(qgis_app, store_w
         ll.close()
         ll.deleteLater()
         qgis_app.processEvents()
+
+
+def test_the_fill_button_stays_in_view_under_many_rows(qgis_app, store_with_model):
+    """Item 15: with 12 rows in a short list the rows scroll, Fill Between Soundings stays
+    in view under them (outside the scrolled area); hidden, it takes no room."""
+    from dataclasses import replace
+
+    from qgis.PyQt.QtCore import QRect
+    from qgis.PyQt.QtGui import QFont
+
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.section.layer_list import LayerList
+
+    st, p, _ = store_with_model
+    prov = SectionDataProvider(st)
+    [one] = prov.layers(p.id)
+    layers = [replace(one, dataset=replace(one.dataset, id=f"d{i}", name=f"Model {i}"))
+              for i in range(12)]
+    ll = LayerList()
+    ll.setFont(QFont("Segoe UI", 9))
+    try:
+        ll.set_layers(prov, layers)
+        ll.set_fill_offers([("pts", "TEM soundings")])
+        ll.resize(ll.minimumWidth(), 300)
+        ll.show()
+        qgis_app.processEvents()
+        assert len(ll._rows) == 12 and ll._scroll.verticalScrollBar().isVisible()
+        button = QRect(ll.fill_button.mapTo(ll, ll.fill_button.rect().topLeft()),
+                       ll.fill_button.size())
+        assert ll.rect().contains(button), (button, ll.rect())
+        assert not ll._scroll.isAncestorOf(ll.fill_button)
+        assert ll.fill_button.visibleRegion().boundingRect() == ll.fill_button.rect()
+        rows = [r.geometry() for r in ll._rows.values()]
+        ll.set_fill_offers([])
+        qgis_app.processEvents()
+        assert not ll.fill_button.isVisible()
+        assert [r.geometry() for r in ll._rows.values()] == rows       # the rows stay put
+        assert ll._scroll.geometry().bottom() >= button.top()           # the room is the list's
+        ll.set_layers(prov, layers[:2])            # a few rows: right under the last one
+        ll.set_fill_offers([("pts", "TEM soundings")])
+        qgis_app.processEvents()
+        last = list(ll._rows.values())[-1]
+        under = last.mapTo(ll, last.rect().bottomLeft()).y()
+        top = ll.fill_button.mapTo(ll, ll.fill_button.rect().topLeft()).y()
+        assert 0 < top - under <= 12, (under, top)
+    finally:
+        ll.close()
+        ll.deleteLater()
+        qgis_app.processEvents()
