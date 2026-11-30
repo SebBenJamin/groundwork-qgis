@@ -603,6 +603,9 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
             for table in ("stations", "station_sets", "datasets"):
                 self._delete_where(ds.GetLayerByName(table), where)
             self._delete_where(ds.GetLayerByName("profiles"), f"id = {_q(profile_id)}")
+            grounds = ds.GetLayerByName("interp_grounds")
+            if grounds is not None:             # what the frozen pieces hung on there
+                self._delete_where(grounds, where)
             self._drop_hidden(ds, profile_id)
         return counts
 
