@@ -44,10 +44,10 @@ from .context_cache import GatheredContext
 from .placement_resolve import NO_STATIONS_NOTE, ProfileLayout, Resolution, resolve
 from .topography import (FROZEN_GROUNDS, GROUND_CHANGE_M, INTERP_GROUND, KEPT_LOCAL,
                          LEGACY_LOCAL, LOCAL_PIECE_IDS, REAL_KINDS, TOPOGRAPHY_SOURCES,
-                         Surface, dem_line, flat_line, ground_record, ground_state,
-                         hung_stretch, largest_change, local_surface, marked_ids,
-                         put_ground_state, remembered_ground, sounding_line, station_line,
-                         station_marks, topo_set, waits_to_settle)
+                         Surface, agreed_ground, dem_line, flat_line, ground_record,
+                         ground_state, hung_stretch, largest_change, local_surface,
+                         marked_ids, put_ground_state, remembered_ground, sounding_line,
+                         station_line, station_marks, topo_set, waits_to_settle)
 
 #: reader_options keys applied by the provider, not passed to the reader as such: the
 #: placement, and how a trace section is hung (velocity, the height of time zero)
@@ -1293,9 +1293,10 @@ class SectionDataProvider:
         """Pieces drawn while the profile had no real heights (``LOCAL_PIECE_IDS``) are
         re-hung once, keeping their depth, from the local surface the profile would have
         without real heights (with its reference shift) onto real ground, now that it has
-        station, DEM, model or soundings heights: onto the remembered real ground when there
-        is one (a difference to the current ground is then the user's to decide,
-        ``ground_change``), else onto the current ground, which is remembered. Their marks
+        station, DEM, model or soundings heights: onto the remembered real ground where
+        pieces stored at elevations hang on it (a difference to the current ground there is
+        the user's to decide, ``ground_change``), onto the current ground elsewhere; that
+        line is remembered (``topography.agreed_ground``). Their marks
         and a Keep made while the profile had no heights go in the same transaction. The
         only automatic move; each piece moves once. Returns how many pieces moved (0 also
         when only the remembered state changed). Not undoable."""
@@ -1309,10 +1310,13 @@ class SectionDataProvider:
         version = self._current_version()
         state = self._state_of(profile, version)
         ids = marked_ids(state)
+        # the remembered line only where pieces at elevations hang on it, the ground the
+        # profile has now elsewhere: a piece drawn in depth never inherits a difference
+        # it was not drawn on
+        hung = (hung_stretch(self.store.pieces(version, profile_id), state)
+                if version is not None else None)
+        state[INTERP_GROUND] = agreed_ground(state[INTERP_GROUND], real.line, hung)
         onto = remembered_ground(state)
-        if onto is None:
-            onto = real.line
-            state[INTERP_GROUND] = ground_record(real.line)
         state[LOCAL_PIECE_IDS] = state[KEPT_LOCAL] = None
         put_ground_state(profile.metadata, state)
         moved = 0

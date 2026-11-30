@@ -373,10 +373,12 @@ def test_agreed_ground_keeps_the_remembered_line_inside_the_stretch():
     assert list(s) == sorted(s)
     assert np.interp([20.0, 50.0, 60.0], s, z) == pytest.approx([10.8, 12.0, 11.6])
     assert np.interp([0.0, 100.0], s, z) == pytest.approx([11.0, 11.0])
+    assert np.interp([19.99, 60.01], s, z) == pytest.approx([11.0, 11.0])   # meet at once
     assert agreed_ground(old, line, None) == {"s": [0.0, 100.0], "z": [11.0, 11.0]}
     assert agreed_ground(None, line, (20.0, 60.0)) == {"s": [0.0, 100.0], "z": [11.0, 11.0]}
     one = agreed_ground(old, line, (50.0, 50.0))
-    assert one["s"] == [0.0, 50.0, 100.0] and one["z"] == [11.0, 12.0, 11.0]
+    assert one["s"] == [0.0, 49.99, 50.0, 50.01, 100.0]
+    assert one["z"] == [11.0, 11.0, 12.0, 11.0, 11.0]
 
 
 def test_ground_state_reads_an_older_flag_as_the_list_of_pieces():

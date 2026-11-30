@@ -182,7 +182,7 @@ def test_frozen_versions_are_untouched_by_follow(drawn):
     assert _pieces(st, p.id)[0].vertices[0][1] == pytest.approx(207.0)
 
 
-def _sequence(dock, st, p, give, take):
+def _sequence(dock, st, p, give, take, noted=True):
     """The reviewer's sequence: two pieces on a local profile, heights arrive (settle),
     heights go (note, nothing moves), Keep before a third piece, heights return corrected
     (note), Follow. Returns the elevations of the three pieces' first vertices at the end and
@@ -212,7 +212,10 @@ def _sequence(dock, st, p, give, take):
     assert after[10] == pytest.approx(settled[0]) and after[30] == pytest.approx(settled[1])
     old = dock.provider.interp_ground(p.id)
     assert after[50] == pytest.approx(np.interp(50.0, *old) - 2.0)    # settled onto it, once
-    assert "ground line changed" in dock.info_text()
+    # round 4, M-1: the piece drawn in depth settles onto the ground the profile has now
+    # beyond the pieces at elevations; the note is about those only (``noted``: the change
+    # reaches their stretch)
+    assert ("ground line changed" in dock.info_text()) is noted
     ctl.follow_ground()
     now = dock.provider.surface(p.id).line
     end = {round(q.vertices[0][0]): q.vertices[0][1] for q in _pieces(st, p.id)}
@@ -252,7 +255,7 @@ def test_an_elevation_model_that_comes_and_goes_never_shifts_a_piece_twice(drawn
         source.points, source.dem = [], None
         dock.provider.notify_changed()
         dock._refresh_now()
-    _sequence(dock, st, p, give, take)
+    _sequence(dock, st, p, give, take, noted=False)     # the change is beyond 32 m
 
 
 def test_an_older_project_remembers_its_ground_silently(tmp_path, make_dock,

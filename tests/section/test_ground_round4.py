@@ -72,3 +72,34 @@ def test_i2_a_failed_redo_applies_nothing_after_it(drawn, monkeypatch, qgis_app)
     assert st.profile(p.id).metadata["interp_ground"] == ground
     assert dock.provider.ground_change(p.id) == pytest.approx(2.0)
     assert not stack.canRedo() and not stack.canUndo() and stack.count() == 0
+
+
+# -- M-1: a pick drawn in depth settles onto the ground the profile has now ------------------
+def test_m1_a_depth_pick_never_inherits_a_difference_it_was_not_drawn_on(drawn):  # noqa: F811
+    st, p, dock, source, _told = drawn
+    ctl = dock.interp
+    _draw(ctl, [(20.0, 205.0), (25.0, 205.0)])
+    ctl.delete_piece(_pieces(st, p.id)[0])               # the remembered ground stays
+    kept = _take(dock, source)
+    _draw(ctl, [(30.0, -3.0), (35.0, -3.0)])             # 3 m below the flat line
+    _give(dock, source, [replace(q, z_top=215.0) for q in kept])
+    assert _z(st, p.id) == {30: pytest.approx(212.0)}    # 3 m below, not 5
+    assert dock.provider.ground_change(p.id) is None
+
+
+def test_m1_the_note_is_about_the_picks_at_elevations_only(drawn):  # noqa: F811
+    st, p, dock, source, _told = drawn
+    ctl = dock.interp
+    source.points.append(_sounding(90.0, 213.0))
+    dock.provider.notify_changed()
+    _draw(ctl, [(10.0, 205.0), (20.0, 205.0)])           # at elevations, 10-20 m
+    kept = _take(dock, source)
+    ctl.ask_ground = lambda change: "keep"
+    _draw(ctl, [(80.0, -3.0), (85.0, -3.0)])             # in depth, far from it
+    _give(dock, source, [replace(q, z_top=215.0) for q in kept])
+    z = _z(st, p.id)
+    assert z[10] == 205.0 and z[80] == pytest.approx(212.0)
+    assert dock.provider.ground_change(p.id) == pytest.approx(2.0)   # about the 10-20 m one
+    ctl.follow_ground()
+    z = _z(st, p.id)
+    assert z[10] == pytest.approx(207.0) and z[80] == pytest.approx(212.0)

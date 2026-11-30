@@ -269,7 +269,8 @@ def agreed_ground(record, line, stretch) -> dict:
     """The remembered ground once a piece is saved with nothing to decide: ``line`` (the
     current ground) outside ``stretch``, the remembered ``record`` kept inside it unchanged
     (so small changes there add up until they are said), its value at the ends of the
-    stretch included. Without a usable record or stretch: ``line`` itself."""
+    stretch included; the two meet within a centimetre beyond each end. Without a usable
+    record or stretch: ``line`` itself."""
     old = remembered_ground({INTERP_GROUND: record})
     new = ground_record(line)
     if old is None or stretch is None:
@@ -277,13 +278,15 @@ def agreed_ground(record, line, stretch) -> dict:
     a, b = stretch
     os_, oz = old
     ns, nz = np.asarray(new["s"]), np.asarray(new["z"])
-    inside = (os_ > a) & (os_ < b)
-    ends = np.round(np.interp([a, b], os_, oz), 2)
-    s = np.concatenate([ns[ns < a], [a], os_[inside], [b], ns[ns > b]])
-    z = np.concatenate([nz[ns < a], [ends[0]], oz[inside], [ends[1]], nz[ns > b]])
-    if a == b:                                  # one point: kept once
-        s, z = np.delete(s, np.sum(ns < a) + 1), np.delete(z, np.sum(ns < a) + 1)
+    lo, hi = round(a - 0.01, 2), round(b + 0.01, 2)
+    inner = [a] + [v for v in os_ if a < v < b] + ([b] if b > a else [])
+    s = [*ns[ns < lo], lo, *inner, hi, *ns[ns > hi]]
+    z = [*nz[ns < lo], *np.round(np.interp([lo], ns, nz), 2),
+         *np.round(np.interp(inner, os_, oz), 2), *np.round(np.interp([hi], ns, nz), 2),
+         *nz[ns > hi]]
     return {"s": [float(v) for v in s], "z": [float(v) for v in z]}
+
+
 #: metres: a ground that differs from the remembered one by more than this has changed (the
 #: plugin keeps positions to the centimetre; 5 cm stays clear of rounding on steep ground)
 GROUND_CHANGE_M = 0.05
