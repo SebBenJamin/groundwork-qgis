@@ -1090,3 +1090,14 @@ def test_any_failure_after_writing_offers_no_retry(project_store, tmp_path, monk
     with pytest.raises(WrittenError, match="Do not import the files again"):
         run_import(_plan([workbench_xyz(tmp_path / "b.xyz", n_soundings=2, n_layers=5)],
                          append_to=first.entry), st, prj, settings)
+
+
+# -- polish 2 ---------------------------------------------------------------------------------
+def test_the_line_profiles_tooltip_says_the_profile_follows_the_soundings(project_store,
+                                                                          tmp_path,
+                                                                          make_dialog):
+    st, prj = project_store
+    dlg = make_dialog(prj, st, [workbench_xyz(tmp_path / "s.xyz")])
+    tip = dlg.lines_check.toolTip()
+    assert "straight" not in tip.lower()
+    assert "follows" in tip and "soundings" in tip
