@@ -91,6 +91,8 @@ class BoreholeCanvas(QWidget):
         self.label_spans: list = []           # last paint: (point, (x0, x1)) of the labels
         self._drag = None
         self._press = None
+        #: zoomed or panned by hand since the last fit (a change of look then keeps the view)
+        self.navigated = False
         self.setMouseTracking(True)
         self.setMinimumSize(300, 240)
 
@@ -149,6 +151,7 @@ class BoreholeCanvas(QWidget):
         return [p for p in self.viewer.columns if self._z_top(p) is not None]
 
     def fit_view(self) -> None:
+        self.navigated = False                  # a zoom or pan by hand since: True
         points = self.drawable()
         w, h = max(1, self.width()), max(1, self.height())
         if not points:
@@ -440,6 +443,7 @@ class BoreholeCanvas(QWidget):
         fz = 1.0 if mods & Qt.KeyboardModifier.ShiftModifier else f
         pos = event.position()
         self.transform = self.transform.zoom_at(pos.x(), pos.y(), fx, fz)
+        self.navigated = True
         self.viewer.view_changed()
         self.update()
 
@@ -515,6 +519,7 @@ class BoreholeCanvas(QWidget):
             d = pos - self._drag
             self._drag = pos
             self.transform = self.transform.panned(d.x(), d.y())
+            self.navigated = True
             self.update()
             return
         self.viewer.show_readout(self.readout_text(pos.x(), pos.y()))
@@ -871,9 +876,12 @@ class BoreholeViewer(QWidget):
             self._syncing = False
 
     def _look_changed(self) -> None:
-        """Layer text, curves, width or opacity changed here: the section follows."""
+        """Layer text, curves, width or opacity changed here: the section follows. What must
+        fit changes with them: the view is fitted again, unless the user zoomed or panned
+        since the last fit."""
+        refit = not self.canvas.navigated
         if self._syncing:
-            self._redraw(refit=False)
+            self._redraw(refit=refit)
             return
         from ..ui.context_dialog import write_settings
         settings = self._entries()
@@ -900,7 +908,7 @@ class BoreholeViewer(QWidget):
             self.dock.provider.set_sounding_views(dict(enumerate(settings.soundings)),
                                                   redraw=False)
         self.dock.provider.set_borehole_views(borehole_views(settings))
-        self._redraw(refit=False)
+        self._redraw(refit=refit)
 
     def curve_check(self, key: str):
         return self._curve_checks.get(key)

@@ -1183,3 +1183,40 @@ def test_a_repeat_pair_in_the_viewer_is_split_by_a_divider(fake_dock, qgis_app):
     finally:
         v.close()
         v.deleteLater()
+
+
+# -- polish 2 ---------------------------------------------------------------------------------
+@pytest.mark.parametrize("mode", ["even", "true"])
+def test_ticking_a_curve_refits_unless_the_view_was_moved_by_hand(fake_dock, qgis_app, mode):
+    """The curve track widens every column: the view is fitted again as Fit does, unless the
+    user zoomed or panned since the last fit (then their view stays)."""
+    from qgis.core import QgsProject
+
+    from groundwork_geophysics.core.context_settings import ContextSettings, SoundingSetting
+    from groundwork_geophysics.ui.context_dialog import write_settings
+    prj = QgsProject.instance()
+    write_settings(prj, ContextSettings(soundings=[SoundingSetting(
+        "S1", log_layer_id="tab", value_field="rho", method="tem")]))
+    fake_dock.provider.set_sounding_views = lambda views, redraw=True: None
+    v = _fresh(fake_dock, qgis_app, pid=_with_soundings(fake_dock),
+               options={"mode": mode, "axis": "elevation"})
+    try:
+        v.resize(1300, 600)                        # room for every column with its curve
+        qgis_app.processEvents()
+        v.canvas.fit_view()
+        v.canvas.render_image()
+        v.curve_check(SOUNDING_KEY).setChecked(True)
+        ticked = v.canvas.transform
+        v.canvas.fit_view()
+        assert v.canvas.transform == ticked                       # as Fit would show it
+        v.canvas.render_image()
+        assert not any("to the right" in n for n in v.notes())    # nothing spills off
+        _ctrl_wheel(v.canvas)                                     # the user zooms
+        zoomed = v.canvas.transform
+        v.curve_check(SOUNDING_KEY).setChecked(False)
+        assert v.canvas.transform == zoomed                       # their view stays
+    finally:
+        write_settings(prj, ContextSettings())
+        del fake_dock.provider.set_sounding_views
+        v.close()
+        v.deleteLater()
