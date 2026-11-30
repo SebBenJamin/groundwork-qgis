@@ -62,3 +62,39 @@ def test_a_depth_pick_settling_after_a_shortening_keeps_its_depth(drawn):  # noq
     z = {round(q.vertices[0][0]): [v[1] for v in q.vertices] for q in _pieces(st, p.id)}
     assert z[62] == pytest.approx([200.0 + 6.2 - 3.0, 200.0 + 6.8 - 3.0], abs=0.01)
     assert z[50] == [200.0, 200.0] and z[72] == [200.0, 200.0]
+
+
+# -- Minor 1: only what this profile takes its heights from counts as missing ---------------
+def _older_depth_pick_frozen(st, p):
+    from groundwork_geophysics.core.interpretation import InterpFeature, InterpPiece, new_id
+    st.ensure_interpretation()
+    v = st.current_version().id
+    f = InterpFeature(new_id(), v, type="clay", name="A")
+    st.save_feature(f)
+    st.save_piece(InterpPiece(new_id(), v, f.id, p.id, "line", [(20.0, -3.0), (25.0, -3.0)]))
+    return st.freeze_current("old")
+
+
+def _start(dock, vid):
+    vb = dock.interp.versions
+    vb.refresh()
+    vb.combo.setCurrentIndex(vb.combo.findData(vid))
+    vb.ask_restore = lambda: "replace"
+    vb.start_from()
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["powerlines-skipped", "dem-gone"])
+def test_only_a_missing_height_layer_keeps_an_old_depth_pick_at_elevations(
+        drawn, missing):  # noqa: F811
+    st, p, dock, source, told = drawn
+    source.points = []
+    _refresh(dock)                                      # no heights now
+    frozen = _older_depth_pick_frozen(st, p)
+    prov = dock.provider
+    prov.height_layers = lambda: ["dem_layer", "pts", "tbl"]
+    prov.skipped_layers = lambda: {"osm_powerlines"}    # gives no heights
+    prov.layer_exists = lambda layer_id: not (missing and layer_id == "dem_layer")
+    _start(dock, frozen.id)
+    [piece] = _pieces(st, p.id)
+    listed = st.profile(p.id).metadata.get("local_piece_ids")
+    assert listed == (None if missing else [piece.id])

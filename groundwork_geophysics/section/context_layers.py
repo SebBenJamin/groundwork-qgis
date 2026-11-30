@@ -360,6 +360,16 @@ class ContextGatherer:
                               for (f, _xy), _so in _project(p.chainage.xy, found, pad)]
         return out
 
+    def height_layer_ids(self) -> list[str]:
+        """The ids of the layers a profile may take its heights from: the elevation model,
+        and the soundings with an elevation field with their layer tables."""
+        settings = read_settings(self._project)
+        ids = [settings.dem_layer_id]
+        for sd in settings.soundings:
+            if sd.elevation_field:
+                ids += [sd.layer_id, sd.log_layer_id]
+        return [i for i in ids if i]
+
     def sounding_keys(self, profiles: list[Profile], elevated: bool = False
                       ) -> dict[str, list]:
         """Per profile id: ``borehole_key`` of each sounding within its entry's search

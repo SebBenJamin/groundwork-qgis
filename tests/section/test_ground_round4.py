@@ -148,6 +148,7 @@ def test_m2_a_missing_layer_is_not_no_heights(drawn):  # noqa: F811
     st, p, dock, source, told = drawn
     _take(dock, source)
     frozen = _older_project_frozen(st, p, -3.0)
+    dock.provider.height_layers = lambda: ["pts", "tbl"]       # the soundings give heights
     dock.provider.skipped_layers = lambda: {"pts"}             # the soundings layer is gone
     _start(dock, frozen.id)
     assert st.profile(p.id).metadata.get("local_piece_ids") is None

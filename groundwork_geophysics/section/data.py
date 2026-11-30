@@ -875,6 +875,9 @@ class SectionDataProvider:
         self.sounding_source: Callable[[list], dict] | None = None
         #: the ids of the layers the last context gather skipped (``ContextGatherer.skipped``)
         self.skipped_layers: Callable[[], set] | None = None
+        #: the ids of the project's layers a profile may take heights from: the elevation
+        #: model, the soundings with elevations and their layer tables (``height_layer_ids``)
+        self.height_layers: Callable[[], list] | None = None
         self._styles: dict[str, LayerStyle] = dict(styles or {})
         self._failed: set[tuple] = set()        # (dataset id, key) of failed background reads
         self._shown_meshes: dict = {}      # (dataset, read, shown) -> (read mesh, shown mesh)
@@ -1458,16 +1461,19 @@ class SectionDataProvider:
                                         self._placed_of(built)).line
 
     def _heights_maybe_missing(self, profile_id: str) -> bool:
-        """Whether a layer the last gather skipped, or a model file of the profile, is
-        missing just now: then "no heights" may only mean that."""
-        skipped = self.skipped_layers() if self.skipped_layers is not None else set()
-        if skipped:
-            return True
+        """Whether something this profile may take its heights from is missing just now: a
+        model file of its own, or a project layer that gives heights (the elevation model,
+        soundings with elevations, their layer tables) that is not in the project or that
+        the last gather skipped. Then "no heights" may only mean that. Other layers (lines,
+        geology, boreholes) never count."""
         for d in self.store.datasets(profile_id):
-            if not is_fill_kind(d.kind) and d.source_path \
-                    and not os.path.exists(self.source_path(d)):
+            if not is_fill_kind(d.kind) and d.source_path                     and not os.path.exists(self.source_path(d)):
                 return True
-        return False
+        ids = [i for i in (self.height_layers() if self.height_layers is not None else [])
+               if i]
+        skipped = self.skipped_layers() if self.skipped_layers is not None else set()
+        return any(i in skipped or (self.layer_exists is not None and not self.layer_exists(i))
+                   for i in ids)
 
     def remember_ground_if_missing(self, profile_id: str) -> bool:
         """An older project (or a profile drawn on before this was kept): when the profile
