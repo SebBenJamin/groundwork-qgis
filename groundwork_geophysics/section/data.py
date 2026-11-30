@@ -1379,6 +1379,15 @@ class SectionDataProvider:
                                    if state[LOCAL_PIECE_IDS] else None}
         return self.store.freeze_current(name, grounds=grounds)
 
+    def unshifted_local_line(self, profile: Profile, sets: list, datasets: list):
+        """The surface ``profile`` (with these station sets and datasets, stored or about to
+        be) has without real heights, before its reference shift: the line a reference
+        height is measured against (for a moved line, ``ProjectStore.move_profile_line``)."""
+        surface = self._local_kind_surface(profile, datasets,
+                                           self._placed(profile, sets, datasets))
+        s, z = surface.line
+        return np.asarray(s, float), np.asarray(z, float) - float(surface.shift)
+
     def _local_shift(self, profile_id: str) -> float:
         """The shift of the local surface the profile's pieces drawn without heights hang
         below (its reference height)."""

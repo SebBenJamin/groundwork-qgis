@@ -49,7 +49,8 @@ def test_a_piece_wholly_beyond_the_new_end_is_deleted_with_its_feature(line):
     _piece(st, p, [(10.0, 200.0), (20.0, 200.0)], name="kept")
     _piece(st, p, [(85.0, 200.0), (95.0, 200.0)], name="beyond")
     assert st.line_cut_counts(p.id, np.array([[0.0, 0.0], [80.0, 0.0]])) == {
-        "removed": 1, "cut": 0}
+        "removed": 1, "cut": 0, "notes_to_end": 0,
+        "notes_shortened": 0}
     counts = _move(st, p, [[0.0, 0.0], [80.0, 0.0]])
     assert counts["removed"] == 1 and counts.get("cut", 0) == 0
     assert _now(st, p) == {"kept": [[(10.0, 200.0), (20.0, 200.0)]]}
@@ -74,7 +75,8 @@ def test_both_ends_cut_lines_points_and_polygons(line):
     _piece(st, p, [(5.0, 190.0), (15.0, 190.0), (15.0, 195.0), (5.0, 195.0)],
            kind="polygon", name="poly")
     assert st.line_cut_counts(p.id, np.array([[10.0, 0.0], [90.0, 0.0]])) == {
-        "removed": 2, "cut": 2}
+        "removed": 2, "cut": 2, "notes_to_end": 0,
+        "notes_shortened": 0}
     _move(st, p, [[10.0, 0.0], [90.0, 0.0]])
     now = _now(st, p)
     assert set(now) == {"start", "poly"}
@@ -105,7 +107,8 @@ def test_nothing_affected_on_a_longer_line(line):
     st, p = line
     _piece(st, p, [(-5.0, 200.0), (10.0, 200.0)], name="past-the-start")   # drawn past it
     assert st.line_cut_counts(p.id, np.array([[-10.0, 0.0], [100.0, 0.0]])) == {
-        "removed": 0, "cut": 0}
+        "removed": 0, "cut": 0, "notes_to_end": 0,
+        "notes_shortened": 0}
     counts = _move(st, p, [[-10.0, 0.0], [100.0, 0.0]])
     assert "removed" not in counts and "cut" not in counts
     assert _now(st, p) == {"past-the-start": [[(5.0, 200.0), (20.0, 200.0)]]}
@@ -166,3 +169,150 @@ def test_the_move_with_its_cuts_is_all_or_nothing(line, monkeypatch):
     with pytest.raises(RuntimeError):
         st.move_profile_line(p.id, np.array([[0.0, 0.0], [80.0, 0.0]]), made)
     assert _now(st, p) == before and np.allclose(st.profile(p.id).xy, p.xy)
+
+
+# -- fix round 1 -----------------------------------------------------------------------------
+def test_a_turned_shorter_line_cuts_where_the_pieces_leave_it(line):
+    st, p = line
+    _piece(st, p, [(60.0, 200.0), (100.0, 204.0)], name="over")
+    _piece(st, p, [(81.0, 200.0), (84.0, 200.0)], name="inside")
+    xy = [[0.0, 0.0], [80.0, 20.0]]                     # 82.46 m, turned
+    assert st.line_cut_counts(p.id, np.array(xy))["removed"] == 0
+    _move(st, p, xy)
+    now = _now(st, p)
+    length = st.profile(p.id).chainage.length
+    [[(s0, _z0), (s1, z1)]] = now["over"]
+    assert s1 == pytest.approx(length, abs=1e-3)       # at the new end, not 77.61 m
+    assert z1 == pytest.approx(200.0 + 4.0 * (length / 0.9701425 - 60.0) / 40.0, abs=1e-3)
+    [[(a, _za), (b, _zb)]] = now["inside"]
+    assert (a, b) == (pytest.approx(81.0 * 0.9701425, abs=1e-3),
+                      pytest.approx(84.0 * 0.9701425, abs=1e-3))
+
+
+def test_a_turned_longer_line_cuts_nothing(line):
+    st, p = line
+    _piece(st, p, [(60.0, 200.0), (100.0, 204.0)], name="over")
+    xy = np.array([[0.0, 0.0], [90.0, 50.0]])
+    assert st.line_cut_counts(p.id, xy) == {"removed": 0, "cut": 0, "notes_to_end": 0,
+                                            "notes_shortened": 0}
+    counts = st.move_profile_line(p.id, xy)
+    assert "removed" not in counts and "cut" not in counts
+
+
+@pytest.mark.parametrize("xy", [[[0.0, 0.0], [100.0, 0.0]], [[100.0, 0.0], [0.0, 0.0]],
+                                [[0.0, 3.0], [100.0, 3.0]]],
+                         ids=["the-same", "reversed", "moved-sideways"])
+def test_a_line_moved_along_itself_cuts_nothing(line, xy):
+    st, p = line
+    _piece(st, p, [(-5.0, 200.0), (105.0, 204.0)], name="past-both-ends")
+    _piece(st, p, [(0.0, 200.0), (100.0, 200.0)], name="end-to-end")
+    counts = st.move_profile_line(p.id, np.array(xy))
+    assert "removed" not in counts and "cut" not in counts
+    assert len(_now(st, p)) == 2
+
+
+def test_a_polygon_with_two_arms_past_the_end_gives_two_parts(line):
+    st, p = line
+    c_shape = [(70.0, 190.0), (95.0, 190.0), (95.0, 192.0), (75.0, 192.0), (75.0, 196.0),
+               (95.0, 196.0), (95.0, 198.0), (70.0, 198.0)]
+    _piece(st, p, c_shape, kind="polygon", name="c")
+    _move(st, p, [[0.0, 0.0], [80.0, 0.0]])
+    rings = _now(st, p)["c"]
+    assert len(rings) == 1                              # the C's back stays in one piece
+    st2_rings = rings[0]
+    assert st2_rings[0] == st2_rings[-1] and max(s for s, _z in st2_rings) <= 80.0 + 1e-6
+    # the arms only: cut at 72 m the back goes, two separate arms are left
+    from groundwork_geophysics.store.gpkg_store import clip_polygon
+    parts = clip_polygon(c_shape + [c_shape[0]], 76.0, 100.0)
+    assert len(parts) == 2
+    for ring in parts:
+        assert ring[0] == ring[-1] and len(ring) == 5 and min(s for s, _z in ring) >= 76.0
+
+
+def test_a_polygon_cut_into_two_parts_is_stored_as_two_pieces(line):
+    st, p = line
+    c_shape = [(90.0, 190.0), (70.0, 190.0), (70.0, 192.0), (85.0, 192.0), (85.0, 196.0),
+               (70.0, 196.0), (70.0, 198.0), (90.0, 198.0)]  # back past the end, arms inside
+    _piece(st, p, c_shape, kind="polygon", name="c")
+    profile = st.profile(p.id)
+    [piece] = st.pieces(st.current_version().id, p.id)
+    profile.metadata["local_piece_ids"] = [piece.id]
+    st.save_profile(profile)
+    _move(st, p, [[0.0, 0.0], [80.0, 0.0]])
+    rings = _now(st, p)["c"]
+    assert len(rings) == 2
+    pieces = st.pieces(st.current_version().id, p.id)
+    assert sorted(st.profile(p.id).metadata["local_piece_ids"]) == sorted(q.id for q in pieces)
+
+
+def test_a_reference_height_past_the_end_keeps_the_local_shift(line):
+    st, p = line
+    profile = st.profile(p.id)
+    profile.metadata["reference_height"] = {"s": 90.0, "z": 50.0}
+    st.save_profile(profile)
+
+    def local_line(prof, _sets, _datasets):             # a model top sloping 0.1 m/m
+        s = np.linspace(0.0, prof.chainage.length, 11)
+        return s, -0.1 * s
+
+    st.move_profile_line(p.id, np.array([[0.0, 0.0], [80.0, 0.0]]), local_line=local_line)
+    ref = st.profile(p.id).metadata["reference_height"]
+    assert ref["s"] == pytest.approx(80.0)
+    # shift before: 50 - (-9) = 59; after: z - (-8) must still be 59
+    assert ref["z"] == pytest.approx(51.0)
+
+
+def test_a_reference_height_inside_keeps_its_height(line):
+    st, p = line
+    profile = st.profile(p.id)
+    profile.metadata["reference_height"] = {"s": 30.0, "z": 50.0}
+    st.save_profile(profile)
+    st.move_profile_line(p.id, np.array([[0.0, 0.0], [80.0, 0.0]]),
+                         local_line=lambda *a: pytest.fail("not needed"))
+    assert st.profile(p.id).metadata["reference_height"] == {"s": 30.0, "z": 50.0}
+
+
+def test_the_note_counts_are_what_the_move_does(line):
+    from groundwork_geophysics.core.field_notes import FieldNote
+    st, p = line
+    st.save_field_note(FieldNote("beyond", p.id, 85.0, 95.0, "fence"))
+    st.save_field_note(FieldNote("over", p.id, 70.0, 90.0, "track"))
+    st.save_field_note(FieldNote("one-place", p.id, 92.0, None, "well"))
+    st.save_field_note(FieldNote("inside", p.id, 10.0, 20.0, "gate"))
+    xy = np.array([[0.0, 0.0], [80.0, 0.0]])
+    counts = st.line_cut_counts(p.id, xy)
+    assert (counts["notes_to_end"], counts["notes_shortened"]) == (2, 1)
+    st.move_profile_line(p.id, xy)
+    notes = {n.id: (n.s_from, n.s_to) for n in st.field_notes(p.id)}
+    at_end = [k for k, (a, b) in notes.items() if a == pytest.approx(80.0)
+              and (b is None or b == pytest.approx(80.0))]
+    shortened = [k for k, (a, b) in notes.items() if k not in at_end
+                 and b is not None and b == pytest.approx(80.0)]
+    assert sorted(at_end) == ["beyond", "one-place"] and shortened == ["over"]
+
+
+def test_on_a_model_top_surface_the_shift_and_the_depth_picks_stay(line, monkeypatch):
+    """A profile without heights whose surface is a local-height model's top (here sloping,
+    10 m to 0 m over the line): a reference height beyond the new end keeps the shift, so no
+    piece drawn in depth moves."""
+    from groundwork_geophysics.section import data
+    from groundwork_geophysics.section.data import SectionDataProvider
+    st, p = line
+    monkeypatch.setattr(data, "_first_top", lambda datasets, placed, kind: (
+        (np.array([0.0, 100.0]), np.array([10.0, 0.0])) if kind == "local" else None))
+    provider = SectionDataProvider(st)
+    assert provider.surface(p.id).kind == "local_model"
+    profile = st.profile(p.id)
+    profile.metadata["reference_height"] = {"s": 95.0, "z": 50.0}
+    st.save_profile(profile)
+    provider.notify_changed()
+    shift = provider._local_shift(p.id)
+    piece = _piece(st, p, [(5.0, shift - 3.0), (10.0, shift - 3.0)], name="depth")
+    st.move_profile_line(p.id, np.array([[0.0, 0.0], [80.0, 0.0]]),
+                         local_line=provider.unshifted_local_line)
+    provider.notify_changed()
+    ref = st.profile(p.id).metadata["reference_height"]
+    assert ref["s"] == pytest.approx(80.0) and ref["z"] != 50.0
+    assert provider._local_shift(p.id) == pytest.approx(shift, abs=1e-9)
+    [moved] = st.pieces(st.current_version().id, p.id)
+    assert moved.vertices == piece.vertices

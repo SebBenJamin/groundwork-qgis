@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..core.interpretation import INTERP_GROUND, LOCAL_PIECE_IDS  # noqa: F401 (re-exported)
 from ..core.model import StationSet
 
 TOPOGRAPHY_SOURCES = ("stations", "dem")
@@ -198,11 +199,8 @@ def dem_line(dem: tuple[np.ndarray, np.ndarray] | None,
 
 
 # -- the ground line a profile's interpretation hangs on -------------------------------------
-#: metadata key of the remembered real ground line ({"s": [...], "z": [...]})
-INTERP_GROUND = "interp_ground"
-#: metadata key: ids of the pieces drawn while the profile had no heights (stored in depth
-#: below its local surface; they settle once real heights arrive)
-LOCAL_PIECE_IDS = "local_piece_ids"
+# (INTERP_GROUND, the remembered real ground line, and LOCAL_PIECE_IDS, the pieces drawn
+# while the profile had no heights, are metadata keys of ``core.interpretation``)
 #: metadata key: the user kept the elevations while the profile has no heights
 KEPT_LOCAL = "kept_local"
 #: metadata key of stores written before this build: every piece of the profile was drawn

@@ -1,11 +1,14 @@
 """Cutting an interpretation piece to a stretch of chainage (a profile line made shorter).
 
 Pure geometry on section vertices ``(s, z)``: a line is cut where it leaves the stretch (z
-straight between its vertices), a polygon is clipped to it, a point is kept or not. What is
-left of zero length (or area) is not a piece."""
+straight between its vertices), a polygon is clipped to it (by the caller's clipper, which
+may give several parts), a point is kept or not. What is left of zero length (or area) is
+not a piece."""
 from __future__ import annotations
 
-#: metres: the plugin keeps distances to the centimetre; a piece within this of an end is on it
+#: metres: a vertex within this of the stretch's end counts as on it. Far below the
+#: centimetre the plugin keeps, only so that a vertex the move itself put on the end (a
+#: float a hair past it) is not cut again
 TOL = 1e-6
 
 
@@ -72,45 +75,15 @@ def cut_line(vertices, lo: float, hi: float) -> list[list]:
     return [d for d in (_distinct(p) for p in parts) if len(d) >= 2]
 
 
-def cut_polygon(vertices, lo: float, hi: float) -> list:
-    """The polygon (a closed ring) clipped to lo..hi, closed; [] when no area is left."""
-    ring = list(vertices[:-1]) if len(vertices) > 1 and vertices[0] == vertices[-1] \
-        else list(vertices)
-    for edge, keep_above in ((lo, True), (hi, False)):
-        if not ring:
-            break
-        out = []
-        for i, cur in enumerate(ring):
-            prev = ring[i - 1]
-            c_in = cur[0] >= edge - TOL if keep_above else cur[0] <= edge + TOL
-            p_in = prev[0] >= edge - TOL if keep_above else prev[0] <= edge + TOL
-            if c_in:
-                if not p_in:
-                    out.append(_crossing(prev, cur, edge))
-                out.append(cur)
-            elif p_in:
-                out.append(_crossing(prev, cur, edge))
-        ring = out
-    ring = _distinct(ring)
-    if len(ring) > 1 and abs(ring[0][0] - ring[-1][0]) <= TOL \
-            and abs(ring[0][1] - ring[-1][1]) <= TOL:
-        ring = ring[:-1]
-    if len(ring) < 3:
-        return []
-    area = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:] + ring[:1])) / 2.0
-    if abs(area) < 1e-6:
-        return []
-    return ring + [ring[0]]
-
-
-def cut_piece(kind: str, vertices, lo: float, hi: float) -> tuple[str, list[list]]:
+def cut_piece(kind: str, vertices, lo: float, hi: float,
+              clip_polygon=None) -> tuple[str, list[list]]:
     """How ``vertices`` of a piece of ``kind`` fare when only chainage lo..hi is kept:
-    ("kept", [vertices]) untouched, ("cut", [part, ...]) cut at an end (a line may give
-    more than one part), or ("gone", []) when nothing of it is left."""
+    ("kept", [vertices]) untouched, ("cut", [part, ...]) cut at an end (a line or a polygon
+    may give more than one part), or ("gone", []) when nothing of it is left. A polygon is
+    clipped by ``clip_polygon(ring, lo, hi)`` -> closed rings (the store's, with OGR)."""
     if all(_inside(s, lo, hi) for s, _z in vertices):
         return "kept", [list(vertices)]
     if kind == "point":
         return "gone", []
-    parts = cut_line(vertices, lo, hi) if kind == "line" else (
-        [r] if (r := cut_polygon(vertices, lo, hi)) else [])
+    parts = cut_line(vertices, lo, hi) if kind == "line" else clip_polygon(vertices, lo, hi)
     return ("cut", parts) if parts else ("gone", [])

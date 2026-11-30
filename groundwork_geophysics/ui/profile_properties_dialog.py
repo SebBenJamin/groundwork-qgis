@@ -327,7 +327,8 @@ class ProfilePropertiesDialog(QDialog):
         else:
             metadata["electrode_spacing"] = float(spacing)
         if move:
-            self.store.move_profile_line(self.profile_id, line, made, metadata, name)
+            self.store.move_profile_line(self.profile_id, line, made, metadata, name,
+                                         local_line=self.provider.unshifted_local_line)
         elif made is not None or metadata != old.metadata or name != old.name:
             kept = self.store.profile(self.profile_id)
             kept.name, kept.metadata = name, metadata

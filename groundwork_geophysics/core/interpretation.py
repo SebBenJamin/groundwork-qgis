@@ -12,6 +12,11 @@ from dataclasses import dataclass, field
 import numpy as np
 
 KINDS = ("line", "polygon", "point")
+#: profile metadata key: the ground line the current interpretation hangs on ({"s", "z"})
+INTERP_GROUND = "interp_ground"
+#: profile metadata key: ids of the pieces drawn while the profile had no heights (stored in
+#: depth below its local surface; they settle once real heights arrive)
+LOCAL_PIECE_IDS = "local_piece_ids"
 MIN_VERTICES = {"point": 1, "line": 2, "polygon": 3}
 CONFIDENCE = ("certain", "probable", "uncertain")
 STARTER_TYPES = ["layer boundary", "top of bedrock", "water table", "fault", "anomaly", "body",
