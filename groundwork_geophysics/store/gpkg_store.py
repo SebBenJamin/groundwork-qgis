@@ -199,12 +199,20 @@ def _migrate_3_to_4(path: Path) -> None:
 
 
 def _remapped_ground(record: dict, old_ch, new_ch) -> dict:
-    """A remembered ground line (``{"s", "z"}``) on the new line: its distances remapped
-    as the pieces' are, in order, to the centimetre (one point per distance)."""
-    s = np.round(remap(old_ch, new_ch, np.asarray(record["s"], dtype=float)), 2)
-    z = np.asarray(record["z"], dtype=float)
+    """A remembered ground line (``{"s", "z"}``) on the new line: its points remapped as
+    the pieces' are, those that land strictly inside the new line kept; each new end takes
+    the old line's value where that end lies on the old line (so a shorter line is cut, not
+    squeezed); in order, to the centimetre, one point per distance."""
+    old_s = np.asarray(record["s"], dtype=float)
+    old_z = np.asarray(record["z"], dtype=float)
+    length = float(new_ch.length)
+    s = np.round(remap(old_ch, new_ch, old_s), 2)
+    inside = (s > 0.0) & (s < length)
+    ends = np.interp(remap(new_ch, old_ch, np.array([0.0, length])), old_s, old_z)
+    s = np.r_[0.0, s[inside], round(length, 2)]
+    z = np.r_[ends[0], old_z[inside], ends[1]]
     order = np.argsort(s, kind="stable")
-    s, z = s[order], z[order]
+    s, z = s[order], np.round(z[order], 2)
     keep = np.r_[True, np.diff(s) > 0]
     return {"s": [float(v) for v in s[keep]], "z": [float(v) for v in z[keep]]}
 
