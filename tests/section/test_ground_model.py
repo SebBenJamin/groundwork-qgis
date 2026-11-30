@@ -49,7 +49,7 @@ from groundwork_geophysics.section.topography import (INTERP_GROUND, KEPT_LOCAL,
 CRS = "EPSG:25832"
 SEQUENCES = int(os.environ.get("GW_GROUND_SEQUENCES", "8"))
 FIRST = int(os.environ.get("GW_GROUND_FIRST", "0"))
-STEPS = int(os.environ.get("GW_GROUND_STEPS", "30"))
+STEPS = int(os.environ.get("GW_GROUND_STEPS", "32"))
 #: metres. The product keeps its remembered line to the centimetre and thinned within 1 cm
 #: vertically (``topography.ground_record``); the model keeps the exact line. Comparing the
 #: two lines, and a pick re-hung from either, can therefore differ by the thinning (1 cm) plus
@@ -58,7 +58,7 @@ TOL = 0.015
 NOTE_M = 0.05
 SOUNDINGS = (20.0, 60.0, 90.0)
 #: steps of the guided opening
-OPENING = 15
+OPENING = 20
 KINDS = ("soundings", "dem", "stations", "soundings")
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "ert" / "f001_res.dat"
 
@@ -126,7 +126,7 @@ class World:
         st.save_profile(profile)
         st.ensure_interpretation()
         self.pid, self.st = profile.id, st
-        self.offset = 0.0                           # how far the line was extended at its start
+        self.x0, self.x1 = 0.0, 100.0                # map x of the line's start and end
         self.tops = [213.0, 214.0, 212.5]
         self.heights = self.older is None           # older stores start without heights
         self.source = Source()
@@ -154,15 +154,25 @@ class World:
         self.st.save_dataset(Dataset("lm", self.pid, "", "ert_model", str(src), mt, sha,
                                      "r2_res_dat", {"z_kind": "local"}, {}, name="local"))
 
+    @property
+    def way(self):
+        return 1.0 if self.x1 >= self.x0 else -1.0
+
+    def s_of(self, x):
+        """The chainage of map x on the line as it is now."""
+        return (np.asarray(x, float) - self.x0) * self.way
+
     def _push_ground(self):
-        s_top = [s + self.offset for s in SOUNDINGS]
+        s_top = self.s_of(SOUNDINGS)
+        order = np.argsort(s_top)
         on = self.heights
         if self.kind == "soundings":
-            self.source.points = [_sounding(s, z) for s, z in zip(s_top, self.tops)] if on \
-                else []
+            self.source.points = sorted(
+                [_sounding(float(s), z) for s, z in zip(s_top, self.tops)],
+                key=lambda q: q.s) if on else []
         elif self.kind == "dem":
-            grid = np.linspace(0.0, 100.0 + self.offset, 23)
-            z = np.interp(grid, s_top, self.tops)
+            grid = np.linspace(0.0, self.length, 23)
+            z = np.interp(grid, s_top[order], np.asarray(self.tops)[order])
             self.source.dem = (grid, np.round(z, 2)) if on else None
         else:
             from groundwork_geophysics.core.model import attach_station_set
@@ -274,7 +284,7 @@ class World:
 
     @property
     def length(self):
-        return 100.0 + self.offset
+        return abs(self.x1 - self.x0)
 
     # -- the model's rules --------------------------------------------------------------------
     def stretch(self, M=None):
@@ -444,7 +454,8 @@ class World:
 
     def op_draw(self, at=None):
         rng = self.rng
-        a = round(rng.uniform(2.0, 80.0) if at is None else at, 2) + self.offset
+        a = round(float(self.s_of(at)) if at is not None else rng.uniform(2.0,
+                                                                         self.length - 20.0), 2)
         s = [a, a + 10.0] if at is not None else sorted(
             {round(a + rng.uniform(1.0, 10.0), 2) for _ in range(rng.choice([1, 2]))} | {a})
         surface = self.surface()
@@ -534,11 +545,11 @@ class World:
         self._push_ground()
         self.refresh()
 
-    def op_regain(self, corrected=None):
+    def op_regain(self, corrected=None, i=None):
         if self.heights:
             return
         if corrected if corrected is not None else self.rng.random() < 0.5:
-            i = self.rng.randrange(len(SOUNDINGS))
+            i = self.rng.randrange(len(SOUNDINGS)) if i is None else i
             self.tops[i] = round(self.tops[i] + 0.5, 2)
         self.heights = True
         self._push_ground()
@@ -621,20 +632,53 @@ class World:
             raise Failure("reopening changed what is stored")
         self.reset_hist()
 
-    def op_move(self, by=None):
+    def op_move(self, how=None):
+        """Move the line: extend or shorten it at either end, or reverse it. A shortening
+        never cuts a pick or a sounding off (the user confirms that in the dialog)."""
         if self.local_model:
             return                                  # the model file does not move with it
-        by = self.rng.choice([5.0, 10.0]) if by is None else by
-        xy = np.array([[-(self.offset + by), 0.0], [100.0, 0.0]])
-        self.st.move_profile_line(self.pid, xy)
+        hows = ["extend-start", "extend-end", "reverse"]
+        if self.kind != "stations":                 # stations off a shorter line: refused
+            hows += ["shorten-start", "shorten-end"]
+        how = how or self.rng.choice(hows)
+        w, (x0, x1) = self.way, (self.x0, self.x1)
+        if how == "extend-start":
+            x0 -= 10.0 * w
+        elif how == "extend-end":
+            x1 += 10.0 * w
+        elif how == "reverse":
+            x0, x1 = x1, x0
+        else:
+            cut = 5.0
+            keep = [x for p in self.M["picks"].values() for x, _z in p["v"]] + list(
+                self.s_of(SOUNDINGS))
+            if how == "shorten-start" and min(keep) > cut + 0.5:
+                x0 += cut * w
+            elif how == "shorten-end" and max(keep) < self.length - cut - 0.5:
+                x1 -= cut * w
+            else:
+                return
+        self.log[-1] += f" {how}"
+        old_x0, old_w = self.x0, w
+        self.st.move_profile_line(self.pid, np.array([[x0, 0.0], [x1, 0.0]]))
         self.ctl.undo.clear()                       # as the properties dialog does
-        self.offset += by
+        self.x0, self.x1 = x0, x1
+
+        def moved(s_old):
+            return (old_x0 + old_w * np.asarray(s_old, float) - self.x0) * self.way
         for p in self.M["picks"].values():
-            p["v"] = [(s + by, z) for s, z in p["v"]]
-        if self.M["G"] is not None:
-            self.M["G"] = (self.M["G"][0] + by, self.M["G"][1])
-        if self.kind != "stations":
-            self._push_ground()
+            p["v"] = [(float(moved(s)), z) for s, z in p["v"]]
+        if self.M["G"] is not None:                 # cut at the new ends, not squeezed
+            gs, gz = self.M["G"]
+            ns = moved(gs)
+            inside = (ns > 0.0) & (ns < self.length)
+            back = (np.array([0.0, self.length]) * self.way + self.x0 - old_x0) * old_w
+            ends = np.interp(back, gs, gz)
+            s_new = np.r_[0.0, ns[inside], self.length]
+            z_new = np.r_[ends[0], gz[inside], ends[1]]
+            order = np.argsort(s_new, kind="stable")
+            self.M["G"] = (s_new[order], z_new[order])
+        self._push_ground()
         self.refresh()
         self.reset_hist()
 
@@ -689,7 +733,12 @@ class World:
         self.step("draw", at=30.0)                  # in depth
         self.step("regain", corrected=True)         # the settle
         self.step("follow")
-        self.step("move", by=10.0)                  # on sloping ground
+        self.step("lose")
+        self.step("keep")                           # the picks at elevations keep theirs
+        self.step("draw", at=85.0)                  # in depth, beyond the picks at elevations
+        self.step("regain", corrected=True, i=2)    # corrected there: settles onto it (M-1)
+        self.step("follow")
+        self.step("move", how="extend-start")       # on sloping ground
         self.step("draw", at=50.0)
         self.step("draw", at=80.0)
         self.step("undo")
@@ -765,8 +814,20 @@ def _unremapped_ground(monkeypatch):
     monkeypatch.setattr(gpkg_store, "_remapped_ground", lambda record, old, new: record)
 
 
-@pytest.mark.parametrize("fault", [_drift, _redo_keeps_the_stack, _unremapped_ground],
-                         ids=["drift", "redo-keeps-the-stack", "unremapped-ground"])
+def _settle_onto_the_whole_remembered_line(monkeypatch):
+    """Round 3: a depth pick settles onto the remembered line even where no pick at
+    elevations hangs on it (no M-1)."""
+    from groundwork_geophysics.section import data, topography
+
+    def whole(record, line, stretch):
+        return record if record is not None else topography.ground_record(line)
+    monkeypatch.setattr(data, "agreed_ground", whole)
+
+
+@pytest.mark.parametrize("fault", [_drift, _redo_keeps_the_stack, _unremapped_ground,
+                                   _settle_onto_the_whole_remembered_line],
+                         ids=["drift", "redo-keeps-the-stack", "unremapped-ground",
+                              "settle-onto-the-whole-line"])
 def test_the_hunt_catches_known_faults(tmp_path, make_dock, quiet, monkeypatch, fault):
     from groundwork_geophysics.store.gpkg_store import ProjectStore
     dock = make_dock(ProjectStore.create(tmp_path / "start.gpkg", CRS))
