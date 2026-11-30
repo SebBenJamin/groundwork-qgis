@@ -301,18 +301,19 @@ class InterpStoreMixin:
                 self._write_grounds(ds, v.id, grounds, copies)
         return v
 
-    def restore_from(self, version_id: str, grounds=None) -> None:
+    def restore_from(self, version_id: str, grounds=None, kept: dict | None = None) -> None:
         """Replace the current version's features and pieces by copies of the frozen
         ``version_id``. ``grounds(records, copies)``, when given, returns the profiles to
         save in the same transaction and {copy id: dz} of copies to move up by dz there:
-        ``records`` is profile id -> the state kept with the frozen version
-        (``frozen_grounds``, marked ids mapped onto the new copies), ``copies`` profile id
-        -> the sorted ids of its new copies."""
+        ``records`` is profile id -> the state kept with the frozen version (``kept``, else
+        ``frozen_grounds``; marked ids mapped onto the new copies), ``copies`` profile id ->
+        {frozen piece id: its new copy's id}."""
         cur = self.current_version()
         source = next((v for v in self.versions() if v.id == version_id), None)
         if source is None or not source.frozen:
             raise ValueError(f"can only start from a frozen version, not {version_id!r}")
-        kept = self.frozen_grounds(version_id) if grounds is not None else {}
+        if grounds is not None and kept is None:
+            kept = self.frozen_grounds(version_id)
         with self._tx() as ds:
             for name in ("interp_features", "interp_pieces"):
                 self._delete_where(ds.GetLayerByName(name), f"version_id = {_q(cur.id)}")
@@ -320,12 +321,12 @@ class InterpStoreMixin:
             if grounds is None:
                 return
             per_profile = {}
-            for new, pid in copies.values():
-                per_profile.setdefault(pid, []).append(new)
+            for old, (new, pid) in copies.items():
+                per_profile.setdefault(pid, {})[old] = new
             mapped = {pid: dict(rec, marked=sorted(copies[i][0] for i in rec["marked"]
                                                    if i in copies))
                       for pid, rec in kept.items()}
-            profiles, moves = grounds(mapped, {k: sorted(v) for k, v in per_profile.items()})
+            profiles, moves = grounds(mapped, per_profile)
             pl = ds.GetLayerByName("interp_pieces")
             for piece_id, dz in moves.items():
                 for row in self._select(pl, f"id = {_q(piece_id)}"):

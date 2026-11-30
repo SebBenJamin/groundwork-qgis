@@ -1383,38 +1383,51 @@ class SectionDataProvider:
         return float(self._local_kind_surface(built.profile, built.datasets,
                                               self._placed_of(built)).shift)
 
-    def restore_interpretation(self, frozen_id: str) -> None:
+    def restore_interpretation(self, frozen_id: str) -> list[str]:
         """Start from the frozen version ``frozen_id`` (``store.restore_from``): its pieces
         replace the editable ones and each profile's remembered state becomes the one kept
         with it, in one transaction; its pieces drawn without heights keep their depth below
-        the local surface (moved by a reference height changed since). A version frozen
-        before this build kept none: the
-        profile's present remembered ground stays, and its restored pieces count as drawn
-        without heights exactly when the profile carries an older store's flag, or has no
-        remembered ground and no heights now (they can only have been drawn in depth)."""
+        the local surface (moved by a reference height changed since).
+
+        A version frozen before this build kept none. Then the profile's present remembered
+        ground stays, and a restored piece counts as drawn without heights exactly when the
+        profile carries an older store's flag, or has no remembered ground and no heights
+        now; never a piece with a point above the local surface (it cannot have been drawn
+        in depth), and none while a layer or file that may give the profile heights is
+        missing (no heights may only mean that). Returns the names of the profiles kept at
+        elevations for that reason, for the message bar."""
         profiles = self.store.profiles()
         kept = self.store.frozen_grounds(frozen_id)
-        drawn = {p.profile_id for p in self.store.pieces(frozen_id)}
-        fallback = {p.id: (p.metadata.get(INTERP_GROUND), False) for p in profiles}
+        frozen = self.store.pieces(frozen_id)
+        fallback = {p.id: (p.metadata.get(INTERP_GROUND), set()) for p in profiles}
+        unsure = []
         for profile in profiles:
-            if profile.id in kept or profile.id not in drawn:
+            mine = [q for q in frozen if q.profile_id == profile.id]
+            if profile.id in kept or not mine:
                 continue                        # kept with it, or nothing restored there
             meta = profile.metadata
             old = (meta.get(FROZEN_GROUNDS) or {}).get(frozen_id)
             if isinstance(old, dict):           # kept by a development build
-                fallback[profile.id] = (old.get("ground"), bool(old.get("local")))
+                fallback[profile.id] = (old.get("ground"), {q.id for q in mine}
+                                        if old.get("local") else set())
                 continue
             surface = self.surface(profile.id)
             local = surface is not None and surface.kind not in REAL_KINDS
-            fallback[profile.id] = (meta.get(INTERP_GROUND), bool(meta.get(LEGACY_LOCAL))
-                                    or (INTERP_GROUND not in meta and local))
+            if not (meta.get(LEGACY_LOCAL) or (INTERP_GROUND not in meta and local)):
+                continue
+            if self._heights_maybe_missing(profile.id):
+                unsure.append(profile.name or profile.id)
+                continue
+            line = self._local_line(profile.id)
+            below = {q.id for q in mine
+                     if all(z <= np.interp(s, *line) + 0.01 for s, z in q.vertices)}
+            fallback[profile.id] = (meta.get(INTERP_GROUND), below)
 
         def states(records: dict, copies: dict) -> tuple[list, dict]:
             """The profiles with their remembered state for the restored pieces, and how
             far each restored piece drawn without heights moves to stay at its depth below
             the local surface if the reference height changed since (``records``: profile
-            id -> kept state, ids mapped; ``copies``: profile id -> the ids of its restored
-            pieces)."""
+            id -> kept state, ids mapped; ``copies``: profile id -> {frozen id: copy id})."""
             moves = {}
             for profile in profiles:
                 rec = records.get(profile.id)
@@ -1427,14 +1440,34 @@ class SectionDataProvider:
                         moves.update({i: dz for i in rec["marked"]})
                 else:
                     ground, marked = fallback[profile.id]
+                    mine = copies.get(profile.id, {})
                     state = {INTERP_GROUND: ground,
-                             LOCAL_PIECE_IDS: copies.get(profile.id) if marked else None}
+                             LOCAL_PIECE_IDS: [mine[i] for i in marked if i in mine]}
                 put_ground_state(profile.metadata, ground_state(state))
             return profiles, moves
         shifts = {pid: self._local_shift(pid) for pid, rec in kept.items()
                   if rec["marked"] and pid in fallback}
-        self.store.restore_from(frozen_id, grounds=states)
+        self.store.restore_from(frozen_id, grounds=states, kept=kept)
         self.notify_changed()
+        return unsure
+
+    def _local_line(self, profile_id: str):
+        """The line of the profile's surface without real heights (``_local_kind_surface``)."""
+        built = self._build(profile_id)
+        return self._local_kind_surface(built.profile, built.datasets,
+                                        self._placed_of(built)).line
+
+    def _heights_maybe_missing(self, profile_id: str) -> bool:
+        """Whether a layer the last gather skipped, or a model file of the profile, is
+        missing just now: then "no heights" may only mean that."""
+        skipped = self.skipped_layers() if self.skipped_layers is not None else set()
+        if skipped:
+            return True
+        for d in self.store.datasets(profile_id):
+            if not is_fill_kind(d.kind) and d.source_path \
+                    and not os.path.exists(self.source_path(d)):
+                return True
+        return False
 
     def remember_ground_if_missing(self, profile_id: str) -> bool:
         """An older project (or a profile drawn on before this was kept): when the profile

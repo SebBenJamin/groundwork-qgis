@@ -48,6 +48,10 @@ TOOL_STOPPED = ("The ground line changed: choose Follow the New Ground Line or K
                 "in the Interpretation menu before drawing on.")
 #: what a store that cannot be read or written raises
 STORE_ERRORS = (OSError, ValueError, RuntimeError)
+#: messages shown as warnings in the message bar (the others are confirmations)
+WARNING_STARTS = ("The interpretation could not be saved", "The version could not be",
+                  "The current interpretation was frozen", "This piece keeps",
+                  "The ground line changed:", "The interpretation on ")
 TOOLS = (("pan", "Pan"), ("line", "Line"), ("polygon", "Polygon"), ("point", "Point"),
          ("edit", "Edit"), ("note", "Note"))
 #: QGIS theme icons of the row's buttons (the text is the fallback and the tooltip)
@@ -410,19 +414,21 @@ class InterpController(QObject):
             return
         if self.decide_ground() is None:        # the ground changed under it: cancelled
             return
-        try:
+        try:                                    # a tool event never raises
             store.ensure_interpretation()
             version = store.current_version()
-        except STORE_ERRORS as exc:             # a tool event never raises
+            dataset, dversion = self._based_on(profile_id)
+            points = clamp_to_surface(points, self.surface())
+            piece = normalise(InterpPiece(new_id(), version.id, "", profile_id, kind, points,
+                                          based_on_dataset=dataset,
+                                          based_on_version=dversion))
+            names = self._names_on_profile(store, version.id, profile_id)
+            types = type_suggestions(store.used_types())
+        except (*STORE_ERRORS, KeyError) as exc:
             self.notify(GROUND_FAILED.format(error=exc))
             return
-        dataset, dversion = self._based_on(profile_id)
-        points = clamp_to_surface(points, self.surface())
-        piece = normalise(InterpPiece(new_id(), version.id, "", profile_id, kind, points,
-                                      based_on_dataset=dataset, based_on_version=dversion))
         feature = InterpFeature(new_id(), version.id, author=current_author())
-        names = self._names_on_profile(store, version.id, profile_id)
-        edited = self.form_factory(feature, type_suggestions(store.used_types()), names)
+        edited = self.form_factory(feature, types, names)
         if edited is None:
             return
         if self.decide_ground() is None:        # changed while the form was open
@@ -431,7 +437,12 @@ class InterpController(QObject):
         piece.feature_id = edited.id
         # what is remembered goes with the step: whether the piece was drawn without heights,
         # and the ground the pieces hang on (undo and redo put both back exactly)
-        states = self._states(profile_id, piece, self._drawn_without_heights(profile_id))
+        try:
+            without = self._drawn_without_heights(profile_id)
+        except (*STORE_ERRORS, KeyError) as exc:
+            self.notify(GROUND_FAILED.format(error=exc))
+            return
+        states = self._states(profile_id, piece, without)
         if states is not None:
             self.undo.push("Add piece", (None, None, states[0]), (edited, piece, states[1]))
 
@@ -480,10 +491,15 @@ class InterpController(QObject):
         return new
 
     def delete_piece(self, piece) -> None:
-        self.dock.provider.store._writable(piece.version_id)
+        try:                                    # from a tool event: never raises
+            self.dock.provider.store._writable(piece.version_id)
+            feature = self._feature(piece)
+        except (*STORE_ERRORS, KeyError) as exc:
+            self.notify(GROUND_FAILED.format(error=exc))
+            return
         states = self._states(piece.profile_id, piece, None, deleting=True)
         if states is not None:
-            self.undo.push("Delete piece", (self._feature(piece), piece, states[0]),
+            self.undo.push("Delete piece", (feature, piece, states[0]),
                            (None, None, states[1]))
 
     def edit_refusal(self, piece) -> str | None:
@@ -650,7 +666,10 @@ class InterpController(QObject):
 
             from ..ids import NAME
             if iface is not None:
-                iface.messageBar().pushSuccess(NAME, text)
+                bar = iface.messageBar()
+                # what could not be done, or must be decided first, is a warning
+                (bar.pushWarning if text.startswith(WARNING_STARTS) else bar.pushSuccess)(
+                    NAME, text)
         except Exception:                       # no QGIS window (tests, a closed bar)
             pass
 

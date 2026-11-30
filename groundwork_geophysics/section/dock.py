@@ -53,6 +53,9 @@ SETTLED_ONE = "Interpretation on {profile} moved onto the real surface: 1 piece"
 SETTLE_FAILED = ("Could not move the interpretation on {profile} onto the real surface: "
                  "{error}. It is tried again when the section is refreshed.")
 REFERENCE_FAILED = "Could not save the reference height: {error}. Nothing was changed."
+REMEMBER_FAILED = ("Could not remember the ground line the interpretation on {profile} hangs "
+                   "on: {error}. Nothing was changed; it is tried again when the section is "
+                   "refreshed.")
 #: after the store was written, something that follows it failed
 NOT_REFRESHED = "Saved, but the view could not be refreshed: {error}"
 #: what a store write raises (GDAL: RuntimeError) when the file cannot be written
@@ -634,8 +637,9 @@ class SectionDock(QDockWidget):
                 try:                            # an older project: remembered silently
                     if self.provider.remember_ground_if_missing(profile.id):
                         self.interp.undo.clear()
-                except STORE_ERRORS:
-                    pass
+                except STORE_ERRORS as exc:     # nothing changed; tried again next time
+                    return REMEMBER_FAILED.format(profile=profile.name or profile.id,
+                                                  error=exc)
             return None
         name = profile.name or profile.id
         try:
@@ -699,7 +703,7 @@ class SectionDock(QDockWidget):
         return {"pieces": copy.deepcopy(pieces),
                 "ground": self.provider.interp_state(profile_id)}
 
-    def _apply_reference(self, state, _other) -> bool:
+    def _apply_reference(self, state, other) -> bool:
         """Apply one side of a reference-height step and zoom the open profile to its full
         extent: the first time the provider works it out (``set_reference_height``) and the
         result is kept in the step; an undo or a later redo puts the kept reference height,
@@ -713,15 +717,12 @@ class SectionDock(QDockWidget):
             if snap:
                 self.provider.write_interp_snapshot(profile_id, ref, snap["pieces"],
                                                     snap["ground"])
-            else:
+            else:                               # the first time: worked out, then kept
                 if ref is None:
-                    self.provider.set_reference_height(profile_id, None, None)
+                    dz = self.provider.set_reference_height(profile_id, None, None)
                 else:
-                    self.provider.set_reference_height(profile_id, ref["s"], ref["z"])
-                try:
-                    snap.update(self._reference_snapshot(profile_id))
-                except (*STORE_ERRORS, KeyError):
-                    snap.clear()                # unknown: worked out again next time
+                    dz = self.provider.set_reference_height(profile_id, ref["s"], ref["z"])
+                snap.update(_shifted_snapshot(other[2], dz))
             self._reload_interp_layers()
             if profile_id == self.current_profile_id():     # the data moved: keep them in view
                 self._refresh_now()
@@ -1471,3 +1472,19 @@ class SectionDock(QDockWidget):
         self.readout.setText(text)
         if self._profile is None:
             self.empty_hint.setText(HINT_NO_PROFILE_LINK if text == HINT_NO_PROFILE else text)
+
+
+def _shifted_snapshot(before: dict, dz: float) -> dict:
+    """A reference-height step's after side, from its before side: the pieces drawn without
+    heights moved up by ``dz`` exactly as ``store.shift_pieces`` moves them, the rest and
+    what is remembered as they were (``SectionDataProvider.set_reference_height``)."""
+    import copy
+
+    from .topography import marked_ids
+    pieces = copy.deepcopy(before["pieces"])
+    marked = marked_ids(before["ground"])
+    if dz != 0.0:
+        for p in pieces:
+            if p.id in marked:
+                p.vertices = [(float(s), float(float(z) + dz)) for s, z in p.vertices]
+    return {"pieces": pieces, "ground": copy.deepcopy(before["ground"])}

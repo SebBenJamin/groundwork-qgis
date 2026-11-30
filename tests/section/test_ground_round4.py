@@ -103,3 +103,147 @@ def test_m1_the_note_is_about_the_picks_at_elevations_only(drawn):  # noqa: F811
     ctl.follow_ground()
     z = _z(st, p.id)
     assert z[10] == pytest.approx(207.0) and z[80] == pytest.approx(212.0)
+
+
+# -- M-2: guards for a version frozen before this build --------------------------------------
+def _start(dock, vid):
+    vb = dock.interp.versions
+    vb.refresh()
+    vb.combo.setCurrentIndex(vb.combo.findData(vid))
+    vb.ask_restore = lambda: "replace"
+    vb.start_from()
+
+
+def _older_project_frozen(st, p, z):
+    """An older project's piece at ``z`` (no remembered ground), frozen as it froze then."""
+    from groundwork_geophysics.core.interpretation import InterpFeature, InterpPiece, new_id
+    st.ensure_interpretation()
+    v = st.current_version().id
+    f = InterpFeature(new_id(), v, type="clay", name="A")
+    st.save_feature(f)
+    st.save_piece(InterpPiece(new_id(), v, f.id, p.id, "line", [(20.0, z), (25.0, z)]))
+    return st.freeze_current("old")
+
+
+def test_m2_an_old_piece_above_the_local_line_is_restored_at_elevations(drawn):  # noqa: F811
+    st, p, dock, source, _told = drawn
+    kept = _take(dock, source)
+    frozen = _older_project_frozen(st, p, 205.0)             # cannot be in depth
+    _start(dock, frozen.id)
+    assert st.profile(p.id).metadata.get("local_piece_ids") is None
+    _give(dock, source, kept)
+    assert _z(st, p.id) == {20: 205.0}
+
+
+def test_m2_an_old_piece_below_the_local_line_is_restored_in_depth(drawn):  # noqa: F811
+    st, p, dock, source, _told = drawn
+    kept = _take(dock, source)
+    frozen = _older_project_frozen(st, p, -3.0)
+    _start(dock, frozen.id)
+    _give(dock, source, kept)
+    assert _z(st, p.id) == {20: pytest.approx(210.0)}
+
+
+def test_m2_a_missing_layer_is_not_no_heights(drawn):  # noqa: F811
+    st, p, dock, source, told = drawn
+    _take(dock, source)
+    frozen = _older_project_frozen(st, p, -3.0)
+    dock.provider.skipped_layers = lambda: {"pts"}             # the soundings layer is gone
+    _start(dock, frozen.id)
+    assert st.profile(p.id).metadata.get("local_piece_ids") is None
+    assert told[-1] == ("The interpretation on G is kept at its elevations: a layer or file "
+                        "that may give heights is missing just now.")
+
+
+# -- M-4: R5 leftovers -----------------------------------------------------------------------
+class _Bar:
+    def __init__(self):
+        self.pushed = []
+
+    def pushWarning(self, title, text):
+        self.pushed.append(("warning", text))
+
+    def pushSuccess(self, title, text):
+        self.pushed.append(("success", text))
+
+
+def test_m4_a_failure_shows_as_a_warning(drawn, monkeypatch):  # noqa: F811
+    import qgis.utils
+    from groundwork_geophysics.section.interp_controller import GROUND_FAILED, KEPT
+    _st, _p, dock, _source, _told = drawn
+    bar = _Bar()
+    monkeypatch.setattr(qgis.utils, "iface", type("I", (), {"messageBar": lambda self: bar})())
+    ctl = dock.interp
+    ctl._notify(GROUND_FAILED.format(error="disk full"))
+    ctl._notify(KEPT)
+    assert [k for k, _t in bar.pushed] == ["warning", "success"]
+
+
+def test_m4_a_delete_that_cannot_read_the_store_raises_nothing(drawn, monkeypatch):  # noqa: F811
+    st, p, dock, _source, told = drawn
+    ctl = dock.interp
+    _draw(ctl, [(20.0, 205.0), (25.0, 205.0)])
+    piece = _pieces(st, p.id)[0]
+
+    def broken(*_a, **_k):
+        raise OSError("disk gone")
+    monkeypatch.setattr(st, "features", broken)
+    ctl.delete_piece(piece)
+    monkeypatch.undo()
+    assert len(_pieces(st, p.id)) == 1 and "disk gone" in told[-1]
+
+
+def test_m4_a_failed_remembering_says_so(tmp_path, make_dock, store_with_model, monkeypatch):
+    from groundwork_geophysics.core.context import ContextItems
+    from groundwork_geophysics.core.interpretation import InterpFeature, InterpPiece, new_id
+    st, p, _ = store_with_model
+    st.ensure_interpretation()
+    v = st.current_version().id
+    f = InterpFeature(new_id(), v, type="clay", name="A")
+    st.save_feature(f)
+    st.save_piece(InterpPiece(new_id(), v, f.id, p.id, "line", [(10.0, 98.0), (20.0, 98.0)]))
+    dock = make_dock(st)
+    dock.provider.context_source = lambda profile: ContextItems()
+
+    def broken(*_a, **_k):
+        raise RuntimeError("attempt to write a readonly database")
+    monkeypatch.setattr(st, "_tx", broken)
+    dock.open_profile(p.id)
+    assert "readonly" in dock.readout.text() and "Nothing was changed" in dock.readout.text()
+
+
+def test_m4_a_reference_height_redo_puts_back_its_snapshot(drawn, monkeypatch):  # noqa: F811
+    st, p, dock, source, _told = drawn
+    ctl = dock.interp
+    _take(dock, source)
+    _draw(ctl, [(20.0, -3.0), (25.0, -3.0)])
+    dock.set_reference_height(20.0, 50.0)
+    assert _z(st, p.id) == {20: pytest.approx(47.0)}
+    stack = ctl.undo.stack
+    stack.undo()
+    monkeypatch.setattr(dock.provider, "set_reference_height",
+                        lambda *a: pytest.fail("worked out again"))
+    stack.redo()
+    assert _z(st, p.id) == {20: pytest.approx(47.0)}
+    assert st.profile(p.id).metadata["reference_height"] == {"s": 20.0, "z": 50.0}
+
+
+def test_m4_freeze_then_a_failed_restore_says_what_happened(drawn, monkeypatch):  # noqa: F811
+    st, p, dock, _source, told = drawn
+    ctl, vb = dock.interp, dock.interp.versions
+    _draw(ctl, [(20.0, 205.0), (25.0, 205.0)])
+    vb.ask_name = lambda title: "R1"
+    vb.freeze()
+    frozen = next(v for v in st.versions() if v.frozen)
+    vb.combo.setCurrentIndex(vb.combo.findData(frozen.id))
+    vb.ask_restore = lambda: "freeze"
+    vb.ask_name = lambda title: "Before"
+    real = st.restore_from
+
+    def failing(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(st, "restore_from", failing)
+    vb.start_from()                                            # raises nothing
+    monkeypatch.setattr(st, "restore_from", real)
+    assert told[-1].startswith("The current interpretation was frozen as “Before”")
+    assert len([v for v in st.versions() if v.frozen]) == 2
