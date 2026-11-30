@@ -494,6 +494,8 @@ class InterpController(QObject):
         try:                                    # from a tool event: never raises
             self.dock.provider.store._writable(piece.version_id)
             feature = self._feature(piece)
+        except PermissionError:                 # a frozen version: never offered, refused
+            raise
         except (*STORE_ERRORS, KeyError) as exc:
             self.notify(GROUND_FAILED.format(error=exc))
             return
