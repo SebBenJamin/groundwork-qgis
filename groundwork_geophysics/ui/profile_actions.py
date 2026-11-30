@@ -22,11 +22,11 @@ def move_message(name: str, counts: dict) -> str:
             + _many(counts.get("notes", 0), "field note", "field notes") + ".")
     said = []
     if removed:
-        said.append(_many(removed, "interpretation piece lies", "interpretation pieces lie")
-                    + " beyond the new line and will be deleted")
+        said.append(_many(removed, "interpretation piece does", "interpretation pieces do")
+                    + " not lie along the new line and will be deleted")
     if cut:
         said.append(_many(cut, "piece reaches", "pieces reach")
-                    + " over one of its ends and will be cut there")
+                    + " past the new line and will be cut to it")
     paragraphs = ["; ".join(said) + "."] if said else []
     said = []
     if to_end:
@@ -34,7 +34,7 @@ def move_message(name: str, counts: dict) -> str:
                     + " beyond the new line and will be placed at its end")
     if shortened:
         said.append(_many(shortened, "field note reaches", "field notes reach")
-                    + " over one of its ends and will be shortened to it")
+                    + " past the new line and will be shortened to it")
     if said:
         paragraphs.append("; ".join(said) + ".")
     last = "Delivered interpretation versions keep their old positions."
