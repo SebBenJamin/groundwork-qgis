@@ -7,22 +7,40 @@ RENAME_TEXT = "Profile Properties…"
 DELETE_TEXT = "Delete Profile…"
 
 
+def _many(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
 def move_message(name: str, counts: dict) -> str:
+    """The move-line question: what moves with the line and, only when the new line does not
+    reach everything on it, what happens to what lies beyond (``ProjectStore.line_cut_counts``)."""
     removed, cut = counts.get("removed", 0), counts.get("cut", 0)
+    to_end, shortened = counts.get("notes_to_end", 0), counts.get("notes_shortened", 0)
     text = (f"Move the line of profile “{name}” to the surveyed points? Moved with it: "
-            f"{counts.get('pieces', 0) - removed} interpretation piece(s), "
-            f"{counts.get('notes', 0)} field note(s).")
-    if removed or cut:
-        said = []
-        if removed:
-            said.append(f"{removed} interpretation piece{'s lie' if removed != 1 else ' lies'} "
-                        "wholly beyond it and will be deleted")
-        if cut:
-            said.append(f"{cut} piece{'s reach' if cut != 1 else ' reaches'} over one of its "
-                        "ends and will be cut there")
-        return (text + "\n\nThe new line is shorter: " + "; ".join(said) + ".\n\n"
-                "Delivered interpretation versions keep their old positions.")
-    return text + " Delivered interpretation versions keep their old positions."
+            + _many(counts.get("pieces", 0) - removed, "interpretation piece",
+                    "interpretation pieces") + ", "
+            + _many(counts.get("notes", 0), "field note", "field notes") + ".")
+    said = []
+    if removed:
+        said.append(_many(removed, "interpretation piece lies", "interpretation pieces lie")
+                    + " beyond the new line and will be deleted")
+    if cut:
+        said.append(_many(cut, "piece reaches", "pieces reach")
+                    + " over one of its ends and will be cut there")
+    paragraphs = ["; ".join(said) + "."] if said else []
+    said = []
+    if to_end:
+        said.append(_many(to_end, "field note lies", "field notes lie")
+                    + " beyond the new line and will be placed at its end")
+    if shortened:
+        said.append(_many(shortened, "field note reaches", "field notes reach")
+                    + " over one of its ends and will be shortened to it")
+    if said:
+        paragraphs.append("; ".join(said) + ".")
+    last = "Delivered interpretation versions keep their old positions."
+    if not paragraphs:
+        return text + " " + last
+    return "\n\n".join([text, *paragraphs, last])
 
 
 def confirm_move(parent, name: str, counts: dict) -> bool:
