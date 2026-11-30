@@ -25,7 +25,8 @@ Open the profile in the section panel and choose **Profile Properties…**.
 
 When the line moves:
 
-- field notes and the current interpretation follow by map position;
+- field notes and the current interpretation follow by map position, the interpretation with
+  the ground line it hangs on;
 - frozen interpretation versions keep their stored positions;
 - the models keep their place on the map;
 - what lies past the ends of the old line (interpretation drawn over a model's padding, a note range) keeps its distance beyond the ends of the new one.

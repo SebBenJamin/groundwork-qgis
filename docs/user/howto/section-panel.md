@@ -77,6 +77,11 @@ show with an **Open in borehole viewer** link.
 
 - **Stations**: the heights of the electrodes or geophones;
 - **DEM**: the elevation model chosen in **Context Layers… → Band and DEM**;
+- **Model top** shows (and cannot be chosen) when the ground is the top edge of the first model
+  with real elevations;
+- **Soundings** shows (and cannot be chosen) when the ground is the line through the
+  elevations of the profile's soundings; see
+  [Soundings](soundings.md#the-ground-line-from-soundings);
 - **Local** shows (and cannot be chosen) when the profile has no heights at all: the section is
   drawn in depth below its surface. **Reference Height…** next to it lifts it to real heights;
   see [Reference height](reference-height.md).
@@ -89,6 +94,11 @@ On the right, **Layers** lists the models on the profile, the top one drawn on t
 - the slider sets its opacity;
 - the colour button opens **Display…**.
 
+With no model on the profile but boreholes or soundings shown, the list says *No datasets on
+this profile. Soundings and boreholes shown here come from Context Layers.* Under the list,
+**Fill Between Soundings** shows while the profile shows two or more soundings of a set
+without a fill (see [Soundings](soundings.md#fill-between-soundings)).
+
 Right-click a model for **Display…**, **[Dataset info…](dataset-info.md)**, **Apply Style to
 All Sections** and **Remove from profile…**. Removing takes the model off the profile; the file
 stays where it is.
@@ -100,7 +110,7 @@ opacity, shown or hidden) is saved with the QGIS project and is there again when
 this model's look: an ERT model's style goes to the other ERT models only, never to a refraction
 model, and only to models in the same unit. Whether each model is shown stays as it is. With
 one colour range on every line, the same colour means the same value everywhere. **Ctrl+Z** in
-the panel takes it back in one step.
+the panel takes it back in one step. A soundings fill keeps its own **Fill gaps up to**.
 
 ## How a model is drawn
 

@@ -7,23 +7,25 @@ The data are not in the repository and must be downloaded first: the U.S. Geolog
 data release of the Edwards Air Force Research Laboratory site,
 https://doi.org/10.5066/P9ZGZTA4 (public domain), its TEM output. Unpack its
 model files to ``.cache/soundings/edwards/`` (git-ignored) so that the folders
-``output/TEM_output/Line2``, ``Line4`` and ``Line5`` hold the ``*_SMOOTH_inv.xyz`` files and
-their ``.csv`` twins.
+``output/TEM_output/Line2``, ``Line4`` and ``Line5`` hold the ``*_SMOOTH_inv.xyz`` files.
 
 The script does what the how-to says, in a new Groundwork project in a temporary folder (the
 downloaded files are only read): Context Layers… › Soundings › Import Soundings… with every
-``.xyz`` file (one of them is not read: its data row is one value short) and the ``.csv`` twin
-of that one, each line's files in their order along the line, positions from the files and a
-profile for each line; then Fill Between Soundings on every line. ``--keep DIR`` also saves
-that project to DIR (a new folder) to look at later; ``--no-pictures`` writes no picture.
+``.xyz`` file of the three lines picked in one go (one of them is not read: its data row is
+one value short), positions from the files and a profile for each line; then a profile drawn
+by hand along line 5 in place of the import's, and Fill Between Soundings on the import's
+other lines. ``--keep DIR`` also saves that project to DIR (a new folder) to look at later;
+``--no-pictures`` writes no picture.
 
 Writes to ``out_dir`` (default docs/images/howto):
 
 - ``soundings-import.png``: Import Soundings with the Edwards files, just before Import;
 - ``context-layers-soundings.png``: the Soundings tab with the imported entry, its fields
   numbered (``ENTRY_PARTS``);
-- ``soundings-section.jpg``: four TEM columns of one line with their names, coloured by the
+- ``soundings-section.jpg``: six TEM columns of one line with their names, coloured by the
   layer table's style (no fill yet);
+- ``soundings-ground.jpg``: the profile drawn by hand, its ground line from the soundings'
+  elevations ("Soundings" in the Topography box);
 - ``soundings-fill.jpg``: the whole line with Fill Between Soundings, the depth of
   investigation marked;
 - ``soundings-viewer.png``: the borehole viewer on that line in even spacing, with the
@@ -48,7 +50,6 @@ sys.path.insert(0, str(REPO / ".testlibs"))
 
 DATA = REPO / ".cache" / "soundings" / "edwards" / "output" / "TEM_output"
 LINES = ("Line2", "Line4", "Line5")
-SHORT_ROW = "L2-40-3_Project59_SMOOTH_inv"      # its .xyz row is one value short: the .csv reads
 CRS = "EPSG:32611"
 STORE = "edwards_groundwork.gpkg"
 PROJECT = "edwards_project.qgz"
@@ -58,54 +59,28 @@ LIST_WIDTH = 300            # px: the panel's Layers list (empty but for the fil
 FILL_LIST_WIDTH = 430       # the fill's name and colour scale in full
 JPEG_QUALITY = 84
 #: views of SHOWN_LINE: from s, to s, top of the view (m above sea level), depth shown; the
-#: columns closer up, so that their names find room above them
-COLUMNS_VIEW = (-60.0, 245.0, 785.0, 230.0)
-FILL_VIEW = (-30.0, 740.0, 790.0, 250.0)
+#: columns of the line's far half closer up, so that their names find room above them; the
+#: fill with room for the outer names (beyond the outermost soundings, the profile's stations,
+#: the fill is veiled as any model beyond the stations)
+COLUMNS_VIEW = (290.0, 755.0, 775.0, 230.0)
+FILL_VIEW = (-55.0, 765.0, 790.0, 250.0)
+#: the import dialog widened to its largest first width, so the file names show whole
+IMPORT_WIDTH = 1000
+#: a profile drawn by hand along this line (its own profile from the import removed first):
+#: no stations, so the soundings' elevations give its ground line
+DRAWN_LINE, DRAWN_NAME, DRAWN_FROM = "TEM line 5", "Line 5 drawn", "Line5"
+DRAWN_VIEW = (-20.0, 660.0, 770.0, 215.0)
 TAB_WIDTH = 820
 #: the Soundings tab's entry fields in marker order (attribute names of the entry)
 ENTRY_PARTS = ("layer_combo", "elevation_combo", "doi_combo", "log_combo", "method_combo",
                "distance_spin", "colour_combo", "draw_combo")
-VIEWER = (1250, 640)
-
-
-def along_the_line(paths: list[Path]) -> list[Path]:
-    """``paths`` (one sounding each) in their order along the line, west to east: a profile
-    made for the line goes through its soundings in the order of the files."""
-    import numpy as np
-
-    from groundwork_geophysics.ui.soundings_import import read_all
-    xy = []
-    for path in paths:
-        (s,) = read_all([path]).soundings
-        xy.append((s.x, s.y))
-    xy = np.asarray(xy, dtype=float)
-    centred = xy - xy.mean(axis=0)
-    axis = np.linalg.svd(centred, full_matrices=False)[2][0]
-    if axis[0] < 0:
-        axis = -axis
-    return [paths[i] for i in np.argsort(centred @ axis, kind="stable")]
-
-
-def files() -> list[Path]:
-    """Every model file of the three lines, each line's in its order along the line: the
-    .xyz files, and for the one .xyz that cannot be read its .csv twin."""
-    out = []
-    for line in LINES:
-        found = [p if p.stem != SHORT_ROW else p.with_suffix(".csv")
-                 for p in sorted((DATA / line).glob("*_SMOOTH_inv.xyz"))]
-        out += along_the_line(found)
-    return out
+VIEWER = (1480, 640)
 
 
 def picked() -> list[Path]:
-    """The files as they are picked: every .xyz, the unreadable one too, then its .csv twin
-    added at its place (Add… in the dialog)."""
-    out = []
-    for path in files():
-        if path.stem == SHORT_ROW:
-            out.append(path.with_suffix(".xyz"))
-        out.append(path)
-    return out
+    """The files as a user picks them: every .xyz of the three lines in one go, in the file
+    dialog's (alphabetical) order. The import orders each line's soundings along the line."""
+    return sorted(p for line in LINES for p in (DATA / line).glob("*_SMOOTH_inv.xyz"))
 
 
 def header_words(paths) -> list[str]:
@@ -171,6 +146,8 @@ def import_edwards(app, plugin, out_dir: Path | None, private: list[str]):
         taken["summary"] = dialog.summary.text()
         taken["notes"] = dialog.notes.toPlainText()
         if out_dir is not None:
+            dialog.resize(IMPORT_WIDTH, dialog.height())
+            settle(app)
             rd.check_no_private_path(dialog, private)
             if dialog.scroll.verticalScrollBar().maximum() > 0:
                 raise RuntimeError("the import dialog scrolls: parts would be cut off")
@@ -241,8 +218,49 @@ def viewer_picture(app, plugin, out: Path, private: list[str]) -> None:
     (curve,) = viewer._curve_checks.values()     # the soundings' resistivity curve
     curve.setChecked(True)
     settle(app, 20)
+    viewer._redraw()                             # Fit: the columns are wider with the curve
+    settle(app, 20)
     rd.check_no_private_path(viewer, private)
     save(viewer, out)
+
+
+def drawn_profile(app, plugin, out: Path | None) -> None:
+    """The import's profile of ``DRAWN_LINE`` removed, and a profile drawn by hand from two
+    points along that line, a little beyond its outermost soundings: without stations or an
+    elevation model, its ground line comes from the soundings' elevations."""
+    import uuid
+
+    import numpy as np
+    from qgis.core import QgsProject
+    from render_demo_section import wait_idle
+
+    from groundwork_geophysics.core.model import Profile
+    from groundwork_geophysics.ui import profile_actions
+    from groundwork_geophysics.ui.project_actions import refresh_layers
+    from groundwork_geophysics.ui.soundings_import import read_all
+    store, dock = plugin.store, plugin.dock
+    old = next(p for p in store.profiles() if p.name == DRAWN_LINE)
+    confirm, profile_actions.confirm_delete = profile_actions.confirm_delete, lambda *a: True
+    try:
+        plugin.delete_profile(old.id)
+    finally:
+        profile_actions.confirm_delete = confirm
+    got = read_all(sorted((DATA / DRAWN_FROM).glob("*_SMOOTH_inv.xyz"))).soundings
+    xy = np.array([(s.x, s.y) for s in got], dtype=float)
+    centre = xy.mean(axis=0)
+    axis = np.linalg.svd(xy - centre, full_matrices=False)[2][0]
+    along = (xy - centre) @ axis
+    ends = centre + np.outer([along.min() - 15.0, along.max() + 15.0], axis)
+    profile = Profile(uuid.uuid4().hex, DRAWN_NAME, ends, CRS)
+    store.save_profile(profile)
+    refresh_layers(store, QgsProject.instance())
+    plugin.provider.notify_changed()
+    dock._fill_combo()
+    dock.open_profile(profile.id)
+    wait_idle(app, dock, timeout_s=300)
+    print("drawn profile:", dock.topo_combo.currentText(), "|", " · ".join(dock._info_parts))
+    if out is not None:
+        save_section(app, dock, out, DRAWN_VIEW)
 
 
 def render(folder: Path, out_dir: Path | None, keep: Path | None) -> None:
@@ -277,8 +295,9 @@ def render(folder: Path, out_dir: Path | None, keep: Path | None) -> None:
         wait_idle(app, dock, timeout_s=300)
         if out_dir is not None:
             save_section(app, dock, out_dir / "soundings-section.jpg", COLUMNS_VIEW)
+        drawn_profile(app, plugin, None if out_dir is None else out_dir / "soundings-ground.jpg")
         layer_id = result.setting.layer_id
-        for name in sorted(profiles):
+        for name in sorted(set(profiles) - {DRAWN_LINE}):
             dock.open_profile(profiles[name])
             wait_idle(app, dock, timeout_s=300)
             dock.add_fill(layer_id)

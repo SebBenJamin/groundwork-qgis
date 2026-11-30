@@ -74,6 +74,7 @@ are read, also wrapped files; LAS 3.0 and logs indexed by time are refused with 
 - **Even** spacing moves the columns closer together until they fit the window. When they still do not fit, the line under the view counts the ones out of sight, e.g. "4 more boreholes to the right (drag to see them)".
 - **Layer text** in thin layers is spread apart, with a short line to its layer; in a column too short for all of it, the thinnest layers' text is left out (hover over the column to read it). The section draws layer text the same way.
 - Column labels that find no room are named under the view: "Labels left out: RK11, RK13".
+- At true distance, columns that overlap are said under the view: "Columns overlap at true distance: choose Spacing › Even."
 
 **How they look is set in the borehole viewer**, and the section follows:
 
@@ -83,7 +84,7 @@ are read, also wrapped files; LAS 3.0 and logs indexed by time are refused with 
 
 ## Styling
 
-- **Borehole Style…**, in Context Layers… or in the borehole viewer, opens QGIS's own style editor.
+- **Borehole Style…**, in Context Layers… or in the borehole viewer, opens QGIS's own style editor. (On a profile with soundings only, the viewer's button reads **Soundings Style…**.)
   - **Categorized** on `lithology`, then **Classify**, gives one class per value.
   - **Patterns…** (button in the same window) gives every class a colour and an FGDC lithology pattern in one table.
     - Type in a pattern box to search, e.g. "sand" or "607".

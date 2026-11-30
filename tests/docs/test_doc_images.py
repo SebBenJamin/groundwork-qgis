@@ -253,7 +253,7 @@ def _sounding_pictures():
     import render_sounding_pictures as r
     return (("soundings-fill.jpg", ()), ("soundings-import.png", ()),
             ("context-layers-soundings.png", r.ENTRY_PARTS), ("soundings-section.jpg", ()),
-            ("soundings-viewer.png", ()))
+            ("soundings-ground.jpg", ()), ("soundings-viewer.png", ()))
 
 
 def test_sounding_pictures_are_shown_with_their_legends():

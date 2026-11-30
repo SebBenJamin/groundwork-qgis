@@ -130,8 +130,8 @@ Delimiter, header lines, column names and decimal comma are detected or set by y
 
 **Groundwork → Context Layers… → Soundings → Import Soundings…** reads the layer models of TEM
 and VES soundings. The format is recognised by the content; a table that is not recognised
-gets its columns from you. Add Data does not read these files: given one, it says where to
-import it. How the soundings are used is in [Soundings](../howto/soundings.md).
+gets its columns from you. Add Data does not read these files: given one or several, it
+names them and says where to import them. How the soundings are used is in [Soundings](../howto/soundings.md).
 
 | Format | Typical file | Method | Positions |
 |---|---|---|---|
@@ -141,7 +141,8 @@ import it. How the soundings are used is in [Soundings](../howto/soundings.md).
 | [Table of sounding layers](#table-of-sounding-layers) | `*.csv`, `*.txt` | you choose | columns you assign, or a point layer |
 
 In every format a sounding is left out, with its reason in the import's list, when it has no
-layers, a missing resistivity, a resistivity of zero or less, or depths that do not increase.
+layers, a missing resistivity, a resistivity of zero or less, depths that do not increase, or
+a first layer that does not start at the top.
 A file whose layout does not fit is refused with a message naming it.
 
 ### Aarhus Workbench / SPIA model
@@ -156,15 +157,17 @@ A file whose layout does not fit is refused with a message naming it.
   resistivity.
 - Of the two depths of investigation, `DOI_STANDARD` is the one used; `DOI_CONSERVATIVE` is
   kept but not used.
-- The comma-separated twin (the column line first, no header block) is read the same way.
-  It names no coordinate system: choose it in the import.
+- The comma-separated twin (the column line first, no header block) is read the same way,
+  also with conductivity only. It names no coordinate system and no method: choose them in
+  the import.
 - Uncertainty columns (`…STD…`) are not read. A row with fewer values than the column
   line names is left out, with its reason.
 
 ### IPI2Win result
 
-- The `.res` file IPI2Win writes for one sounding: a title, the array, the point name, the
-  number of layers with the fit error, a line of resistivities and a line of thicknesses.
+- The `.res` file IPI2Win writes for one sounding: a title, the array, a count line (`1`),
+  the point name, the number of layers with the fit error, a line of resistivities and a line
+  of thicknesses.
 - No position is in the file: the positions come from a point layer, matched by name.
 - Written and checked against one real set of files; a variant it does not know is refused.
 
@@ -179,7 +182,9 @@ A file whose layout does not fit is refused with a message naming it.
 
 ### Table of sounding layers
 
-Any table of numbers, with the columns you assign under **Assign Columns…**:
+Any table of numbers, with the columns you assign under **Assign Columns…**. It shows the
+first rows and proposes the columns from their names, in English or German (`Widerstand`,
+`Mächtigkeit`, `Tiefe bis`, `Rechtswert`):
 
 - **One row per layer**: Sounding (a new sounding starts each time it changes), Resistivity,
   and Thickness, Top depth or Bottom depth; optionally Easting, Northing and Ground elevation.
