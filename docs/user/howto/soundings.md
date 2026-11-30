@@ -176,7 +176,8 @@ its neighbour.
   neighbour and are not drawn; zoom in to see each.*
 - A name shows when half of it fits between its column and the next one, and only inside
   the frame: a name that would reach over a side of the section is left out, and under a low
-  top it comes down just under the frame. Otherwise it is left out (two soundings at one
+  top it comes down just under the frame (on a section without a band or field-note lanes).
+  Otherwise it is left out (two soundings at one
   place usually show none). The mouse still names each sounding.
 
 ### Colours
@@ -224,9 +225,9 @@ The column's menu opens with the **Pan**, **Point** and **Note** tools.
 
 A profile's ground line comes from the first of these it has:
 
-1. station heights (a profile made for a line by the import has them, copied from its
-   soundings at import), or the elevation model of **Context Layers…** when **Topography**
-   is set to **DEM**;
+1. station heights (a profile made for a line by the import, with elevations from the files
+   or the layer's field, has them, copied from its soundings at import), or the elevation
+   model of **Context Layers…** when **Topography** is set to **DEM**;
 2. the elevation model, when the stations have no heights;
 3. the top of a model with real elevations;
 4. the elevations of the soundings near it (from the files or from the point layer's
@@ -234,9 +235,11 @@ A profile's ground line comes from the first of these it has:
 5. else the top of a local-height model, or a flat line: a
    [local section](#a-profile-without-heights).
 
-On a profile made by the import, the ground line is its station heights, copied from the
-soundings at import: correcting a sounding's elevation later moves its column, not the ground
-line. The same holds wherever stations or an elevation model give the ground.
+On a profile made by the import with **Ground elevation** from the files or the layer's
+field, the ground line is its station heights, copied from the soundings at import. There, and
+wherever the ground does not come from the soundings (**Topography** does not show
+**Soundings**), correcting a sounding's elevation later moves its column, not the ground
+line.
 
 ![A profile drawn by hand along Edwards line 5, without stations or an elevation model: Topography shows Soundings, the ground line runs through the soundings' elevations, and the line under the section says it comes from 9 soundings](../../images/howto/soundings-ground.jpg)
 
@@ -311,11 +314,12 @@ screen.
 *Data: U.S. Geological Survey, https://doi.org/10.5066/P9ZGZTA4, public domain.*
 
 - **Show › Soundings** switches them on and off; **Show › Hidden soundings** (**Hidden
-  boreholes and soundings** when the profile has both) the ones hidden in the section, which are drawn faded, as hidden boreholes are.
+  boreholes and soundings** when the profile has both) the ones hidden in the section, which
+  are drawn faded, as hidden boreholes are.
 - Tick **Resistivity Ω·m** under **Curves** for each sounding's resistivity as a step curve,
   logarithmic by default. **Curve Style…** styles it like any curve. As for boreholes, what
   you tick here is drawn on the section too. After such a change the view fits again, unless
-  you zoomed or panned it.
+  you zoomed or panned it since the last **Fit**.
 - On a profile with soundings only, the style button reads **Soundings Style…**.
 - Names that do not fit side by side stand in two rows; a name that still finds no room is
   named under the view. At true distance, columns that overlap are said under the view:

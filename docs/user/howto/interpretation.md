@@ -125,10 +125,11 @@ follow) or a surveyed level (it should stay):
 - **Interpretation → Keep Elevations** leaves every piece where it is and takes the new ground
   line as the one the interpretation hangs on: *The interpretation keeps its elevations.*
 
-On a profile made by Import Soundings…, the ground line is its station heights, copied from
-the soundings at import. There, and wherever stations or an elevation model give the ground,
-correcting a sounding's elevation later moves its column, not the ground line: no note
-appears and nothing needs deciding.
+On a profile made by Import Soundings… with **Ground elevation** from the files or the
+layer's field, the ground line is its station heights, copied from the soundings at import.
+There, and wherever the ground does not come from the soundings (**Topography** does not show
+**Soundings**), correcting a sounding's elevation later moves its column, not the ground
+line: no note appears and nothing needs deciding.
 
 Both are greyed while the ground line has not changed. Each is one step: **Ctrl+Z** undoes it.
 Frozen versions never change.
@@ -150,9 +151,10 @@ More rules:
   keeps the elevations it was drawn at until the profile has heights again.
 - **Reference Height…** moves only what was drawn on the profile while it had no heights;
   interpretation stored at elevations keeps them. **Ctrl+Z** undoes it exactly.
-- Moving, extending, shortening or reversing a profile's line
-  ([Profile Properties…](placement.md#adding-surveyed-positions-later)) keeps the
-  interpretation and the ground line it hangs on together.
+- Moving a profile's line to surveyed points
+  ([Profile Properties…](placement.md#adding-surveyed-positions-later)), also when the new
+  line is longer, shorter or runs the other way, keeps the interpretation and the ground line
+  it hangs on together.
 - **Freeze…** keeps the ground line a version's interpretation hangs on, and which of its
   pieces were drawn without heights; **Start from This Version** brings both back.
 - When a step cannot be saved (a file that cannot be written), nothing changes and the
