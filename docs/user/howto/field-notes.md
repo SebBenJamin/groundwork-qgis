@@ -21,7 +21,7 @@ Field notes are what the crew experienced along the line: "electrodes 23–28 di
 
 **Show Field Notes**, in the same menu, switches all notes off or on in the panel.
 
-On the section, a note at one place shows as an orange mark down to the ground; a stretch as a bar in its own lane just above the ground (overlapping stretches get separate lanes). Each has a label with the first line of its text. The full text is shown when you hover or click. A stretch that runs past the ends of the profile is cut to the profile, and the note says so.
+On the section, a note at one place shows as an orange mark down to the ground; a stretch as a bar in its own lane just above the ground (overlapping stretches get separate lanes). Each has a label with the first line of its text. The full text is shown when you hover or click. A stretch you add or re-place past the ends of the profile is cut to the profile, and the dialog says so.
 
 **On the map**, the layers "Field notes" and "Field notes (stretches)" in the Groundwork group show the notes. They are read-only and are updated when you change a note. They are added to the project as soon as it has notes.
 
