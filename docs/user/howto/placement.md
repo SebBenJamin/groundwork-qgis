@@ -25,13 +25,17 @@ Open the profile in the section panel and choose **Profile Properties…**.
 
 When the line moves:
 
-- field notes and the current interpretation follow by map position, the interpretation with
-  the ground line it hangs on;
+- the current interpretation follows by map position, with the ground line it hangs on;
+- field notes keep their place; a note that then lies beyond the new line is kept unchanged,
+  not shown on the section, plates or readout, and listed greyed in **Field Notes…**; a note
+  reaching over an end shows the part on the line;
 - frozen interpretation versions keep their stored positions;
 - the models keep their place on the map;
-- what lies past an end of the old line (interpretation drawn over a model's padding, a note range) keeps its distance beyond that end of the new one;
-- where the new line is shorter or runs elsewhere, the confirmation says first what happens: interpretation pieces that do not lie along the new line are deleted, pieces reaching past it are cut to it, field notes beyond it are placed at its end and notes reaching past it are shortened to it. For example: "1 interpretation piece does not lie along the new line and will be deleted; 2 pieces reach past the new line and will be cut to it." **Cancel** changes nothing; frozen versions keep their pieces as they were;
+- interpretation past an end of the old line (drawn over a model's padding) keeps its distance beyond that end of the new one;
+- where the new line is shorter or runs elsewhere, the confirmation says first what happens, e.g. "1 interpretation piece does not lie along the new line and will be deleted; 2 pieces reach past the new line and will be cut to it." and "1 field note lies beyond the new line; it is kept and not shown on this profile." **Cancel** changes nothing; frozen versions are not cut;
 - a reference height beyond the new line moves to its end, and the interpretation stays where it is.
+
+On a line moved along the same direction (shortened, extended, reversed), a note comes back to its place when the line reaches it again; on a turned or bent line it goes with the line like everything else and may not return exactly.
 
 Profile Properties… replaces Rename Profile….
 

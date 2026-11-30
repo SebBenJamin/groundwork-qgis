@@ -2,6 +2,12 @@
 
 What to do when something doesn't look right.
 
+## When the plugin does not load
+
+| What you see | Usual cause | Fix |
+|---|---|---|
+| "Couldn't load plugin 'groundwork-qgis-…'" with "No module named 'groundwork-qgis-0'" | The release's “Source code (zip)” was installed, not the plugin zip; or QGIS is older than 4.2 | Uninstall that entry (or delete the `groundwork-qgis-…` folder in your QGIS profile's `python/plugins`), then install `groundwork_geophysics-<version>.zip` from the release's **Assets**. Groundwork needs QGIS 4.2 or newer |
+
 ## When the section panel is empty
 
 | What you see | Usual cause | Fix |

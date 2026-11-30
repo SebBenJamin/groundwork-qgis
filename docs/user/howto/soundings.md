@@ -169,8 +169,9 @@ its neighbour.
 - Two soundings a few centimetres apart (a repeat, or two soundings at one place) stand side
   by side as two half columns in one frame, with a line between them; each keeps its own
   layers and depth. In the picture at the top, the two soundings at 83 m.
-- On a long line the columns get narrower. A column narrowed by its neighbours has no
-  outline, so a towed line reads as one band, framed along its outer edge.
+- On a long line the columns get narrower. Touching columns get a line between them only
+  while both are wide enough (a pair at the default width keeps it); zoomed out, a towed line
+  reads as one band, framed along its outer edge.
 - Zoomed out so far that a sounding has no pixel of its own, it is not drawn, and the line
   under the section counts them, e.g. *Zoomed out: 1 of 154 soundings share a pixel with a
   neighbour and are not drawn; zoom in to see each.*

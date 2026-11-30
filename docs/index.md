@@ -13,9 +13,10 @@ sections and ground-penetrating radar (GPR).
 
 ## Get started
 
-1. **Install** QGIS 4.2 or newer.
+1. **Install** QGIS 4.2 or newer (QGIS 3 is not supported).
 2. **Download** `groundwork_geophysics-<version>.zip` from the
-   [latest release](https://github.com/SebBenJamin/groundwork-qgis/releases/latest).
+   [latest release](https://github.com/SebBenJamin/groundwork-qgis/releases/latest), under
+   **Assets** (not “Source code (zip)”).
 3. In QGIS choose **Plugins → Manage and Install Plugins… → Install from ZIP**, pick the zip
    and click **Install Plugin**. A **Groundwork** menu appears.
    (German QGIS: **Erweiterungen → Erweiterungen verwalten und installieren… → Aus ZIP

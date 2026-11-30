@@ -13,7 +13,9 @@ Field notes are what the crew experienced along the line: "electrodes 23–28 di
 
 **The Field notes list** is in the section's Interpretation menu, under **Field Notes…**. There you can:
 
-- see every note of the profile, in chainage order;
+- see every note of the profile, in chainage order; a note beyond the profile's line (after
+  a line move) is greyed and marked "(beyond the line – not shown on the section)", and can
+  still be edited or deleted;
 - edit, hide or delete notes;
 - add a note by electrode numbers, e.g. from 23 to 28. The plugin works out the chainage from the station set.
 
