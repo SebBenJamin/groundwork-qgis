@@ -154,7 +154,9 @@ More rules:
 - Moving a profile's line to surveyed points
   ([Profile Properties…](placement.md#adding-surveyed-positions-later)), also when the new
   line is longer, shorter or runs the other way, keeps the interpretation and the ground line
-  it hangs on together.
+  it hangs on together. Pieces that do not lie along the new line are deleted, and pieces
+  reaching past it are cut to it, only after the confirmation has said how many; frozen
+  versions are not cut.
 - **Freeze…** keeps the ground line a version's interpretation hangs on, and which of its
   pieces were drawn without heights; **Start from This Version** brings both back.
 - When a step cannot be saved (a file that cannot be written), nothing changes and the

@@ -29,7 +29,9 @@ When the line moves:
   the ground line it hangs on;
 - frozen interpretation versions keep their stored positions;
 - the models keep their place on the map;
-- what lies past the ends of the old line (interpretation drawn over a model's padding, a note range) keeps its distance beyond the ends of the new one.
+- what lies past an end of the old line (interpretation drawn over a model's padding, a note range) keeps its distance beyond that end of the new one;
+- where the new line is shorter or runs elsewhere, the confirmation says first what happens: interpretation pieces that do not lie along the new line are deleted, pieces reaching past it are cut to it, field notes beyond it are placed at its end and notes reaching past it are shortened to it. For example: "1 interpretation piece does not lie along the new line and will be deleted; 2 pieces reach past the new line and will be cut to it." **Cancel** changes nothing; frozen versions keep their pieces as they were;
+- a reference height beyond the new line moves to its end, and the interpretation stays where it is.
 
 Profile Properties… replaces Rename Profile….
 
