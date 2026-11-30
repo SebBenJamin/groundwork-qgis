@@ -32,6 +32,19 @@ def note_range(note: FieldNote) -> tuple[float, float]:
     return float(min(note.s_from, note.s_to)), float(max(note.s_from, note.s_to))
 
 
+def on_profile(notes, length: float) -> list:
+    """The part of each note that lies on a profile of ``length`` (0..length), for drawing:
+    a note wholly outside is left out, a stretch reaching over an end is shown up to it.
+    Copies; the notes themselves (their real places) are untouched."""
+    out = []
+    for n in notes:
+        lo, hi = note_range(n)
+        if hi < 0.0 or lo > length:
+            continue
+        out.append(clamp_to_profile(n, length)[0] if (lo < 0.0 or hi > length) else n)
+    return out
+
+
 def clamp_to_profile(note: FieldNote, length: float) -> tuple[FieldNote, bool]:
     """The note kept within 0..``length``; the flag says whether anything was cut."""
     lo, hi = note_range(note)

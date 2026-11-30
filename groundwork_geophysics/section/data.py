@@ -26,6 +26,7 @@ from ..core.context import ContextItems, borehole_key, is_column
 from ..core.coverage import station_coverage
 from ..core.dataset_types import (FILL_KIND, is_fill_kind, is_radar_kind, is_trace_kind,
                                   method_of, station_words)
+from ..core.field_notes import on_profile
 from ..core.interpolators import Interpolation
 from ..core.layout import Electrodes, derived_electrodes, model_stations
 from ..core.model import Dataset, Profile, StationSet
@@ -2171,8 +2172,9 @@ class SectionDataProvider:
         profile = self._profile(profile_id)
         if profile is None:
             return None
-        notes = [n for n in self.store.field_notes(profile_id) if n.shown] \
-            if self.show_field_notes else []
+        # the part on the profile: a note kept beyond its ends is not drawn
+        notes = on_profile([n for n in self.store.field_notes(profile_id) if n.shown],
+                           profile.chainage.length) if self.show_field_notes else []
         items = replace(self._items(profile), ties=self.ties(profile_id, defer),
                         field_notes=notes)
         if self.note_looks is not None and notes:
@@ -2285,7 +2287,8 @@ class SectionDataProvider:
                                              defer=False if look is not None else None))
         if look is not None and context is not None:
             # the plate's own notes switch, not the panel's
-            notes = [n for n in self.store.field_notes(profile_id) if n.shown]
+            notes = on_profile([n for n in self.store.field_notes(profile_id) if n.shown],
+                               self.store.profile(profile_id).chainage.length)
             context = _context_for_look(replace(context, field_notes=notes), look)
             if context.field_notes and not context.note_looks and self.note_looks:
                 try:                            # the panel's notes are off: no looks yet

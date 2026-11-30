@@ -250,6 +250,21 @@ class LineMap:
         return float(run[2]) if run is not None else float(
             remap(self.old_ch, self.new_ch, np.array([float(s)]))[0])
 
+    def carry(self, s: float) -> float:
+        """Where old chainage ``s`` goes, keeping its real place: beyond the new line it
+        keeps its distance (along the old line) past the end it lies beyond, so it lies
+        before 0 or past the new length; else ``remap``. A field note is moved with this:
+        nothing of it is clamped, and a later move back finds it where it was."""
+        s = float(s)
+        run = self.run_of(s)
+        if run is None:
+            return float(remap(self.old_ch, self.new_ch, np.array([s]))[0])
+        lo, hi, end = run
+        edge = hi if lo == -math.inf else lo if hi == math.inf else min(
+            (lo, hi), key=lambda e: abs(s - e))
+        past = abs(s - edge)
+        return float(end) + past if end > 0.0 else float(end) - past
+
 
 def line_map(old_ch, new_ch) -> LineMap:
     """Which runs of the old line lie beyond the new one (``LineMap``): the old line is
@@ -735,7 +750,9 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
         heights follows (``line_cut_plan``). A reference height that lands on an end from
         off it goes to that end, its height set so that the local surface keeps its shift
         (``local_line(profile, sets, datasets)`` gives the surface without heights before
-        its shift; it is required then). Field notes beyond go onto the end, as before.
+        its shift; it is required then). A field note keeps its real place
+        (``LineMap.carry``): beyond the new line it keeps its distance past the end and is
+        simply not shown.
         Returns the counts ``stations`` (re-projected), ``pieces``, ``notes`` and, when a
         piece was deleted or cut, ``removed`` and ``cut``."""
         from .interp_store import now
@@ -806,10 +823,10 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
             for st in sets:
                 self._write_station_set(ds, st)
                 counts["stations"] += len(st.numbers)
-            for note in notes:                  # beyond the new line: onto its end
-                note.s_from = lmap.land(note.s_from)
+            for note in notes:                  # each keeps its real place
+                note.s_from = lmap.carry(note.s_from)
                 if note.s_to is not None:
-                    note.s_to = lmap.land(note.s_to)
+                    note.s_to = lmap.carry(note.s_to)
                 self._write_note(ds.GetLayerByName("field_notes"), note)
                 counts["notes"] += 1
             if version is not None:
@@ -884,24 +901,25 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
     def line_cut_counts(self, profile_id: str, xy: np.ndarray) -> dict[str, int]:
         """What a line ``xy`` would do to what does not lie along it, for the confirmation
         before the move (the same plan the move carries out): pieces of the current version
-        deleted (``removed``) and cut (``cut``); field notes that lie wholly beyond and go
-        onto an end (``notes_to_end``), and notes reaching past the new line that are
-        shortened to it (``notes_shortened``)."""
+        deleted (``removed``) and cut (``cut``); field notes shown on the profile now that
+        will lie wholly beyond the new line, kept there and not shown (``notes_beyond``)."""
         old = self.profile(profile_id)
         new = Profile(old.id, old.name, np.asarray(xy, dtype=float), old.crs_authid, {})
         lmap = line_map(old.chainage, new.chainage)
         statuses = [status for status, _parts in self.line_cut_plan(old, lmap).values()]
-        to_end = shortened = 0
-        if lmap.cuts and self.has_field_notes():
+        beyond = 0
+        if self.has_field_notes():
+            from ..core.field_notes import note_range
+            length_old, length_new = float(old.chainage.length), float(new.chainage.length)
             for note in self.field_notes(profile_id):
-                places = [note.s_from] + ([] if note.s_to is None else [note.s_to])
-                runs = [lmap.run_of(float(v)) for v in places]
-                if all(r is not None for r in runs) and len({r[2] for r in runs}) == 1:
-                    to_end += 1                 # wholly beyond one end: placed at it
-                elif any(r is not None for r in runs):
-                    shortened += 1              # past one end or both: shortened to it
+                lo, hi = note_range(note)
+                if hi < 0.0 or lo > length_old:
+                    continue                    # not shown on the profile now either
+                places = [lmap.carry(v) for v in (lo, hi)]
+                if max(places) < 0.0 or min(places) > length_new:
+                    beyond += 1                 # kept, not shown after the move
         return {"removed": statuses.count("gone"), "cut": statuses.count("cut"),
-                "notes_to_end": to_end, "notes_shortened": shortened}
+                "notes_beyond": beyond}
 
     def profile_contents(self, profile_id: str) -> dict[str, int]:
         """What deleting the profile removes from the workbench: stations, dataset links,

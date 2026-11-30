@@ -49,8 +49,7 @@ def test_a_piece_wholly_beyond_the_new_end_is_deleted_with_its_feature(line):
     _piece(st, p, [(10.0, 200.0), (20.0, 200.0)], name="kept")
     _piece(st, p, [(85.0, 200.0), (95.0, 200.0)], name="beyond")
     assert st.line_cut_counts(p.id, np.array([[0.0, 0.0], [80.0, 0.0]])) == {
-        "removed": 1, "cut": 0, "notes_to_end": 0,
-        "notes_shortened": 0}
+        "removed": 1, "cut": 0, "notes_beyond": 0}
     counts = _move(st, p, [[0.0, 0.0], [80.0, 0.0]])
     assert counts["removed"] == 1 and counts.get("cut", 0) == 0
     assert _now(st, p) == {"kept": [[(10.0, 200.0), (20.0, 200.0)]]}
@@ -75,8 +74,7 @@ def test_both_ends_cut_lines_points_and_polygons(line):
     _piece(st, p, [(5.0, 190.0), (15.0, 190.0), (15.0, 195.0), (5.0, 195.0)],
            kind="polygon", name="poly")
     assert st.line_cut_counts(p.id, np.array([[10.0, 0.0], [90.0, 0.0]])) == {
-        "removed": 2, "cut": 2, "notes_to_end": 0,
-        "notes_shortened": 0}
+        "removed": 2, "cut": 2, "notes_beyond": 0}
     _move(st, p, [[10.0, 0.0], [90.0, 0.0]])
     now = _now(st, p)
     assert set(now) == {"start", "poly"}
@@ -107,8 +105,7 @@ def test_nothing_affected_on_a_longer_line(line):
     st, p = line
     _piece(st, p, [(-5.0, 200.0), (10.0, 200.0)], name="past-the-start")   # drawn past it
     assert st.line_cut_counts(p.id, np.array([[-10.0, 0.0], [100.0, 0.0]])) == {
-        "removed": 0, "cut": 0, "notes_to_end": 0,
-        "notes_shortened": 0}
+        "removed": 0, "cut": 0, "notes_beyond": 0}
     counts = _move(st, p, [[-10.0, 0.0], [100.0, 0.0]])
     assert "removed" not in counts and "cut" not in counts
     assert _now(st, p) == {"past-the-start": [[(5.0, 200.0), (20.0, 200.0)]]}
@@ -193,8 +190,7 @@ def test_a_turned_longer_line_cuts_nothing(line):
     st, p = line
     _piece(st, p, [(60.0, 200.0), (100.0, 204.0)], name="over")
     xy = np.array([[0.0, 0.0], [90.0, 50.0]])
-    assert st.line_cut_counts(p.id, xy) == {"removed": 0, "cut": 0, "notes_to_end": 0,
-                                            "notes_shortened": 0}
+    assert st.line_cut_counts(p.id, xy) == {"removed": 0, "cut": 0, "notes_beyond": 0}
     counts = st.move_profile_line(p.id, xy)
     assert "removed" not in counts and "cut" not in counts
 
@@ -270,25 +266,6 @@ def test_a_reference_height_inside_keeps_its_height(line):
     st.move_profile_line(p.id, np.array([[0.0, 0.0], [80.0, 0.0]]),
                          local_line=lambda *a: pytest.fail("not needed"))
     assert st.profile(p.id).metadata["reference_height"] == {"s": 30.0, "z": 50.0}
-
-
-def test_the_note_counts_are_what_the_move_does(line):
-    from groundwork_geophysics.core.field_notes import FieldNote
-    st, p = line
-    st.save_field_note(FieldNote("beyond", p.id, 85.0, 95.0, "fence"))
-    st.save_field_note(FieldNote("over", p.id, 70.0, 90.0, "track"))
-    st.save_field_note(FieldNote("one-place", p.id, 92.0, None, "well"))
-    st.save_field_note(FieldNote("inside", p.id, 10.0, 20.0, "gate"))
-    xy = np.array([[0.0, 0.0], [80.0, 0.0]])
-    counts = st.line_cut_counts(p.id, xy)
-    assert (counts["notes_to_end"], counts["notes_shortened"]) == (2, 1)
-    st.move_profile_line(p.id, xy)
-    notes = {n.id: (n.s_from, n.s_to) for n in st.field_notes(p.id)}
-    at_end = [k for k, (a, b) in notes.items() if a == pytest.approx(80.0)
-              and (b is None or b == pytest.approx(80.0))]
-    shortened = [k for k, (a, b) in notes.items() if k not in at_end
-                 and b is not None and b == pytest.approx(80.0)]
-    assert sorted(at_end) == ["beyond", "one-place"] and shortened == ["over"]
 
 
 def test_on_a_model_top_surface_the_shift_and_the_depth_picks_stay(line, monkeypatch):
@@ -414,25 +391,6 @@ def test_an_s_shaped_old_line_leaves_no_collapsed_piece(tmp_path):
     _lengths_ok(st, p)
 
 
-def test_a_note_past_the_old_end_is_placed_at_the_new_end(line):
-    from groundwork_geophysics.core.field_notes import FieldNote
-    st, p = line
-    st.save_field_note(FieldNote("past", p.id, 105.0, None, "well"))
-    xy = np.array([[0.0, 0.0], [80.0, 0.0]])
-    assert st.line_cut_counts(p.id, xy)["notes_to_end"] == 1
-    st.move_profile_line(p.id, xy)
-    [note] = st.field_notes(p.id)
-    assert note.s_from == pytest.approx(80.0)
-
-
-def test_a_note_over_both_ends_is_counted_once(line):
-    from groundwork_geophysics.core.field_notes import FieldNote
-    st, p = line
-    st.save_field_note(FieldNote("both", p.id, 5.0, 95.0, "fence"))
-    counts = st.line_cut_counts(p.id, np.array([[10.0, 0.0], [90.0, 0.0]]))
-    assert (counts["notes_to_end"], counts["notes_shortened"]) == (0, 1)
-
-
 def test_a_cut_that_would_leave_under_a_centimetre_removes_the_piece(line):
     st, p = line
     _piece(st, p, [(79.996, 200.0), (85.0, 200.0)], name="4mm")
@@ -458,8 +416,7 @@ def test_a_line_a_few_millimetres_shorter_is_the_same_line(line, xy):
     st.save_field_note(FieldNote("at-end", p.id, 100.0, None, "well"))
     st.save_field_note(FieldNote("stretch", p.id, 0.0, 100.0, "fence"))
     xy = np.array(xy)
-    assert st.line_cut_counts(p.id, xy) == {"removed": 0, "cut": 0, "notes_to_end": 0,
-                                            "notes_shortened": 0}
+    assert st.line_cut_counts(p.id, xy) == {"removed": 0, "cut": 0, "notes_beyond": 0}
     counts = st.move_profile_line(p.id, xy)
     assert "removed" not in counts and "cut" not in counts
     now = _now(st, p)
@@ -498,8 +455,7 @@ def test_a_step_in_the_middle_is_mapped_as_before(tmp_path):
     _piece(st, p, [(35.0, 200.0), (42.0, 201.0), (48.0, 205.0), (55.0, 206.0)],
            name="over-the-step")
     xy = np.array([[0.0, 0.0], [80.0, 0.0]])
-    assert st.line_cut_counts(p.id, xy) == {"removed": 0, "cut": 0, "notes_to_end": 0,
-                                            "notes_shortened": 0}
+    assert st.line_cut_counts(p.id, xy) == {"removed": 0, "cut": 0, "notes_beyond": 0}
     st.move_profile_line(p.id, xy)
     [vertices] = _now(st, p)["over-the-step"]
     assert [s for s, _z in vertices] == pytest.approx([35.0, 40.0, 40.0, 45.0])
@@ -537,8 +493,7 @@ def test_a_densely_digitised_line_turned_keeps_everything(tmp_path):
                                  pieces)
     plain_counts, plain = _moved(tmp_path, "plain", np.array([[0.0, 0.0], [10.0, 0.0]]),
                                  new, pieces)
-    assert dense_counts == plain_counts == {"removed": 0, "cut": 0, "notes_to_end": 0,
-                                            "notes_shortened": 0}
+    assert dense_counts == plain_counts == {"removed": 0, "cut": 0, "notes_beyond": 0}
     assert set(dense) == set(plain) == {"line", "point"}
     for name in plain:
         assert np.allclose(np.asarray(dense[name][0]), np.asarray(plain[name][0]), atol=0.01)
@@ -570,3 +525,70 @@ def test_the_result_does_not_depend_on_how_densely_the_line_was_digitised(tmp_pa
         for va, vb in zip(a[name], b[name]):
             assert len(va) == len(vb)
             assert np.allclose(np.asarray(va), np.asarray(vb), atol=0.01)
+
+
+# -- fix round 5: field notes keep their real place --------------------------------------------
+def _note(st, p, note_id, s_from, s_to=None):
+    from groundwork_geophysics.core.field_notes import FieldNote
+    st.save_field_note(FieldNote(note_id, p.id, s_from, s_to, note_id))
+
+
+def _notes(st, p):
+    return {n.id: (n.s_from, n.s_to) for n in st.field_notes(p.id)}
+
+
+def test_a_note_beyond_the_new_end_keeps_its_distance_beyond_it(line):
+    st, p = line
+    _note(st, p, "one-place", 90.0)
+    _note(st, p, "over-the-end", 70.0, 90.0)
+    _note(st, p, "inside", 10.0, 20.0)
+    xy = np.array([[0.0, 0.0], [80.0, 0.0]])
+    assert st.line_cut_counts(p.id, xy)["notes_beyond"] == 1      # only the one wholly past
+    st.move_profile_line(p.id, xy)
+    notes = _notes(st, p)
+    assert notes["one-place"][0] == pytest.approx(90.0)          # 10 m past the new end
+    assert notes["over-the-end"] == (pytest.approx(70.0), pytest.approx(90.0))
+    assert notes["inside"] == (10.0, 20.0)
+
+
+def test_a_note_over_both_ends_keeps_both_ends(line):
+    st, p = line
+    _note(st, p, "both", 5.0, 95.0)
+    xy = np.array([[10.0, 0.0], [90.0, 0.0]])
+    assert st.line_cut_counts(p.id, xy)["notes_beyond"] == 0
+    st.move_profile_line(p.id, xy)
+    assert _notes(st, p)["both"] == (pytest.approx(-5.0), pytest.approx(85.0))
+
+
+def test_a_note_past_the_old_end_stays_where_it_is(line):
+    st, p = line
+    _note(st, p, "past", 105.0)
+    xy = np.array([[0.0, 0.0], [80.0, 0.0]])
+    assert st.line_cut_counts(p.id, xy)["notes_beyond"] == 0      # it was not shown before
+    st.move_profile_line(p.id, xy)
+    assert _notes(st, p)["past"][0] == pytest.approx(105.0)
+
+
+def test_a_note_is_where_it_was_after_a_move_there_and_back(line):
+    st, p = line
+    _note(st, p, "one-place", 90.0)
+    _note(st, p, "stretch", 75.0, 95.0)
+    _note(st, p, "start", 2.0)
+    st.move_profile_line(p.id, np.array([[5.0, 0.0], [80.0, 0.0]]))
+    st.move_profile_line(p.id, np.array([[0.0, 0.0], [100.0, 0.0]]))
+    notes = _notes(st, p)
+    assert notes["one-place"][0] == pytest.approx(90.0, abs=0.01)
+    assert notes["stretch"] == (pytest.approx(75.0, abs=0.01), pytest.approx(95.0, abs=0.01))
+    assert notes["start"][0] == pytest.approx(2.0, abs=0.01)
+
+
+def test_notes_on_the_profile_are_the_shown_part_only():
+    from groundwork_geophysics.core.field_notes import FieldNote, on_profile
+    notes = [FieldNote("past", "p", 105.0, None, "a"),
+             FieldNote("over", "p", 90.0, 110.0, "b"),
+             FieldNote("before", "p", -20.0, -5.0, "c"),
+             FieldNote("inside", "p", 10.0, None, "d")]
+    shown = {n.id: (n.s_from, n.s_to) for n in on_profile(notes, 100.0)}
+    assert shown == {"over": (90.0, 100.0), "inside": (10.0, None)}
+    assert notes[1].s_to == 110.0                       # the stored note is untouched
+

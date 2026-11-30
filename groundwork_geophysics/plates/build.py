@@ -369,7 +369,11 @@ def field_notes_text(store, plate, names: dict) -> str:
             pids.append(f.profile_id)
     lines = []
     for pid in pids:
-        notes = sorted((n for n in store.field_notes(pid) if n.shown),
+        length = store.profile(pid).chainage.length
+        notes = sorted((n for n in store.field_notes(pid) if n.shown       # not those kept
+                        and max(n.s_from, n.s_to if n.s_to is not None else n.s_from) >= 0.0
+                        and min(n.s_from, n.s_to if n.s_to is not None else n.s_from)
+                        <= length),                                        # beyond the line
                        key=lambda n: (n.s_from, n.s_to if n.s_to is not None else n.s_from))
         for n in notes:
             where = f"{_metres(n.s_from)} m" if n.s_to is None else \

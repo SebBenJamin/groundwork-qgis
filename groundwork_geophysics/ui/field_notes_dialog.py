@@ -45,7 +45,13 @@ def after_change(store, provider=None, project=None) -> None:
 
 
 def save_note(store, note: FieldNote) -> tuple[FieldNote, bool]:
-    """Save ``note`` kept within its profile; returns it and whether it was clamped."""
+    """Save ``note`` kept within its profile; returns it and whether it was clamped. A note
+    whose place is not changed (its text, category or shown switch edited) is saved where
+    it is, also when it lies beyond the profile after a line move."""
+    known = next((n for n in store.field_notes(note.profile_id) if n.id == note.id), None)
+    if known is not None and (known.s_from, known.s_to) == (note.s_from, note.s_to):
+        store.save_field_note(note)
+        return note, False
     length = store.profile(note.profile_id).chainage.length
     note, clamped = clamp_to_profile(note, length)
     store.save_field_note(note)
