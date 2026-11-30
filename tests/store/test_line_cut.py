@@ -316,3 +316,127 @@ def test_on_a_model_top_surface_the_shift_and_the_depth_picks_stay(line, monkeyp
     assert provider._local_shift(p.id) == pytest.approx(shift, abs=1e-9)
     [moved] = st.pieces(st.current_version().id, p.id)
     assert moved.vertices == piece.vertices
+
+
+# -- fix round 2: what the mapping really does, for any shape of line -------------------------
+U_LINE = np.array([[0.0, 0.0], [50.0, 0.0], [50.0, 20.0], [0.0, 20.0]])    # 120 m, bends back
+
+
+@pytest.fixture
+def u_line(tmp_path):
+    from groundwork_geophysics.core.model import profile_from_polyline
+    from groundwork_geophysics.store.gpkg_store import ProjectStore
+    st = ProjectStore.create(tmp_path / "u.gpkg", CRS)
+    p = profile_from_polyline("U", CRS, U_LINE)
+    st.save_profile(p)
+    st.ensure_interpretation()
+    return st, p
+
+
+def _lengths_ok(st, p):
+    """No stored piece of the current version is collapsed (a line shorter than 1 cm along
+    the line, a polygon of no area)."""
+    for q in st.pieces(st.current_version().id, p.id):
+        ss = [s for s, _z in q.vertices]
+        if q.kind == "line":
+            assert max(ss) - min(ss) >= 0.01, q.vertices
+        elif q.kind == "polygon":
+            ring = q.vertices
+            area = 0.5 * sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:]))
+            assert abs(area) > 1e-4, q.vertices
+
+
+def test_a_u_shaped_old_line_cut_back_to_its_first_leg(u_line):
+    st, p = u_line
+    _piece(st, p, [(10.0, 200.0), (20.0, 200.0)], name="first-leg")
+    _piece(st, p, [(55.0, 200.0), (65.0, 205.0)], name="second-leg")     # off the new line
+    _piece(st, p, [(40.0, 200.0), (60.0, 204.0)], name="round-the-bend")
+    _piece(st, p, [(58.0, 199.0)], kind="point", name="point")
+    _piece(st, p, [(52.0, 190.0), (58.0, 190.0), (58.0, 195.0), (52.0, 195.0)],
+           kind="polygon", name="polygon")
+    _piece(st, p, [(80.0, 200.0), (90.0, 200.0)], name="third-leg")      # back over the first
+    xy = np.array([[0.0, 0.0], [50.0, 0.0]])
+    counts = st.line_cut_counts(p.id, xy)
+    assert (counts["removed"], counts["cut"]) == (3, 1)
+    done = st.move_profile_line(p.id, xy)
+    assert (done["removed"], done["cut"]) == (3, 1)
+    now = _now(st, p)
+    assert set(now) == {"first-leg", "round-the-bend", "third-leg"}
+    [[(a, _za), (b, zb)]] = now["round-the-bend"]
+    assert (a, b) == (40.0, pytest.approx(50.0)) and zb == pytest.approx(202.0)
+    assert [s for s, _z in now["third-leg"][0]] == pytest.approx([40.0, 30.0])
+    _lengths_ok(st, p)
+
+
+def test_a_reference_height_on_a_u_shaped_line_keeps_the_shift(u_line):
+    st, p = u_line
+    profile = st.profile(p.id)
+    profile.metadata["reference_height"] = {"s": 60.0, "z": 50.0}
+    st.save_profile(profile)
+
+    def local_line(prof, _sets, _datasets):             # sloping 0.1 m/m along the line
+        s = np.linspace(0.0, prof.chainage.length, 13)
+        return s, -0.1 * s
+
+    st.move_profile_line(p.id, np.array([[0.0, 0.0], [50.0, 0.0]]), local_line=local_line)
+    ref = st.profile(p.id).metadata["reference_height"]
+    assert ref["s"] == pytest.approx(50.0)
+    assert ref["z"] - (-0.1 * ref["s"]) == pytest.approx(50.0 - (-6.0))   # shift 56 kept
+
+
+def test_moving_a_reference_height_needs_the_surface_without_heights(u_line):
+    st, p = u_line
+    profile = st.profile(p.id)
+    profile.metadata["reference_height"] = {"s": 60.0, "z": 50.0}
+    st.save_profile(profile)
+    with pytest.raises(ValueError, match="reference height"):
+        st.move_profile_line(p.id, np.array([[0.0, 0.0], [50.0, 0.0]]))
+    assert np.allclose(st.profile(p.id).xy, U_LINE)        # nothing written
+
+
+def test_an_s_shaped_old_line_leaves_no_collapsed_piece(tmp_path):
+    from groundwork_geophysics.core.model import profile_from_polyline
+    from groundwork_geophysics.store.gpkg_store import ProjectStore
+    st = ProjectStore.create(tmp_path / "s.gpkg", CRS)
+    p = profile_from_polyline("S", CRS, np.array([[0.0, 0.0], [40.0, 0.0], [40.0, 10.0],
+                                                  [80.0, 10.0]]))
+    st.save_profile(p)
+    st.ensure_interpretation()
+    _piece(st, p, [(10.0, 200.0), (20.0, 200.0)], name="first")
+    _piece(st, p, [(42.0, 200.0), (48.0, 203.0)], name="across")         # on the step
+    _piece(st, p, [(60.0, 200.0), (70.0, 200.0)], name="last")
+    xy = np.array([[0.0, 0.0], [80.0, 0.0]])
+    assert st.line_cut_counts(p.id, xy)["removed"] == 1
+    st.move_profile_line(p.id, xy)
+    now = _now(st, p)
+    assert set(now) == {"first", "last"}
+    assert [s for s, _z in now["last"][0]] == pytest.approx([50.0, 60.0])
+    _lengths_ok(st, p)
+
+
+def test_a_note_past_the_old_end_is_placed_at_the_new_end(line):
+    from groundwork_geophysics.core.field_notes import FieldNote
+    st, p = line
+    st.save_field_note(FieldNote("past", p.id, 105.0, None, "well"))
+    xy = np.array([[0.0, 0.0], [80.0, 0.0]])
+    assert st.line_cut_counts(p.id, xy)["notes_to_end"] == 1
+    st.move_profile_line(p.id, xy)
+    [note] = st.field_notes(p.id)
+    assert note.s_from == pytest.approx(80.0)
+
+
+def test_a_note_over_both_ends_is_counted_once(line):
+    from groundwork_geophysics.core.field_notes import FieldNote
+    st, p = line
+    st.save_field_note(FieldNote("both", p.id, 5.0, 95.0, "fence"))
+    counts = st.line_cut_counts(p.id, np.array([[10.0, 0.0], [90.0, 0.0]]))
+    assert (counts["notes_to_end"], counts["notes_shortened"]) == (0, 1)
+
+
+def test_a_cut_that_would_leave_under_a_centimetre_removes_the_piece(line):
+    st, p = line
+    _piece(st, p, [(79.996, 200.0), (85.0, 200.0)], name="4mm")
+    xy = np.array([[0.0, 0.0], [80.0, 0.0]])
+    assert st.line_cut_counts(p.id, xy)["removed"] == 1
+    st.move_profile_line(p.id, xy)
+    assert _now(st, p) == {}

@@ -75,15 +75,20 @@ def cut_line(vertices, lo: float, hi: float) -> list[list]:
     return [d for d in (_distinct(p) for p in parts) if len(d) >= 2]
 
 
-def cut_piece(kind: str, vertices, lo: float, hi: float,
-              clip_polygon=None) -> tuple[str, list[list]]:
-    """How ``vertices`` of a piece of ``kind`` fare when only chainage lo..hi is kept:
-    ("kept", [vertices]) untouched, ("cut", [part, ...]) cut at an end (a line or a polygon
-    may give more than one part), or ("gone", []) when nothing of it is left. A polygon is
-    clipped by ``clip_polygon(ring, lo, hi)`` -> closed rings (the store's, with OGR)."""
-    if all(_inside(s, lo, hi) for s, _z in vertices):
-        return "kept", [list(vertices)]
+def cut_piece(kind: str, vertices, kept, clip_polygon=None) -> tuple[str, list[list]]:
+    """How ``vertices`` of a piece of ``kind`` fare when only the chainage stretches
+    ``kept`` [(lo, hi), ...] are kept: ("kept", [vertices]) untouched, ("cut", [part, ...])
+    cut where it leaves them (a line or a polygon may give more than one part), or ("gone",
+    []) when nothing of it is left. A polygon is clipped by ``clip_polygon(ring, lo, hi)``
+    -> closed rings (the store's, with OGR)."""
+    vertices = [(float(s), float(z)) for s, z in vertices]
+    for lo, hi in kept:                         # wholly in one stretch: untouched
+        if all(_inside(s, lo, hi) for s, _z in vertices):
+            return "kept", [vertices]
     if kind == "point":
         return "gone", []
-    parts = cut_line(vertices, lo, hi) if kind == "line" else clip_polygon(vertices, lo, hi)
+    parts = []
+    for lo, hi in kept:
+        parts += (cut_line(vertices, lo, hi) if kind == "line"
+                  else clip_polygon(vertices, lo, hi))
     return ("cut", parts) if parts else ("gone", [])
