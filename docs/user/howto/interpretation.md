@@ -105,14 +105,16 @@ Before a report, keep what you have, and carry on working:
 
 ## When the ground line changes
 
-The interpretation is stored at elevations. When the ground line under a profile changes (a
-sounding's elevation corrected, soundings imported again or removed, an elevation model
-replaced, station heights corrected), nothing moves by itself. When the new ground line
+The interpretation is stored at elevations. When the ground line under a profile changes
+(station heights corrected, an elevation model replaced, or, where the ground comes from the
+soundings (**Topography** shows **Soundings**), a sounding's elevation corrected or soundings
+imported again or removed), nothing moves by itself. When the new ground line
 differs by more than 5 cm from the one the interpretation was drawn on, anywhere along the
 stretch it covers, the line under the section says so, e.g. *The ground line changed since
 this interpretation was drawn (by up to 2 m).*
 
-Example: a sounding's elevation is corrected from 213 m to 215 m. Its column moves up 2 m
+Example: on a profile whose ground comes from its soundings, a sounding's elevation is
+corrected from 213 m to 215 m. Its column moves up 2 m
 with the ground. A pick drawn at its clay top, at 205 m, stays at 205 m and now sits 2 m
 inside the clay. Only you know whether the pick marked something in the sounding (it should
 follow) or a surveyed level (it should stay):
@@ -122,6 +124,11 @@ follow) or a surveyed level (it should stay):
   *1 interpretation piece moved with the ground line (by up to 2 m).*
 - **Interpretation → Keep Elevations** leaves every piece where it is and takes the new ground
   line as the one the interpretation hangs on: *The interpretation keeps its elevations.*
+
+On a profile made by Import Soundings…, the ground line is its station heights, copied from
+the soundings at import. There, and wherever stations or an elevation model give the ground,
+correcting a sounding's elevation later moves its column, not the ground line: no note
+appears and nothing needs deciding.
 
 Both are greyed while the ground line has not changed. Each is one step: **Ctrl+Z** undoes it.
 Frozen versions never change.
@@ -143,12 +150,15 @@ More rules:
   keeps the elevations it was drawn at until the profile has heights again.
 - **Reference Height…** moves only what was drawn on the profile while it had no heights;
   interpretation stored at elevations keeps them. **Ctrl+Z** undoes it exactly.
-- Moving a profile's line ([Profile Properties…](placement.md#adding-surveyed-positions-later))
-  keeps the interpretation and the ground line it hangs on together.
+- Moving, extending, shortening or reversing a profile's line
+  ([Profile Properties…](placement.md#adding-surveyed-positions-later)) keeps the
+  interpretation and the ground line it hangs on together.
 - **Freeze…** keeps the ground line a version's interpretation hangs on, and which of its
   pieces were drawn without heights; **Start from This Version** brings both back.
 - When a step cannot be saved (a file that cannot be written), nothing changes and the
-  message bar warns. If an undo or redo failed, the undo history starts afresh.
+  message bar warns. If an undo or redo failed, the undo history starts afresh. If the
+  interpretation was saved but its layers on the map could not be updated, the message bar
+  says so; nothing is lost.
 
 Limits:
 

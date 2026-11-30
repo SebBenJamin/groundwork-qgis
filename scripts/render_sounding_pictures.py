@@ -64,7 +64,7 @@ JPEG_QUALITY = 84
 #: the fill is veiled as any model beyond the stations)
 COLUMNS_VIEW = (290.0, 755.0, 775.0, 230.0)
 FILL_VIEW = (-55.0, 765.0, 790.0, 250.0)
-#: the import dialog widened to its largest first width, so the file names show whole
+#: the import dialog widened to its largest first width, so more of the file names show
 IMPORT_WIDTH = 1000
 #: a profile drawn by hand along this line (its own profile from the import removed first):
 #: no stations, so the soundings' elevations give its ground line
@@ -217,8 +217,6 @@ def viewer_picture(app, plugin, out: Path, private: list[str]) -> None:
     viewer.mode_combo.setCurrentIndex(viewer.mode_combo.findData("even"))
     (curve,) = viewer._curve_checks.values()     # the soundings' resistivity curve
     curve.setChecked(True)
-    settle(app, 20)
-    viewer._redraw()                             # Fit: the columns are wider with the curve
     settle(app, 20)
     rd.check_no_private_path(viewer, private)
     save(viewer, out)

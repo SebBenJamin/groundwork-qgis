@@ -109,6 +109,7 @@ at one place.
 
 | What you see | Usual cause | Fix |
 |---|---|---|
+| No sounding column on any section | The project has no profile near the soundings (the import's result says so) | Make one with **New Profile…**, or tick **Make a profile for each line in the files** at import |
 | No sounding columns on the section | The soundings lie farther from the line than the entry's **Search distance for these soundings** | Raise it in **Context Layers… → Soundings** |
 | No sounding columns on the section | The positions were read in the wrong coordinate system (the chooser under **Positions** shows only when the files name none): the points lie far away on the map | Remove the entry (**Remove**) and its two layers, then import again and choose the right coordinate system. Importing again without removing makes a second set |
 | Fewer soundings than files | Soundings without a position, with a problem in their layers, without a matching point or with more than one, or left out as repeats, were left out | Read the import's result in the message bar; give them a point in your point layer, check the file, or untick the repeats box and import them |
@@ -117,7 +118,7 @@ at one place.
 | A sounding on the map, but no column | Its layer table has no rows for its id, or the entry's layer fields point at the wrong fields | Check the fields under **Layer table** in the entry |
 | One sounding missing on one profile | Hidden in this section | Right-click the section → **Show Hidden Soundings (n)** |
 | Columns as thin as lines, or a band without outlines | Many soundings close together: each column reaches at most half-way to its neighbours | Zoom in; the mouse names each sounding. The line under the section counts the soundings that have no pixel of their own |
-| Two narrow columns in one frame | Two soundings a few centimetres apart, e.g. a repeat: each is its own half column | As intended; zoom in to see each, or hide one with **Hide in Section** |
+| Two narrow columns in one frame | Two soundings a few centimetres apart (a repeat, or two soundings at one place): each is its own half column | As intended; zoom in to see each, or hide one with **Hide in Section** |
 | No **Fill Between Soundings** button, and the column menu entry greyed | Fewer than two soundings of the set are shown on this profile | Raise the search distance, or show hidden soundings |
 | **Fill Between Soundings** is ticked in the column menu | The fill is shown; the entry hides and shows it | Untick it to hide the fill; remove it with **Remove from profile…** in the **Layers** list |
 | The fill says it is empty | Fewer than two soundings of the set are on this profile, or its soundings could not be read (a renamed field, a layer that will not open: see the message log) | Raise the search distance, show hidden soundings, or check the entry's fields |

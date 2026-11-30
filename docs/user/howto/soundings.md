@@ -26,8 +26,10 @@ investigation (DOI): below it the data say little about the ground.
 - They work like boreholes: a profile shows the soundings within a search distance of its
   line, in the section, the borehole viewer, the 3D view and on plates.
 - One set of soundings serves every profile. You import it once, not per profile.
-- Groundwork never merges, averages or moves your soundings. Two soundings a few
-  centimetres apart stay two soundings, each with its own column.
+- Groundwork never merges, averages, moves or renames your soundings. Two soundings a few
+  centimetres apart stay two soundings, each with its own column; the name written in the
+  file is always kept (see **Names** below), and a sounding is left out as a repeat only while
+  you leave its box ticked at import.
 
 ## Import soundings
 
@@ -57,27 +59,37 @@ all the files of a survey at once; **Add…** in the dialog adds files from anot
    **None (elevation model, or the section's ground line)**: then the DEM of
    **Context Layers…** gives the height, else the profile's ground line, as for boreholes.
 5. **Add to**: **New set**, or a set imported before with the same method. Adding to a set
-   keeps its entry, style and settings.
+   keeps its entry and settings, and your own style; the style the import made is renewed to
+   cover the new values.
 6. **Make a profile for each line in the files** (only shown when the files have line
    numbers): one new profile per line, along its soundings in their order along the line,
-   following them to within 1 m. The soundings' elevations become the profile's heights, so
-   the section has a ground line without a DEM. Such a profile shows no station marks or
+   following them to within 1 m. With **Ground elevation** from the files (or the layer's
+   field), the soundings' elevations become the profile's station heights, so the section
+   has a ground line without a DEM. Such a profile shows no station marks or
    numbers. A line with a single sounding gets no profile, and the result says so.
 7. Soundings that are already in the project, or come twice in the files you chose (the same
    position within 1 cm and the same layers), get a tick box each: **Leave out N soundings
    that are already in the project** and **Leave out N soundings that come twice in these
    files**. Ticked (the default), they are left out and counted; untick to import them as
    well. Soundings are left out as repeats only while these boxes are ticked.
-8. The box under it lists what will be left out, and why. The line at the bottom counts the
+8. The box under it lists the files and soundings that will be left out, and why; the
+   repeats are named in the tooltip of their tick box. The line at the bottom counts the
    soundings that will come in and the profiles that will be made. Press **Import**.
 
 The result shows in QGIS's message bar, e.g. *23 soundings on 3 lines imported. 1 file not
 read: L2-40-3_Project59_SMOOTH_inv.xyz. 3 profiles made.* It also names the soundings left out
 and why, says when not all of them lie within the search distance of a profile, and when
 their elevations give profiles their ground line (see
-[The ground line from soundings](#the-ground-line-from-soundings)). If the import fails, the
-dialog stays open with the message. The import is kept at once; the other fields of Context
+[The ground line from soundings](#the-ground-line-from-soundings)). In a project without a
+profile it ends with where the soundings are, e.g. *The soundings are on the map; they show on
+any profile drawn within 25 m of them.* If the import fails, the dialog stays open with the
+message. If it fails after the soundings were saved, the message says so and the dialog
+closes: do not import the files again. The import is kept at once; the other fields of Context
 Layers… still wait for **OK** or **Apply**.
+
+**Import Soundings…** needs an open Groundwork project. Soundings show on a section only once
+a profile passes near them: for VES without line numbers, draw one with
+**Groundwork → New Profile…**.
 
 **Names.** A file with one sounding gives the sounding the file's name (`SEV1.res` → SEV1).
 Of several such files, the ending all their names share is dropped:
@@ -110,6 +122,8 @@ with **Add**, for soundings you already have as a point layer and a table of lay
 
 ![The Soundings tab of Context Layers with the imported Edwards entry; its fields are numbered 1 to 8](../../images/howto/context-layers-soundings.png)
 
+*Data: U.S. Geological Survey, https://doi.org/10.5066/P9ZGZTA4, public domain.*
+
 | | Field in the dialog | What it is |
 |---|---|---|
 | ① | Soundings layer, Sounding id field, Sounding name field | the points and their id and name |
@@ -120,8 +134,6 @@ with **Add**, for soundings you already have as a point layer and a table of lay
 | ⑥ | Search distance for these soundings | see [The search distance](#the-search-distance) |
 | ⑦ | Colours, **Soundings Style…** | see [Colours](#colours) |
 | ⑧ | Draw the last layer down to | see [The last layer and the DOI](#the-last-layer-and-the-doi) |
-
-*Data: U.S. Geological Survey, https://doi.org/10.5066/P9ZGZTA4, public domain.*
 
 **Remove** under the list removes the entry only; the layers stay in the project.
 
@@ -142,7 +154,9 @@ the layer under the mouse and its resistivity, e.g. *L4-40-3_Project61 (TEM), 7.
 
 ![TEM line 4: six soundings as columns under their names, coloured by the layer table's style, on the ground line from their elevations](../../images/howto/soundings-section.jpg)
 
-*Data: U.S. Geological Survey, https://doi.org/10.5066/P9ZGZTA4, public domain.*
+*The style's classes span the values of the whole survey; this line holds about one decade of
+them, so its columns stay in the middle colours. Data: U.S. Geological Survey,
+https://doi.org/10.5066/P9ZGZTA4, public domain.*
 
 **On the Section** in the entry sets **Column width**, **Opacity**, **Layer text** (each
 layer's resistivity written in its column) and **Resistivity curve** (a step curve beside
@@ -152,16 +166,18 @@ Every sounding is its own column, with its own name, readout and right-click men
 never overlap: each reaches at most half its width to either side, and at most half-way to
 its neighbour.
 
-- Repeat soundings a few centimetres apart stand side by side as two half columns in one
-  frame, with a line between them; each keeps its own layers and depth. In the picture at the
-  top, the pair at 83 m.
+- Two soundings a few centimetres apart (a repeat, or two soundings at one place) stand side
+  by side as two half columns in one frame, with a line between them; each keeps its own
+  layers and depth. In the picture at the top, the two soundings at 83 m.
 - On a long line the columns get narrower. A column narrowed by its neighbours has no
   outline, so a towed line reads as one band, framed along its outer edge.
 - Zoomed out so far that a sounding has no pixel of its own, it is not drawn, and the line
   under the section counts them, e.g. *Zoomed out: 1 of 154 soundings share a pixel with a
   neighbour and are not drawn; zoom in to see each.*
-- A name shows when half of it fits between its column and the next one; otherwise it is
-  left out (repeat pairs usually show none). The mouse still names each sounding.
+- A name shows when half of it fits between its column and the next one, and only inside
+  the frame: a name that would reach over a side of the section is left out, and under a low
+  top it comes down just under the frame. Otherwise it is left out (two soundings at one
+  place usually show none). The mouse still names each sounding.
 
 ### Colours
 
@@ -208,12 +224,19 @@ The column's menu opens with the **Pan**, **Point** and **Note** tools.
 
 A profile's ground line comes from the first of these it has:
 
-1. station heights (a profile made for a line by the import has them, from its soundings);
-2. the elevation model of **Context Layers…**;
+1. station heights (a profile made for a line by the import has them, copied from its
+   soundings at import), or the elevation model of **Context Layers…** when **Topography**
+   is set to **DEM**;
+2. the elevation model, when the stations have no heights;
 3. the top of a model with real elevations;
 4. the elevations of the soundings near it (from the files or from the point layer's
    field): **Topography** then shows **Soundings**;
-5. else a flat line: a [local section](#a-profile-without-heights).
+5. else the top of a local-height model, or a flat line: a
+   [local section](#a-profile-without-heights).
+
+On a profile made by the import, the ground line is its station heights, copied from the
+soundings at import: correcting a sounding's elevation later moves its column, not the ground
+line. The same holds wherever stations or an elevation model give the ground.
 
 ![A profile drawn by hand along Edwards line 5, without stations or an elevation model: Topography shows Soundings, the ground line runs through the soundings' elevations, and the line under the section says it comes from 9 soundings](../../images/howto/soundings-ground.jpg)
 
@@ -287,11 +310,12 @@ screen.
 
 *Data: U.S. Geological Survey, https://doi.org/10.5066/P9ZGZTA4, public domain.*
 
-- **Show › Soundings** switches them on and off; **Show › Hidden soundings** the ones hidden
-  in the section, which are drawn faded, as hidden boreholes are.
+- **Show › Soundings** switches them on and off; **Show › Hidden soundings** (**Hidden
+  boreholes and soundings** when the profile has both) the ones hidden in the section, which are drawn faded, as hidden boreholes are.
 - Tick **Resistivity Ω·m** under **Curves** for each sounding's resistivity as a step curve,
   logarithmic by default. **Curve Style…** styles it like any curve. As for boreholes, what
-  you tick here is drawn on the section too.
+  you tick here is drawn on the section too. After such a change the view fits again, unless
+  you zoomed or panned it.
 - On a profile with soundings only, the style button reads **Soundings Style…**.
 - Names that do not fit side by side stand in two rows; a name that still finds no room is
   named under the view. At true distance, columns that overlap are said under the view:
