@@ -12,13 +12,15 @@ from pathlib import Path
 from qgis.core import (QgsCoordinateReferenceSystem, QgsFieldProxyModel,
                        QgsMapLayerProxyModel, QgsWkbTypes)
 from qgis.gui import QgsFieldComboBox, QgsMapLayerComboBox, QgsProjectionSelectionWidget
-from qgis.PyQt.QtCore import QRect, QSize, Qt
-from qgis.PyQt.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox,
-                                 QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-                                 QGroupBox, QHBoxLayout, QHeaderView, QLabel, QListWidget,
-                                 QPlainTextEdit, QPushButton, QRadioButton, QScrollArea,
-                                 QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout,
-                                 QWidget)
+from qgis.PyQt.QtCore import QPointF, QRect, QSize, Qt
+from qgis.PyQt.QtGui import QFontMetricsF, QPalette
+from qgis.PyQt.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
+                                 QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+                                 QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
+                                 QListView, QListWidget, QPlainTextEdit, QPushButton,
+                                 QRadioButton, QScrollArea, QSizePolicy, QStyle,
+                                 QStyledItemDelegate, QStyleOptionViewItem, QTableWidget,
+                                 QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import soundings as sounding_core
 from ..core.numbers import fmt, fmt_count
@@ -34,6 +36,9 @@ NO_XY_TIP = "The files hold no positions: take them from a point layer"
 NO_FILE_HEIGHTS_TIP = "The files hold no ground elevations"
 NO_LAYER_HEIGHTS_TIP = "Take the positions from a layer and choose its elevation field first"
 METHOD_HINT = "Choose or type…"
+#: a file line's parts (name, " – format", ": not read — why"), for ``FileLineDelegate``
+PARTS_ROLE = Qt.ItemDataRole.UserRole + 1
+LINE_PAD = 3                    # px around a file line's text
 MATCHED = "Matched"
 UNMATCHED = "No point: left out"
 AMBIGUOUS = "Several points fit: choose one"
@@ -187,6 +192,79 @@ class SoundingColumnsDialog(QDialog):
         return out
 
 
+def _wrapped(fm, text: str, width: float) -> list[str]:
+    """``text`` in lines no wider than ``width``, broken between words (a word wider than a
+    line is cut at its end)."""
+    rows: list[str] = []
+    for word in text.split(" "):
+        if rows and fm.horizontalAdvance(f"{rows[-1]} {word}") <= width:
+            rows[-1] = f"{rows[-1]} {word}"
+        else:
+            rows.append(fm.elidedText(word, Qt.TextElideMode.ElideRight, width)
+                        if fm.horizontalAdvance(word) > width else word)
+    return rows
+
+
+def file_line_rows(fm, width: float, name: str, words: str, tail: str) -> list[str]:
+    """A file line in rows ``width`` wide: as it is when it fits; else the name cut in the
+    middle, never the format (``words``) or why it is not read (``tail``): that goes on in
+    the rows below when the name would keep fewer than a few letters beside it."""
+    full = name + words + tail
+    if fm.horizontalAdvance(full) <= width:
+        return [full]
+    least = fm.horizontalAdvance(name[:4] + "…" + name[-4:])
+    one_line = not tail or width - fm.horizontalAdvance(words + tail) >= least
+    rest = words + tail if one_line else words + ":"
+    room = max(0.0, width - fm.horizontalAdvance(rest))
+    first = fm.elidedText(name, Qt.TextElideMode.ElideMiddle, room) + rest
+    return [first] if one_line else [first] + _wrapped(fm, tail[2:], width)
+
+
+class FileLineDelegate(QStyledItemDelegate):
+    """Draws the import dialog's file lines by ``file_line_rows``: the name cut in the
+    middle, the format and a refused file's reason always whole (the reason on a second
+    line when it is long). The full line is the item's tooltip."""
+
+    def __init__(self, view):
+        super().__init__(view)
+        self._view = view
+
+    def _rows(self, option, index) -> list[str]:
+        parts = index.data(PARTS_ROLE)
+        text = index.data(Qt.ItemDataRole.DisplayRole) or ""
+        if not parts:
+            return [text]
+        width = max(1.0, self._view.viewport().width() - 2.0 * LINE_PAD)
+        return file_line_rows(QFontMetricsF(option.font), width, *parts)
+
+    def sizeHint(self, option, index) -> QSize:
+        rows = self._rows(option, index)
+        height = QFontMetricsF(option.font).lineSpacing() * len(rows) + 2 * LINE_PAD
+        return QSize(max(1, self._view.viewport().width()), int(height + 0.999))
+
+    def paint(self, painter, option, index) -> None:
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        rows = self._rows(opt, index)
+        opt.text = ""
+        style = opt.widget.style() if opt.widget is not None else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+        brush = index.data(Qt.ItemDataRole.ForegroundRole)
+        colour = (opt.palette.color(QPalette.ColorRole.HighlightedText) if selected
+                  else brush.color() if brush is not None
+                  else opt.palette.color(QPalette.ColorRole.Text))
+        fm = QFontMetricsF(opt.font)
+        painter.save()
+        painter.setFont(opt.font)
+        painter.setPen(colour)
+        y = opt.rect.top() + LINE_PAD + fm.ascent()
+        for row in rows:
+            painter.drawText(QPointF(opt.rect.left() + LINE_PAD, y), row)
+            y += fm.lineSpacing()
+        painter.restore()
+
+
 class SoundingsImportDialog(QDialog):
     _NAME, _POINT, _STATUS = range(3)
 
@@ -237,7 +315,9 @@ class SoundingsImportDialog(QDialog):
         self.file_list = QListWidget()
         self.file_list.setMinimumHeight(70)
         self.file_list.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
-        self.file_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)   # the format stays
+        # the name cut in the middle, never the format or the reason (full line: tooltip)
+        self.file_list.setItemDelegate(FileLineDelegate(self.file_list))
+        self.file_list.setResizeMode(QListView.ResizeMode.Adjust)
         self.file_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.file_list.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         add, remove = QPushButton("Add…"), QPushButton("Remove")
@@ -433,10 +513,12 @@ class SoundingsImportDialog(QDialog):
         ready = bool(self.table_options)
         self.file_list.clear()
         for path in self.files:
-            text, readable = imp.file_line(path, refused, ready)
+            name, words, tail, readable = imp.file_parts(path, refused, ready)
+            text = name + words + tail
             self.file_list.addItem(text)
             item = self.file_list.item(self.file_list.count() - 1)
             item.setToolTip(text)
+            item.setData(PARTS_ROLE, (name, words, tail))
             if not readable:
                 item.setForeground(self.palette().color(self.palette().ColorGroup.Disabled,
                                                         self.palette().ColorRole.Text))

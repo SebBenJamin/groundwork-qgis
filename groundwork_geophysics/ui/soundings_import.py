@@ -125,17 +125,24 @@ def file_line(path, refused: dict, table_ready: bool = False) -> tuple[str, bool
     in the user's words, that a table's columns still need assigning, or why it is not read
     ("not a text file", "not a table of soundings", a reader's reason); ``refused``: the
     message of each file not read, by file name."""
+    name, words, tail, readable = file_parts(path, refused, table_ready)
+    return name + words + tail, readable
+
+
+def file_parts(path, refused: dict, table_ready: bool = False) -> tuple[str, str, str, bool]:
+    """``file_line`` in its parts: the file name, " – " and its format in the user's words
+    (or ""), ": not read — " and why (or ""), and whether it will be read."""
     path = Path(path)
     name = file_reader(path, None, table_ready)
     if name is None:
         problem = table_problem(path)
-        return ((f"{path.name}: not read — {problem}", False) if problem
-                else (f"{path.name} – {TABLE_WORDS}", True))
+        return ((path.name, "", f": not read — {problem}", False) if problem
+                else (path.name, f" – {TABLE_WORDS}", "", True))
     message = refused.get(path.name)
-    words = sounding_reader(name).label
+    words = f" – {sounding_reader(name).label}"
     if message:
-        return f"{path.name} – {words}: not read — {_reason(message, path.name)}", False
-    return f"{path.name} – {words}", True
+        return path.name, words, f": not read — {_reason(message, path.name)}", False
+    return path.name, words, "", True
 
 
 def format_words(path, reader: str | None = None, table_ready: bool = False) -> str:

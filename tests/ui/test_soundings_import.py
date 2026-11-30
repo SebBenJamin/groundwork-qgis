@@ -1116,3 +1116,43 @@ def test_without_a_profile_the_result_says_where_the_soundings_are(project_store
                         _settings(buffer=25.0))
     assert result.message.endswith(
         "The soundings are on the map; they show on any profile drawn within 25 m of them.")
+
+
+def test_a_file_line_cuts_the_name_never_the_format_or_the_reason(qgis_app):
+    """The name is cut in the middle; the format words and a refused file's reason are
+    always readable (the reason may go on to a second line)."""
+    from qgis.PyQt.QtGui import QFont, QFontMetricsF
+
+    from groundwork_geophysics.ui.soundings_import_dialog import file_line_rows
+    fm = QFontMetricsF(QFont("Segoe UI", 9))
+    name = "L2-40-3_Project12_SMOOTH_inv_with_a_long_tail.xyz"
+    words = " – Aarhus Workbench / SPIA model"
+    tail = ": not read — the row's values do not fit its columns"
+    rows = file_line_rows(fm, 300.0, name, words, tail)
+    assert len(rows) >= 2 and "…" in rows[0] and rows[0].endswith(words + ":")
+    assert rows[0].startswith("L2-") and " ".join(rows[1:]) == tail[2:]
+    assert all(fm.horizontalAdvance(r) <= 300.0 for r in rows)
+    (one,) = file_line_rows(fm, 300.0, name, words, "")             # read: one line
+    assert "…" in one and one.endswith(words) and one.startswith("L2-")
+    wide = file_line_rows(fm, 2000.0, name, words, tail)
+    assert wide == [name + words + tail]                             # room: as it is
+
+
+def test_the_dialogs_file_list_draws_the_lines_so(project_store, tmp_path, make_dialog):
+    from groundwork_geophysics.ui.soundings_import_dialog import FileLineDelegate
+    st, prj = project_store
+    bad = workbench_xyz(tmp_path / "L2-40-3_Project12_SMOOTH_inv_long_name.xyz",
+                        n_soundings=1, header="spia")
+    bad.write_text(bad.read_text(encoding="ascii").replace("  70.0  ", "  seventy  "),
+                   encoding="ascii")
+    good = workbench_xyz(tmp_path / "L2-40-4_Project13_SMOOTH_inv_long_name.xyz")
+    dlg = make_dialog(prj, st, [bad, good])
+    assert isinstance(dlg.file_list.itemDelegate(), FileLineDelegate)
+    assert dlg.height() <= 580
+    dlg.resize(760, dlg.height())
+    dlg.show()
+    dlg.file_list.doItemsLayout()
+    refused, read = (dlg.file_list.visualItemRect(dlg.file_list.item(i)) for i in (0, 1))
+    assert refused.height() > read.height()                          # the reason: 2nd line
+    assert dlg.file_list.item(0).toolTip() == dlg.file_list.item(0).text()
+    assert "not read — " in dlg.file_list.item(0).text()
