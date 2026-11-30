@@ -198,6 +198,17 @@ def _migrate_3_to_4(path: Path) -> None:
         raise ValueError(f"{message} ({exc})") from None
 
 
+def _remapped_ground(record: dict, old_ch, new_ch) -> dict:
+    """A remembered ground line (``{"s", "z"}``) on the new line: its distances remapped
+    as the pieces' are, in order, to the centimetre (one point per distance)."""
+    s = np.round(remap(old_ch, new_ch, np.asarray(record["s"], dtype=float)), 2)
+    z = np.asarray(record["z"], dtype=float)
+    order = np.argsort(s, kind="stable")
+    s, z = s[order], z[order]
+    keep = np.r_[True, np.diff(s) > 0]
+    return {"s": [float(v) for v in s[keep]], "z": [float(v) for v in z[keep]]}
+
+
 class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
     def __init__(self, path: Path, crs_authid: str):
         self.path = Path(path)
@@ -503,8 +514,8 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
                           name: str | None = None) -> dict[str, int]:
         """Replace the profile's line by ``xy`` and carry everything that sits on it along,
         in one transaction (a failure changes nothing): field notes, the current
-        interpretation version's piece vertices and the reference height are remapped
-        with ``chainage.remap`` (what lies past the old ends goes along 1:1); every
+        interpretation version's piece vertices, the ground line they hang on
+        (``interp_ground``) and the reference height are remapped with ``chainage.remap`` (what lies past the old ends goes along 1:1); every
         station set is projected onto the new line again.
         ``station_set`` (made on the new line) is saved with them, ``metadata`` replaces
         the profile's and ``name`` renames it (checked before anything is written). A
@@ -519,6 +530,10 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
         if ref:
             new.metadata["reference_height"] = {
                 "s": float(remap(old_ch, new_ch, ref["s"])), "z": ref["z"]}
+        ground = new.metadata.get("interp_ground")
+        if isinstance(ground, dict) and ground.get("s"):
+            # the ground the current interpretation hangs on goes with its pieces
+            new.metadata["interp_ground"] = _remapped_ground(ground, old_ch, new_ch)
         counts = {"stations": 0, "pieces": 0, "notes": 0}
         sets = [s for s in self.station_sets(profile_id)
                 if station_set is None or s.id != station_set.id]
