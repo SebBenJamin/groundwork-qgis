@@ -2,8 +2,10 @@
 
 A column at screen position ``x_px``: one box per layer down to the sounding's ``bottom``,
 coloured by its resistivity (``sounding_colours``), paler below the depth of investigation
-with a tick on both sides there; an outline, which a run of touching columns has only along
-its outer edge (top, bottom and the free ends); depth
+with a tick on both sides there; an outline, which a run of touching columns has along its
+outer edge (top, bottom and the free ends) and, where two columns of ``MIN_OUTLINE_PX`` or
+more meet, down the pixel column they share (each column draws that line over its own
+depth, so a step between different bottoms is closed); depth
 ticks, the curve track and layer text through the helpers ``draw_borehole`` uses.
 Widths are screen pixels; ``y_of_depth`` maps depth below the top to pixel y. Boxes are
 drawn on whole pixels without antialiasing, so columns of a dense line meet but never share
@@ -309,6 +311,33 @@ def _in_view(points, bounds, within):
             yield p, bounds.get(id(p)) or (None, None)
 
 
+def neighbour_widths(points, bounds, to_px, width_px) -> Callable:
+    """A function: sounding of ``points`` -> the pixel widths (left, right) of the columns of
+    its neighbours of the same entry on screen (None where it has none), when chainage maps
+    to pixel x by ``to_px``. ``bounds``: ``bounds_m(points)``; ``width_px``: a sounding's
+    column width setting, as a function of the point. Worked out per sounding asked for."""
+    near: dict = {}
+    for ordered in _by_entry(points):
+        for i, q in enumerate(ordered):
+            near[id(q)] = (ordered[i - 1] if i > 0 else None,
+                           ordered[i + 1] if i + 1 < len(ordered) else None)
+    flip = to_px(1.0) < to_px(0.0)
+
+    def width(q) -> float | None:
+        if q is None:
+            return None
+        left, right = column_span(to_px(q.s), width_px(q), None,
+                                  limits_px(bounds.get(id(q)), to_px))
+        return float(right - left)
+
+    def of(p) -> tuple:
+        before, after = near.get(id(p), (None, None))
+        if flip:
+            before, after = after, before
+        return width(before), width(after)
+    return of
+
+
 def open_sides(x_px: float, width_px: float, max_width_px: float | None,
                limits: tuple | None) -> tuple[bool, bool]:
     """Whether the column's left and right sides are its own: not cut half-way to a
@@ -373,27 +402,33 @@ def _doi(p, bottom: float) -> float | None:
     return float(d)
 
 
-def _run_outline(painter, col: QRectF, sides: tuple[bool, bool]) -> None:
-    """The outline of a column that touches a neighbour: its top and bottom, and only its
-    free sides, so a run of touching columns (a repeat pair, a towed line) is framed along
-    its outer edge and split by colour alone."""
+def _run_outline(painter, col: QRectF, sides: tuple[bool, bool],
+                 dividers: tuple[bool, bool] = (False, False)) -> None:
+    """The outline of a column that touches a neighbour: its top and bottom, its free
+    sides, and a divider on each side in ``dividers``: the pixel column shared with that
+    neighbour (``right`` is the right neighbour's first; ``left`` its own first), over this
+    column's own depth. A run of touching columns (a repeat pair, a towed line) is framed
+    along its outer edge; where both of two columns are wide enough the two draw their
+    divider on the same pixel column, from the higher top down to the deeper bottom."""
     left, right, top, bottom = col.left(), col.right(), col.top(), col.bottom()
     end = right if sides[1] else right - 1          # the neighbour's line starts at ``right``
     painter.drawLine(QPointF(left, top), QPointF(end, top))
     painter.drawLine(QPointF(left, bottom), QPointF(end, bottom))
-    if sides[0]:
+    if sides[0] or dividers[0]:
         painter.drawLine(QPointF(left, top), QPointF(left, bottom))
-    if sides[1]:
+    if sides[1] or dividers[1]:
         painter.drawLine(QPointF(right, top), QPointF(right, bottom))
 
 
 def draw_sounding(painter, rc, x_px: float, y_of_depth: Callable[[float], float], p,
                   opts: ColumnOptions, colour_of: Callable[[float], QColor], styles: dict,
                   ranges: dict, max_width_px: float | None = None,
-                  limits: tuple | None = None) -> QRectF:
+                  limits: tuple | None = None, beside: tuple | None = None) -> QRectF:
     """Draw sounding ``p``; returns the drawn area (column, tick, track, text) for hit
     tests. ``max_width_px`` limits the width (the distance to the next sounding);
-    ``limits`` (``limits_px``) bound it on each side half-way to its neighbours."""
+    ``limits`` (``limits_px``) bound it on each side half-way to its neighbours;
+    ``beside``: the neighbours' pixel widths, left and right (``neighbour_widths``): a side
+    it shares with a neighbour gets a divider when both are ``MIN_OUTLINE_PX`` or wider."""
     layers = _layers(p)
     bottom = layers[-1][1] if layers else float(p.bottom or 0.0)
     left, right = column_span(x_px, opts.width_px, max_width_px, limits)
@@ -436,7 +471,10 @@ def draw_sounding(painter, rc, x_px: float, y_of_depth: Callable[[float], float]
             if w >= MIN_OUTLINE_PX:
                 painter.drawRect(col)
         elif not touches(opts.width_px, max_width_px):      # cut half-way to a neighbour
-            _run_outline(painter, col, sides)
+            dividers = tuple(not own and w >= MIN_OUTLINE_PX and n is not None
+                             and n >= MIN_OUTLINE_PX
+                             for own, n in zip(sides, beside or (None, None)))
+            _run_outline(painter, col, sides, dividers)
         if y_doi is not None:
             # as long as the room beside the column allows (none on a dense line)
             tick = TICK_PX if max_width_px is None else min(TICK_PX, (max_width_px - w) / 2)

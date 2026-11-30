@@ -1159,3 +1159,27 @@ def test_with_name_elevation_and_distance_ticked_both_rows_still_fit(fake_dock, 
         finally:
             v.close()
             v.deleteLater()
+
+
+def test_a_repeat_pair_in_the_viewer_is_split_by_a_divider(fake_dock, qgis_app):
+    """Two soundings with the same model 2 cm apart: two half columns, the pixel column
+    where they meet in the outline colour (as on the section)."""
+    from groundwork_geophysics.core.context import ContextItems
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    points = [_snd(20.0, "A"), _snd(20.02, "B")]
+    setting = SoundingSetting("S1", log_layer_id="tab", value_field="rho", method="tem")
+    fake_dock.provider.items["pair"] = ContextItems(points=points, sounding_views={0: setting})
+    v = _fresh(fake_dock, qgis_app, pid="pair", options={"mode": "true", "axis": "depth"})
+    try:
+        img = v.canvas.render_image()
+        rects = dict((p.label, r) for p, r in v.canvas.column_rects)
+        boundary = int(round(rects["A"].right()))
+        assert boundary == int(round(rects["B"].left()))
+        assert rects["A"].width() >= 4 and rects["B"].width() >= 4
+        for depth in (2.0, 8.0, 20.0):
+            y = int(v.canvas.transform.to_px(0.0, -depth)[1])
+            assert _close(img.pixel(boundary, y), (0, 0, 0), tol=60), depth
+            assert not _close(img.pixel(boundary - 3, y), (0, 0, 0), tol=60), depth
+    finally:
+        v.close()
+        v.deleteLater()

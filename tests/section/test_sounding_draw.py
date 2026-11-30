@@ -544,7 +544,9 @@ def test_a_column_cut_by_neighbours_on_both_sides_has_no_side_lines(qgis_app):
     assert _close(free.pixel(92, 100), (0, 0, 0), tol=60)
 
 
-def test_a_repeat_pair_reads_as_one_framed_column_split_down_the_middle(qgis_app):
+def test_a_repeat_pair_is_one_frame_with_a_divider_down_the_middle(qgis_app):
+    """Item 14: the two half columns (8 px each) are split by a divider, not by colour
+    alone (until then this pinned the outer sides only)."""
     a = _sounding(60.0, tops=(0.0,), values=(10.0,), bottom=2.0, doi=None)
     b = _sounding(60.03, tops=(0.0,), values=(500.0,), bottom=2.0, doi=None)
     scale = _scale()
@@ -552,9 +554,52 @@ def test_a_repeat_pair_reads_as_one_framed_column_split_down_the_middle(qgis_app
     mid = _y(-1.0)
     painted = sorted(_painted_columns(img, mid))
     dark = [x for x in painted if _close(img.pixel(x, mid), (0, 0, 0), tol=60)]
-    assert dark == [painted[0], painted[-1]]                  # the outer sides only
-    inner = [x for x in painted[1:-1]]
+    assert dark == [painted[0], _x(60.015), painted[-1]]      # the outer sides and divider
+    inner = [x for x in painted[1:-1] if x != _x(60.015)]
     assert all(_close(img.pixel(x, mid), _scale_rgb(scale, 10.0), tol=3)
                or _close(img.pixel(x, mid), _scale_rgb(scale, 500.0), tol=3) for x in inner)
     top = _y(0.0)
     assert all(_close(img.pixel(x, top), (0, 0, 0), tol=60) for x in painted)   # one frame
+
+
+# -- a divider between soundings that share one outline ---------------------------------------
+def _pair(bottom_b=2.0, values_b=(10.0,)):
+    """A repeat pair 3 cm apart at 16 px: two half columns of 8 px meeting at pixel 200."""
+    a = _sounding(60.0, tops=(0.0,), values=(10.0,), bottom=2.0, doi=None)
+    b = _sounding(60.03, tops=(0.0,), values=values_b, bottom=bottom_b, doi=None)
+    return _img(_results(_section([a, b], column_px=16), layers=[_layer(_scale())]))
+
+
+def test_a_pair_with_the_same_model_is_split_by_a_divider(qgis_app):
+    """Identical models: the pixel column where the two meet has the outline colour from
+    the tops down to the bottoms, so the pair never reads as one sounding."""
+    img = _pair()
+    fill = _scale_rgb(_scale(), 10.0)
+    boundary = _x(60.015)                                      # 200: b's first pixel
+    assert _close(img.pixel(boundary - 3, _y(-1.0)), fill, tol=3)
+    assert _close(img.pixel(boundary + 3, _y(-1.0)), fill, tol=3)
+    for z in (-0.1, -0.5, -1.0, -1.5, -1.9):
+        assert _close(img.pixel(boundary, _y(z)), (0, 0, 0), tol=60), z
+    assert img.pixel(boundary, _y(-2.0) + 3) == 0xFFFFFFFF      # not below the bottoms
+
+
+def test_a_step_between_different_bottoms_is_closed(qgis_app):
+    """b ends at 1 m, a at 2 m: below b's bottom a's side is free and gets its line, so the
+    outline of the pair is closed where the bottom line steps."""
+    img = _pair(bottom_b=1.0)
+    boundary = _x(60.015)
+    for z in (-0.5, -0.9, -1.2, -1.5, -1.9):
+        assert _close(img.pixel(boundary, _y(z)), (0, 0, 0), tol=60), z
+    assert img.pixel(boundary + 3, _y(-1.5)) == 0xFFFFFFFF      # b ends at 1 m
+
+
+def test_a_dense_line_has_no_dividers(qgis_app):
+    """2 px columns (narrower than MIN_OUTLINE_PX): split by colour alone, no dividers."""
+    ss = 40.0 + 0.2 * np.arange(200)
+    points = [_sounding(float(s), tops=(0.0, 1.0), values=(10.0, 500.0), bottom=2.0,
+                        doi=None) for s in ss]
+    img = _img(_results(_section(points), layers=[_layer(_scale())]))
+    row = _y(-0.5)
+    fill = _scale_rgb(_scale(), 10.0)
+    inner = range(_x(float(ss[0])) + 2, _x(float(ss[-1])) - 1)
+    assert all(_close(img.pixel(x, row), fill, tol=3) for x in inner)

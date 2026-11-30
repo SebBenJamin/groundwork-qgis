@@ -32,7 +32,7 @@ from .borehole_draw import (ColumnOptions, SymbolPool, draw_borehole, draw_flag,
                             layer_text_width, shown_curve_keys, text_font,
                             track_header_px)
 from .sounding_draw import (EntryColours, bounds_m, column_span, draw_sounding, limits_px,
-                            texted)
+                            neighbour_widths, texted)
 from ..core.numbers import fmt
 from ..ids import LEGACY_ID
 
@@ -244,6 +244,8 @@ class BoreholeCanvas(QWidget):
         header = track_header_px(text_font(painter, rc))   # above a borehole's curve tracks
         colours = EntryColours(v.items, v.layers) if v.items is not None else None
         bounds = bounds_m(points) if v.mode == "true" else {}   # a dense line: narrower
+        beside = neighbour_widths(points, bounds, lambda s: t.to_px(s, 0.0)[0],
+                                  lambda _q: COLUMN_PX) if bounds else None
         pending = []                      # labels, placed after all columns (no overlaps)
         areas = []                        # (drawn area, column) of each column
         with SymbolPool(rc) as pool:      # each interval symbol started once per frame
@@ -264,7 +266,8 @@ class BoreholeCanvas(QWidget):
                     lims = limits_px(bounds.get(id(p)), lambda s: t.to_px(s, 0.0)[0])
                     left, right = column_span(px, COLUMN_PX, None, lims)
                     area = draw_sounding(painter, rc, px, y_of, p, opts, colours(p.entry),
-                                         styles, ranges, None, lims)
+                                         styles, ranges, None, lims,
+                                         beside(p) if beside is not None else None)
                 else:
                     drawn = p if v.show_check["lithology"].isChecked() else replace(
                         p, log=[], total_depth=column_depth(p))
