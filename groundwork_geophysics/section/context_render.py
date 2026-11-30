@@ -238,10 +238,10 @@ def plan_labels(painter, rc, wt, items, surface) -> dict:
     ``LABEL_ROWS``). Keyed by ``id()`` of the item. Every sounding has its own name; a
     name that, centred on its column, would reach over a neighbouring sounding's column is
     left out (a towed line: the readout names them). With the painter clipped to the plot,
-    a name is drawn only where it fits inside the frame: one that would reach over a side
-    is left out; one whose first row would reach over the top comes down under the frame
-    while it stays clear of the station marks (no band or note lanes), else it is left
-    out."""
+    a label whose row would reach over the top is left out; a sounding's name is drawn
+    only inside the frame: one that would reach over a side is left out, one whose first
+    row would reach over the top comes down under the frame while it stays clear of the
+    station marks (no band or note lanes). Other labels are planned as before."""
     if surface is None or len(surface[0]) < 1:
         return {}
     set_label_font(painter, rc)
@@ -283,12 +283,12 @@ def plan_labels(painter, rc, wt, items, surface) -> dict:
         spans.append((x - half_w, x + half_w, _label_priority(item)))
         xs.append(x)
     out = {}
-    # the visible plot (the panel and plates clip to it): a label that would reach over its
-    # frame is left out rather than cut off
+    # the visible plot's top (the panel and plates clip to it): a label above it is left
+    # out rather than cut off
     clip = painter.clipBoundingRect() if painter.hasClipping() else None
     top = clip.top() if clip is not None else None
-    # without a band or note lanes, a name may come down to the station marks when the first
-    # row would reach over the top of the frame
+    # a sounding's name, without a band or note lanes, may come down to the station marks
+    # when its first row would reach over the top of the frame
     marks = station_marks_px(mm(rc, 1.0)) + 1.0
     from ..core.context import ProjectedPoint
     # rows follow the ground under each label, so over a dip two different rows can meet:
@@ -298,25 +298,30 @@ def plan_labels(painter, rc, wt, items, surface) -> dict:
     for i in order:
         item, s, text, rgb = specs[i]
         x0, x1 = spans[i][0], spans[i][1]
-        if clip is not None and isinstance(item, ProjectedPoint) and (
-                x0 < clip.left() or x1 > clip.right()):
-            continue                                    # it would be cut by the frame's side
+        sounding = isinstance(item, ProjectedPoint) and item.kind == "sounding"
+        if sounding and clip is not None:
+            half = (fm.horizontalAdvance(text) + 4) / 2   # the drawn backing (draw_label)
+            if xs[i] - half < clip.left() or xs[i] + half > clip.right():
+                continue                                # a sounding's name is never cut
         ground = surface_y(wt, surface, s)
         base = ground - far - mm(rc, 1.0) - lanes
-        lowest = base if items.band or lanes else ground - marks
         for row in range(LABEL_ROWS):
             y = base - row * h
+            last = False
             if top is not None and y - h < top:
-                y = top + h                             # as high as the frame allows
-                if y > lowest:
-                    break                               # no room under the frame: left out
+                if not sounding:
+                    break                               # higher rows are further out of view
+                # a sounding's name comes down under the frame, clear of the station marks
+                y, last = top + h, True
+                if y > (base if items.band or lanes else ground - marks):
+                    break
             if all(x1 <= a0 or x0 >= a1 or y <= b0 or y - h >= b1
                    for a0, b0, a1, b1 in placed):
                 placed.append((x0, y - h, x1, y))
                 out[id(item)] = Label(xs[i], y, text, rgb)
                 break                                   # no room in any row: left out
-            if top is not None and y - h <= top:
-                break                                   # higher rows are further out of view
+            if last:
+                break
     return out
 
 

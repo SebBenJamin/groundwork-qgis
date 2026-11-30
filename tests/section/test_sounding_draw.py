@@ -685,3 +685,96 @@ def test_a_name_with_room_under_the_plot_top_is_drawn_inside_it(qgis_app):
     (label,) = plan.values()
     assert label.text == "L5-20-1"
     assert top + 8 <= label.y <= surface_y - room          # under the frame, above the marks
+
+
+# -- polish 2, fix round 1: only sounding names follow the new rules -----------------------------
+_B, _M, _R = ("BH-LEFT", 40.0), ("BH-MID", 200.0), ("BH-RIGHT", 360.0)
+_ROW0, _NOTE_ROW0, _NOTE_ROW1 = 104.05, 100.27, 85.27
+_PLAIN = sorted([(n, x, _ROW0) for n, x in (_B, _M, _R, ("P3", 160.0), ("PT", 120.0),
+                                             ("X-LINE", 260.0))])
+_NOTED = sorted([(n, x, _NOTE_ROW0) for n, x in (_B, _R, ("P3", 160.0), ("PT", 120.0),
+                                                  ("X-LINE", 260.0), ("wet ground", 200.0))]
+                + [("BH-MID", 200.0, _NOTE_ROW1)])
+#: the plan master (3722a50) makes of these cases, run on a worktree of master: boreholes at
+#: both side edges are drawn (cut by the frame there, as always), nothing comes down under a
+#: low top
+AT_MASTER = {(band, notes, top): (_NOTED if notes else _PLAIN) if top < 90 else []
+             for band in (False, True) for notes in (False, True) for top in (0.0, 70.0, 95.0)}
+
+
+def _borehole_only(band, notes):
+    from groundwork_geophysics.core.colors import ColorScale
+    from groundwork_geophysics.core.context import (BandSegment, ContextItems, Crossing,
+                                                    ProjectedPoint)
+    from groundwork_geophysics.core.field_notes import FieldNote
+    from groundwork_geophysics.core.ties import Tie, TieColumn
+    col = TieColumn("P3 model", np.array([0.0, -1.0]), np.array([-1.0, -2.0]),
+                    np.array([10.0, 500.0]), ColorScale(), "resistivity", "ohm.m")
+    pts = [ProjectedPoint(44.0, 1.0, "BH-LEFT", "borehole", -2.0),
+           ProjectedPoint(60.0, 1.0, "BH-MID", "borehole", -2.0),
+           ProjectedPoint(76.0, 1.0, "BH-RIGHT", "borehole", -2.0),
+           ProjectedPoint(52.0, 1.0, "PT", "point")]
+    return ContextItems(
+        points=pts, crossings=[Crossing(66.0, "X-LINE", "line", 90.0, rgb=(0, 0, 255))],
+        ties=[Tie(56.0, "p3", "P3", 30.0, 0.0, [col])],
+        band=[BandSegment(40.0, 80.0, "Sand")] if band else [],
+        field_notes=[FieldNote("n", "p1", 41.0, 79.0, "wet ground")] if notes else [])
+
+
+def _plan_case(items, top):
+    from qgis.core import QgsRenderContext
+    from qgis.PyQt.QtCore import QRectF
+    from qgis.PyQt.QtGui import QImage, QPainter, QTransform
+    from groundwork_geophysics.section.context_render import plan_labels
+    img = QImage(400, 300, QImage.Format.Format_ARGB32)
+    painter = QPainter(img)
+    try:
+        painter.setClipRect(QRectF(50.0, top, 300.0, 300.0 - top))
+        rc = QgsRenderContext.fromQPainter(painter)
+        surface = (np.array([40.0, 80.0]), np.array([-2.0, -2.0]))
+        return plan_labels(painter, rc, QTransform(10.0, 0.0, 0.0, -50.0, -400.0, 50.0),
+                           items, surface)
+    finally:
+        painter.end()
+
+
+@pytest.fixture
+def ui_font(qgis_app):
+    from qgis.PyQt.QtGui import QFont
+    was = qgis_app.font()
+    qgis_app.setFont(QFont("Segoe UI", 9))           # the font master's plans were made in
+    yield
+    qgis_app.setFont(was)
+
+
+@pytest.mark.parametrize("band", [False, True])
+@pytest.mark.parametrize("notes", [False, True])
+@pytest.mark.parametrize("top", [0.0, 70.0, 95.0])
+def test_labels_of_a_profile_without_soundings_are_planned_as_at_master(ui_font, band, notes,
+                                                                        top):
+    """Boreholes, a plain point, a crossing, a tie and a field note, with and without a band,
+    with note lanes, at both side edges and under a low top: the plan is master's."""
+    plan = _plan_case(_borehole_only(band, notes), top)
+    got = sorted((lab.text, round(lab.x, 2), round(lab.y, 2)) for lab in plan.values())
+    assert got == AT_MASTER[(band, notes, top)]
+
+
+def test_a_sounding_name_is_left_out_only_when_its_drawn_backing_would_cross_the_side(
+        ui_font):
+    """Review M2: the side rule takes the drawn text with its backing (``draw_label``), not
+    the wider span kept between neighbouring labels."""
+    from qgis.core import QgsRenderContext
+    from qgis.PyQt.QtGui import QImage, QPainter
+    from groundwork_geophysics.section.context_render import set_label_font
+    img = QImage(10, 10, QImage.Format.Format_ARGB32)
+    painter = QPainter(img)
+    try:
+        set_label_font(painter, QgsRenderContext.fromQPainter(painter))
+        half = (painter.fontMetrics().horizontalAdvance("S-EDGE") + 4) / 2
+    finally:
+        painter.end()
+    for gap, shown in ((1.0, True), (-1.0, False)):     # backing 1 px inside / outside
+        s = (50.0 + half + gap + 400.0) / 10.0
+        plan = _plan_clipped(_section([_sounding(s, label="S-EDGE")], column_px=16),
+                             (50, 0, 300, 300))
+        assert bool(plan) is shown, gap
