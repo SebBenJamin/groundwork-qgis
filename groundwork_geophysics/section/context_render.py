@@ -93,11 +93,16 @@ def band_offsets(rc, level: int = 0) -> tuple[float, float]:
     return band_offsets_px(mm(rc, 1.0), level)
 
 
-def band_offsets_px(px_per_mm: float, level: int = 0) -> tuple[float, float]:
-    """``band_offsets`` for ``px_per_mm`` device pixels per millimetre."""
+def station_marks_px(px_per_mm: float) -> float:
+    """Device pixels above the surface the station triangles and their numbers take."""
     half = max(3.0, px_per_mm)
     number = max(10, round(px_per_mm * 3.0))
-    near = 2 * half + 1.6 * number + px_per_mm * BAND_GAP + level * px_per_mm * (
+    return 2 * half + 1.6 * number
+
+
+def band_offsets_px(px_per_mm: float, level: int = 0) -> tuple[float, float]:
+    """``band_offsets`` for ``px_per_mm`` device pixels per millimetre."""
+    near = station_marks_px(px_per_mm) + px_per_mm * BAND_GAP + level * px_per_mm * (
         BAND_THICKNESS + STRIP_GAP)
     return near, near + px_per_mm * BAND_THICKNESS
 
@@ -232,7 +237,11 @@ def plan_labels(painter, rc, wt, items, surface) -> dict:
     on its chainage; a label that would overlap one in its row goes one row higher (up to
     ``LABEL_ROWS``). Keyed by ``id()`` of the item. Every sounding has its own name; a
     name that, centred on its column, would reach over a neighbouring sounding's column is
-    left out (a towed line: the readout names them)."""
+    left out (a towed line: the readout names them). With the painter clipped to the plot,
+    a name is drawn only where it fits inside the frame: one that would reach over a side
+    is left out; one whose first row would reach over the top comes down under the frame
+    while it stays clear of the station marks (no band or note lanes), else it is left
+    out."""
     if surface is None or len(surface[0]) < 1:
         return {}
     set_label_font(painter, rc)
@@ -274,9 +283,14 @@ def plan_labels(painter, rc, wt, items, surface) -> dict:
         spans.append((x - half_w, x + half_w, _label_priority(item)))
         xs.append(x)
     out = {}
-    # the visible plot's top (the panel and plates clip to it): a label above it is left
-    # out rather than cut off
-    top = painter.clipBoundingRect().top() if painter.hasClipping() else None
+    # the visible plot (the panel and plates clip to it): a label that would reach over its
+    # frame is left out rather than cut off
+    clip = painter.clipBoundingRect() if painter.hasClipping() else None
+    top = clip.top() if clip is not None else None
+    # without a band or note lanes, a name may come down to the station marks when the first
+    # row would reach over the top of the frame
+    marks = station_marks_px(mm(rc, 1.0)) + 1.0
+    from ..core.context import ProjectedPoint
     # rows follow the ground under each label, so over a dip two different rows can meet:
     # every candidate row is checked against the rectangles already placed
     placed: list[tuple[float, float, float, float]] = []
@@ -284,16 +298,25 @@ def plan_labels(painter, rc, wt, items, surface) -> dict:
     for i in order:
         item, s, text, rgb = specs[i]
         x0, x1 = spans[i][0], spans[i][1]
-        base = surface_y(wt, surface, s) - far - mm(rc, 1.0) - lanes
+        if clip is not None and isinstance(item, ProjectedPoint) and (
+                x0 < clip.left() or x1 > clip.right()):
+            continue                                    # it would be cut by the frame's side
+        ground = surface_y(wt, surface, s)
+        base = ground - far - mm(rc, 1.0) - lanes
+        lowest = base if items.band or lanes else ground - marks
         for row in range(LABEL_ROWS):
             y = base - row * h
             if top is not None and y - h < top:
-                break                                   # higher rows are further out of view
+                y = top + h                             # as high as the frame allows
+                if y > lowest:
+                    break                               # no room under the frame: left out
             if all(x1 <= a0 or x0 >= a1 or y <= b0 or y - h >= b1
                    for a0, b0, a1, b1 in placed):
                 placed.append((x0, y - h, x1, y))
                 out[id(item)] = Label(xs[i], y, text, rgb)
                 break                                   # no room in any row: left out
+            if top is not None and y - h <= top:
+                break                                   # higher rows are further out of view
     return out
 
 

@@ -632,3 +632,56 @@ def test_soundings_without_a_pixel_between_two_columns_do_not_hide_the_divider(q
     row = _y(-1.0)
     assert _close(img.pixel(200, row), (0, 0, 0), tol=60)
     assert _close(img.pixel(196, row), fill, tol=3) and _close(img.pixel(204, row), fill, tol=3)
+
+
+# -- polish 2: names inside the plot -----------------------------------------------------------
+def _plan_clipped(items, clip, surface_z=-1.5):
+    """``plan_labels`` with the painter clipped to ``clip`` (the plot area), as the panel
+    and plates draw; 10 px per metre along, 50 px per metre up, 0 m at y 50."""
+    from qgis.core import QgsRenderContext
+    from qgis.PyQt.QtCore import QRectF
+    from qgis.PyQt.QtGui import QImage, QPainter, QTransform
+    from groundwork_geophysics.section.context_render import plan_labels
+    img = QImage(400, 300, QImage.Format.Format_ARGB32)
+    painter = QPainter(img)
+    try:
+        painter.setClipRect(QRectF(*clip))
+        rc = QgsRenderContext.fromQPainter(painter)
+        surface = (np.array([40.0, 80.0]), np.array([surface_z, surface_z]))
+        return plan_labels(painter, rc, QTransform(10.0, 0.0, 0.0, -50.0, -400.0, 50.0),
+                           items, surface)
+    finally:
+        painter.end()
+
+
+def test_a_name_that_would_cross_the_plot_edge_is_left_out_never_cut(qgis_app):
+    """At 45 m the column stands on the plot's left edge (x 50): its name would be cut by
+    the frame, so it is left out; the sounding itself is still drawn (not planned here)."""
+    edge, inside = _sounding(45.0, label="EDGE-1"), _sounding(60.0, label="MID-1")
+    plan = _plan_clipped(_section([edge, inside], column_px=16), (50, 0, 300, 300))
+    shown = {lab.text for lab in plan.values()}
+    assert shown == {"MID-1"}
+    plan = _plan_clipped(_section([edge, inside], column_px=16), (0, 0, 400, 300))
+    assert {lab.text for lab in plan.values()} == {"EDGE-1", "MID-1"}
+
+
+def test_a_name_with_room_under_the_plot_top_is_drawn_inside_it(qgis_app):
+    """The ground 30 px under the plot's top edge on a profile without a band or notes:
+    the first label row would reach above the frame, but the name fits between the frame
+    and the room kept for station numbers, so it is drawn there, inside the frame."""
+    from qgis.core import QgsRenderContext
+    from qgis.PyQt.QtGui import QImage, QPainter
+    from groundwork_geophysics.section.context_render import station_marks_px, mm
+    p = _sounding(60.0, label="L5-20-1")
+    surface_y = 50.0 + 50.0 * 1.5                         # the ground at -1.5 m: y 125
+    img = QImage(10, 10, QImage.Format.Format_ARGB32)
+    painter = QPainter(img)
+    try:
+        room = station_marks_px(mm(QgsRenderContext.fromQPainter(painter), 1.0))
+    finally:
+        painter.end()
+    top = surface_y - room - 20.0                          # 20 px for a name of ~14 px
+    plan = _plan_clipped(_section([p], column_px=16), (0, top, 400, 300 - top))
+    (label,) = plan.values()
+    assert label.text == "L5-20-1"
+    assert top + 8 <= label.y <= surface_y - room          # under the frame, above the marks
