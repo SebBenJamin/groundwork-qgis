@@ -105,3 +105,16 @@ def test_plate_frame_of_deleted_profile(plugin, monkeypatch):
     assert layout.itemById("wb_frame_1").sources() == []
     create_or_update_plate(QgsProject.instance(), st, plug.provider, plate)
     assert "not found" in layout.itemById("wb_placeholder_1").text()
+
+
+def test_move_message_says_what_a_shorter_line_cuts():
+    from groundwork_geophysics.ui.profile_actions import move_message
+    text = move_message("P1", {"pieces": 5, "notes": 1, "removed": 2, "cut": 1})
+    assert text == ("Move the line of profile “P1” to the surveyed points? Moved with it: "
+                    "3 interpretation piece(s), 1 field note(s).\n\nThe new line is "
+                    "shorter: 2 interpretation pieces lie wholly beyond it and will be "
+                    "deleted; 1 piece reaches over one of its ends and will be cut there."
+                    "\n\nDelivered interpretation versions keep their old positions.")
+    one = move_message("P1", {"pieces": 1, "removed": 1})
+    assert "1 interpretation piece lies wholly beyond it and will be deleted." in one
+    assert "reach" not in one

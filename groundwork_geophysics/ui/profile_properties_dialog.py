@@ -316,6 +316,7 @@ class ProfilePropertiesDialog(QDialog):
             made = self._new_set(target, positions)
             if move:
                 counts = self.store.profile_contents(old.id)
+                counts.update(self.store.line_cut_counts(old.id, line))
                 if not profile_actions.confirm_move(self, old.name, counts):
                     return False
             elif made.warnings and not profile_actions.confirm_off_line(self, made.warnings):

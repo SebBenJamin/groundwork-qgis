@@ -8,10 +8,21 @@ DELETE_TEXT = "Delete Profile…"
 
 
 def move_message(name: str, counts: dict) -> str:
-    return (f"Move the line of profile “{name}” to the surveyed points? Moved with it: "
-            f"{counts.get('pieces', 0)} interpretation piece(s), "
-            f"{counts.get('notes', 0)} field note(s). "
-            "Delivered interpretation versions keep their old positions.")
+    removed, cut = counts.get("removed", 0), counts.get("cut", 0)
+    text = (f"Move the line of profile “{name}” to the surveyed points? Moved with it: "
+            f"{counts.get('pieces', 0) - removed} interpretation piece(s), "
+            f"{counts.get('notes', 0)} field note(s).")
+    if removed or cut:
+        said = []
+        if removed:
+            said.append(f"{removed} interpretation piece{'s lie' if removed != 1 else ' lies'} "
+                        "wholly beyond it and will be deleted")
+        if cut:
+            said.append(f"{cut} piece{'s reach' if cut != 1 else ' reaches'} over one of its "
+                        "ends and will be cut there")
+        return (text + "\n\nThe new line is shorter: " + "; ".join(said) + ".\n\n"
+                "Delivered interpretation versions keep their old positions.")
+    return text + " Delivered interpretation versions keep their old positions."
 
 
 def confirm_move(parent, name: str, counts: dict) -> bool:
