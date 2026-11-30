@@ -1,5 +1,6 @@
 """The readout lines for third-party context under the cursor, and the second readout line."""
 import numpy as np
+import pytest
 
 from groundwork_geophysics.core.colors import ColorScale
 from groundwork_geophysics.core.context import (BandSegment, ContextItems, Crossing, LogInterval,
@@ -9,6 +10,9 @@ from groundwork_geophysics.section.context_readout import context_hits
 from groundwork_geophysics.section.readout import format_readout
 
 S = np.array([0.0, 100.0])
+#: numbers are written in QGIS's locale: the session's app pins it to "24.5" (conftest), so
+#: the file reads the same run alone as in the folder run, on any machine
+pytestmark = pytest.mark.usefixtures("qgis_app")
 
 
 def _items():
