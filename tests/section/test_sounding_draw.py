@@ -778,3 +778,37 @@ def test_a_sounding_name_is_left_out_only_when_its_drawn_backing_would_cross_the
         plan = _plan_clipped(_section([_sounding(s, label="S-EDGE")], column_px=16),
                              (50, 0, 300, 300))
         assert bool(plan) is shown, gap
+
+
+# -- the divider threshold: a towed line reads as one band ---------------------------------------
+def _run(step_m, n=12):
+    """``n`` soundings with one model, ``step_m`` apart from 50 m (10 px per metre, 16 px
+    columns): each column ``10 * step_m`` px wide inside the run."""
+    pts = [_sounding(50.0 + step_m * i, tops=(0.0,), values=(10.0,), bottom=2.0, doi=None,
+                     label=f"T{i}", bid=f"T{i}") for i in range(n)]
+    return _img(_results(_section(pts, column_px=16), layers=[_layer(_scale())])), pts
+
+
+def test_a_run_of_5_px_columns_has_no_inner_lines_but_its_outer_frame(qgis_app):
+    img, pts = _run(0.5)
+    fill = _scale_rgb(_scale(), 10.0)
+    row = _y(-1.0)
+    first, last = _x(pts[0].s), _x(pts[-1].s)
+    inner = range(first + 3, last - 2)
+    assert all(_close(img.pixel(x, row), fill, tol=3) for x in inner)    # one band
+    painted = sorted(_painted_columns(img, row))
+    assert _close(img.pixel(painted[0], row), (0, 0, 0), tol=60)          # its free ends
+    assert _close(img.pixel(painted[-1], row), (0, 0, 0), tol=60)
+    top, bottom = _y(0.0), _y(-2.0)
+    for y in (top, bottom):                     # top and bottom: one unbroken line, no ticks
+        assert all(_close(img.pixel(x, y), (0, 0, 0), tol=60)
+                   for x in range(painted[0], painted[-1] + 1)), y
+
+
+def test_a_run_of_8_px_columns_has_a_divider_between_each(qgis_app):
+    img, pts = _run(0.8)
+    row = _y(-1.0)
+    for a, b in zip(pts[1:-2], pts[2:-1]):                 # the inner boundaries
+        boundary = _x((a.s + b.s) / 2)
+        assert any(_close(img.pixel(x, row), (0, 0, 0), tol=60)
+                   for x in (boundary - 1, boundary, boundary + 1)), boundary

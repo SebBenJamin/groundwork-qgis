@@ -3,7 +3,7 @@
 A column at screen position ``x_px``: one box per layer down to the sounding's ``bottom``,
 coloured by its resistivity (``sounding_colours``), paler below the depth of investigation
 with a tick on both sides there; an outline, which a run of touching columns has along its
-outer edge (top, bottom and the free ends) and, where two columns of ``MIN_OUTLINE_PX`` or
+outer edge (top, bottom and the free ends) and, where two columns of ``MIN_DIVIDER_PX`` or
 more meet, down the pixel column they share (each column draws that line over its own
 depth, so a step between different bottoms is closed); depth
 ticks, the curve track and layer text through the helpers ``draw_borehole`` uses.
@@ -31,6 +31,9 @@ from .borehole_draw import (HIGHLIGHT_RGB, OUTLINE_MM, OUTLINE_RGB, TEXT_GAP_PX,
 
 FADE = 0.35                 # of the column's opacity, below the depth of investigation
 MIN_OUTLINE_PX = 4.0        # narrower columns get no outline
+#: two touching columns are split by a line only when both are this wide (a towed line of
+#: narrower columns reads as one band, framed along its outer edge)
+MIN_DIVIDER_PX = 8.0
 UNIT = "Ω·m"
 _CLEAR = QColor(0, 0, 0, 0)
 
@@ -445,7 +448,7 @@ def draw_sounding(painter, rc, x_px: float, y_of_depth: Callable[[float], float]
     tests. ``max_width_px`` limits the width (the distance to the next sounding);
     ``limits`` (``limits_px``) bound it on each side half-way to its neighbours;
     ``beside``: the neighbours' pixel widths, left and right (``neighbour_widths``): a side
-    it shares with a neighbour gets a divider when both are ``MIN_OUTLINE_PX`` or wider, and
+    it shares with a neighbour gets a divider when both are ``MIN_DIVIDER_PX`` or wider, and
     a line on its own edge pixel when only this one is."""
     layers = _layers(p)
     bottom = layers[-1][1] if layers else float(p.bottom or 0.0)
@@ -489,9 +492,9 @@ def draw_sounding(painter, rc, x_px: float, y_of_depth: Callable[[float], float]
             if w >= MIN_OUTLINE_PX:
                 painter.drawRect(col)
         elif not touches(opts.width_px, max_width_px):      # cut half-way to a neighbour
-            met = tuple(not own and w >= MIN_OUTLINE_PX and n is not None
+            met = tuple(not own and w >= MIN_DIVIDER_PX and n is not None
                         for own, n in zip(sides, beside or (None, None)))
-            narrow = tuple(n is not None and n < MIN_OUTLINE_PX for n in beside or (None, None))
+            narrow = tuple(n is not None and n < MIN_DIVIDER_PX for n in beside or (None, None))
             _run_outline(painter, col, sides,
                          tuple(m and not s for m, s in zip(met, narrow)),
                          tuple(m and s for m, s in zip(met, narrow)))
