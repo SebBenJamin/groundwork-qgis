@@ -173,6 +173,11 @@ def test_piece_saves_on_a_local_section_place_nothing(qgis_app, store_with_model
     ctl._finished("line", [(5.0, -3.0), (10.0, -3.0)])
     [piece] = st.pieces(st.current_version().id, p.id)
     assert st.profile(p.id).metadata.get("local_piece_ids") == [piece.id] and calls == []
+    # each save asks the provider's surface whether it is drawn without heights (R1: the
+    # piece itself is listed, so "already marked" no longer ends it early); the surface
+    # worked out once is reused, so a second save places nothing either
+    ctl._finished("line", [(15.0, -3.0), (20.0, -3.0)])
+    assert len(st.profile(p.id).metadata["local_piece_ids"]) == 2 and calls == []
 
 
 def _soundings_and_a_borehole():
