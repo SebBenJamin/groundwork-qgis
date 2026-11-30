@@ -483,7 +483,11 @@ def test_two_centimetres_shorter_is_a_real_cut(line):
     assert (counts["removed"], counts["cut"]) == (1, 1)
 
 
-def test_a_step_the_new_line_does_not_run_along_is_cut_out(tmp_path):
+def test_a_step_in_the_middle_is_mapped_as_before(tmp_path):
+    """The limit, as ruled: a stretch of the old line in the middle that the new line does
+    not run along (the step of an S) is not cut; a piece over it is squeezed onto one place,
+    as before (here two of its points come to lie on 40 m). Only a piece that would collapse
+    below 1 cm is deleted (``test_an_s_shaped_old_line_leaves_no_collapsed_piece``)."""
     from groundwork_geophysics.core.model import profile_from_polyline
     from groundwork_geophysics.store.gpkg_store import ProjectStore
     st = ProjectStore.create(tmp_path / "step.gpkg", CRS)
@@ -494,11 +498,75 @@ def test_a_step_the_new_line_does_not_run_along_is_cut_out(tmp_path):
     _piece(st, p, [(35.0, 200.0), (42.0, 201.0), (48.0, 205.0), (55.0, 206.0)],
            name="over-the-step")
     xy = np.array([[0.0, 0.0], [80.0, 0.0]])
-    assert st.line_cut_counts(p.id, xy)["cut"] == 1
+    assert st.line_cut_counts(p.id, xy) == {"removed": 0, "cut": 0, "notes_to_end": 0,
+                                            "notes_shortened": 0}
     st.move_profile_line(p.id, xy)
-    parts = _now(st, p)["over-the-step"]
-    assert len(parts) == 2
-    for vertices in parts:                              # no vertical segment on 40 m
-        ss = [s for s, _z in vertices]
-        assert len(ss) == len(set(round(v, 6) for v in ss))
-    assert sorted(min(s for s, _z in v) for v in parts) == pytest.approx([35.0, 40.0])
+    [vertices] = _now(st, p)["over-the-step"]
+    assert [s for s, _z in vertices] == pytest.approx([35.0, 40.0, 40.0, 45.0])
+
+
+def _dense(points, step):
+    """The polyline through ``points`` with a vertex every ``step`` metres."""
+    out = [np.asarray(points[0], float)]
+    for a, b in zip(points[:-1], points[1:]):
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        n = max(1, int(np.ceil(np.hypot(*(b - a)) / step)))
+        out += [a + (b - a) * k / n for k in range(1, n + 1)]
+    return np.array(out)
+
+
+def _moved(tmp_path, name, old_xy, new_xy, pieces):
+    from groundwork_geophysics.core.model import profile_from_polyline
+    from groundwork_geophysics.store.gpkg_store import ProjectStore
+    st = ProjectStore.create(tmp_path / f"{name}.gpkg", CRS)
+    p = profile_from_polyline(name, CRS, old_xy)
+    st.save_profile(p)
+    st.ensure_interpretation()
+    for kind, vertices, label in pieces:
+        _piece(st, p, vertices, kind=kind, name=label)
+    counts = st.line_cut_counts(p.id, np.asarray(new_xy, float))
+    st.move_profile_line(p.id, np.asarray(new_xy, float))
+    return counts, _now(st, p)
+
+
+def test_a_densely_digitised_line_turned_keeps_everything(tmp_path):
+    pieces = [("line", [(2.0, 200.0), (6.0, 201.0)], "line"),
+              ("point", [(8.0, 199.0)], "point")]
+    new = [[0.0, 0.0], [5.0, 5.0]]
+    dense_counts, dense = _moved(tmp_path, "dense", _dense([[0, 0], [10, 0]], 0.012), new,
+                                 pieces)
+    plain_counts, plain = _moved(tmp_path, "plain", np.array([[0.0, 0.0], [10.0, 0.0]]),
+                                 new, pieces)
+    assert dense_counts == plain_counts == {"removed": 0, "cut": 0, "notes_to_end": 0,
+                                            "notes_shortened": 0}
+    assert set(dense) == set(plain) == {"line", "point"}
+    for name in plain:
+        assert np.allclose(np.asarray(dense[name][0]), np.asarray(plain[name][0]), atol=0.01)
+
+
+def test_a_dense_arc_moved_to_its_chord_keeps_a_long_piece_whole(tmp_path):
+    t = np.linspace(0.0, np.pi, 400)
+    arc = np.column_stack([50.0 - 50.0 * np.cos(t), 10.0 * np.sin(t)])
+    length = float(np.sum(np.hypot(*np.diff(arc, axis=0).T)))
+    counts, now = _moved(tmp_path, "arc", arc, [[0.0, 0.0], [100.0, 0.0]],
+                         [("line", [(5.0, 200.0), (length - 5.0, 200.0)], "long")])
+    assert (counts["removed"], counts["cut"]) == (0, 0)
+    assert len(now["long"]) == 1
+
+
+@pytest.mark.parametrize("new", [[[0.0, 0.0], [5.0, 5.0]], [[0.0, 0.0], [8.0, 0.0]],
+                                 [[10.0, 0.0], [0.0, 0.0]], [[2.0, 1.0], [9.0, -1.0]]],
+                         ids=["turned", "shorter", "reversed", "shifted"])
+def test_the_result_does_not_depend_on_how_densely_the_line_was_digitised(tmp_path, new):
+    pieces = [("line", [(1.0, 200.0), (9.5, 202.0)], "line"),
+              ("point", [(9.0, 199.0)], "point"),
+              ("polygon", [(3.0, 190.0), (6.0, 190.0), (6.0, 195.0), (3.0, 195.0)], "poly")]
+    old = [[0.0, 0.0], [10.0, 0.0]]
+    a_counts, a = _moved(tmp_path, "dense", _dense(old, 0.012), new, pieces)
+    b_counts, b = _moved(tmp_path, "plain", np.array(old), new, pieces)
+    assert a_counts == b_counts and set(a) == set(b)
+    for name in b:
+        assert len(a[name]) == len(b[name])
+        for va, vb in zip(a[name], b[name]):
+            assert len(va) == len(vb)
+            assert np.allclose(np.asarray(va), np.asarray(vb), atol=0.01)

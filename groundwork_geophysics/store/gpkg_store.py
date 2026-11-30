@@ -14,7 +14,7 @@ import math
 import os
 import threading
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -223,14 +223,10 @@ class LineMap:
     new_ch: object
     beyond: list
     ends: dict
-    #: runs (lo, hi, at) of old chainage that the new line does not run along: an old
-    #: stretch the map does not advance on (a step across the new line), all of it landing
-    #: at ``at``; cut away like the runs beyond, but nothing is placed at an end for them
-    stalls: list = field(default_factory=list)
 
     @property
     def cuts(self) -> bool:
-        return bool(self.beyond or self.stalls)
+        return bool(self.beyond)
 
     def run_of(self, s: float):
         """The run beyond the new line that old chainage ``s`` lies in, or None."""
@@ -239,7 +235,7 @@ class LineMap:
     def kept(self) -> list:
         """The old chainage stretches that are kept (between the runs beyond)."""
         out, lo = [], -math.inf
-        for a, b, _end in sorted(self.beyond + self.stalls):
+        for a, b, _end in sorted(self.beyond):
             if a > lo:
                 out.append((lo, a))
             lo = max(lo, b)
@@ -260,8 +256,10 @@ def line_map(old_ch, new_ch) -> LineMap:
     sampled every 5 cm, with every old vertex and every point where an old segment passes
     the extension of a new end's segment added; between samples where the landing changes
     (inside / on the start / on the end) the change is found by bisection to below 0.1 mm.
-    A run of under 1 cm is the same end. An old segment of at least 1 cm whose two ends land
-    within 1 cm of each other (a step across the new line) is a stall: cut away too."""
+    A run of under 1 cm is the same end. A stretch of the old line in the middle that the
+    new line does not run along (a step across it) is not a run: it is mapped as always
+    (squeezed), and only a piece the move would shrink below 1 cm is deleted
+    (``line_cut_plan``)."""
     length_old, length_new = float(old_ch.length), float(new_ch.length)
     oxy, nxy = np.asarray(old_ch.xy, float), np.asarray(new_ch.xy, float)
     knots = np.r_[0.0, np.cumsum(np.hypot(*np.diff(oxy, axis=0).T))]
@@ -323,13 +321,7 @@ def line_map(old_ch, new_ch) -> LineMap:
         for edge_s, neighbour in ((a, k - 1), (b, k + 1)):
             if 0 <= neighbour < len(states) and states[neighbour] == 1:
                 ends.setdefault(end, edge_s)
-    stalls = []
-    landed = remap(old_ch, new_ch, knots)
-    for k0, k1, f0, f1 in zip(knots[:-1], knots[1:], landed[:-1], landed[1:]):
-        if k1 - k0 >= COLLAPSED and abs(f1 - f0) < COLLAPSED and not any(
-                a <= k0 and k1 <= b for a, b, _e in runs):
-            stalls.append((float(k0), float(k1), float(f0)))   # an old step across it
-    return LineMap(old_ch, new_ch, runs, ends, stalls)
+    return LineMap(old_ch, new_ch, runs, ends)
 
 
 def _remapped_ground(record: dict, old_ch, new_ch, lmap: LineMap | None = None) -> dict:
