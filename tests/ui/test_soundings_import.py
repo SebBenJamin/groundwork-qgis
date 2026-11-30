@@ -1106,7 +1106,8 @@ def test_the_line_profiles_tooltip_says_the_profile_follows_the_soundings(projec
     dlg = make_dialog(prj, st, [workbench_xyz(tmp_path / "s.xyz")])
     tip = dlg.lines_check.toolTip()
     assert "straight" not in tip.lower()
-    assert "follows" in tip and "soundings" in tip
+    assert tip.startswith("For each line, a profile through its soundings in their order")
+    assert "Ground elevation" in tip
 
 
 def test_without_a_profile_the_result_says_where_the_soundings_are(project_store, tmp_path):

@@ -354,9 +354,9 @@ class SoundingsImportDialog(QDialog):
         self.add_to_combo.setToolTip("A new entry, or add to an imported entry of the same "
                                      "method")
         self.lines_check = QCheckBox("Make a profile for each line in the files")
-        self.lines_check.setToolTip("A profile for each line that follows the line's "
-                                    "soundings in their order along it, with their "
-                                    "elevations as its heights")
+        self.lines_check.setToolTip("For each line, a profile through its soundings in their "
+                                    "order along it; the elevations chosen under Ground "
+                                    "elevation become its heights (none: no heights)")
         # repeats are the user's choice: shown only when the files hold some
         self.stored_check = QCheckBox()
         self.twice_check = QCheckBox()
