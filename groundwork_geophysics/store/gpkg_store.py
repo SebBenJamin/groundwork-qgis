@@ -13,6 +13,7 @@ import math
 import os
 import threading
 from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -196,6 +197,17 @@ def _migrate_3_to_4(path: Path) -> None:
                 lyr = ds = None
     except RuntimeError as exc:
         raise ValueError(f"{message} ({exc})") from None
+
+
+def line_cut(old_ch, new_ch) -> tuple[float, float]:
+    """The stretch of the old line's chainage the new line still covers: where its ends lie
+    on the old line, sorted; an end that does not cut into the old line (the same end, or an
+    extension) is unbounded, so what was drawn past it goes along as before."""
+    ends = np.sort(remap(new_ch, old_ch, np.array([0.0, float(new_ch.length)])))
+    lo, hi = float(ends[0]), float(ends[1])
+    tol = 0.005                                 # below the centimetre the plugin keeps
+    return (lo if lo > tol else -math.inf,
+            hi if hi < float(old_ch.length) - tol else math.inf)
 
 
 def _remapped_ground(record: dict, old_ch, new_ch) -> dict:
@@ -529,7 +541,11 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
         ``station_set`` (made on the new line) is saved with them, ``metadata`` replaces
         the profile's and ``name`` renames it (checked before anything is written). A
         dataset's ``placement.zero`` (a chainage) is remapped too. Frozen versions are not touched.
-        Returns the counts ``stations`` (re-projected), ``pieces``, ``notes``."""
+        Where the new line is shorter, the current version's pieces are cut at its new ends
+        (``line_cut``): a piece wholly beyond is deleted (its feature with its last piece),
+        one reaching over is cut there; the list of pieces drawn without heights follows.
+        Returns the counts ``stations`` (re-projected), ``pieces``, ``notes`` and, when a
+        piece was deleted or cut, ``removed`` and ``cut``."""
         old = self.profile(profile_id)
         name = old.name if name is None else self.checked_name(profile_id, name)
         new = Profile(old.id, name, np.asarray(xy, dtype=float), old.crs_authid,
@@ -544,6 +560,18 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
             # the ground the current interpretation hangs on goes with its pieces
             new.metadata["interp_ground"] = _remapped_ground(ground, old_ch, new_ch)
         counts = {"stations": 0, "pieces": 0, "notes": 0}
+        plan = self._line_cut_plan(old, new)
+        if plan:
+            listed = list(new.metadata.get("local_piece_ids") or [])
+            for piece_id, (status, parts) in plan.items():
+                if status == "gone" and piece_id in listed:
+                    listed.remove(piece_id)
+                elif status == "cut" and piece_id in listed:
+                    listed += [new_id for new_id, _v in parts[1:]]
+            if listed:
+                new.metadata["local_piece_ids"] = listed
+            else:
+                new.metadata.pop("local_piece_ids", None)
         sets = [s for s in self.station_sets(profile_id)
                 if station_set is None or s.id != station_set.id]
         notes = self.field_notes(profile_id)
@@ -567,13 +595,26 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
                 counts["notes"] += 1
             if version is not None:
                 lyr = ds.GetLayerByName("interp_pieces")
-                for f in self._select(lyr, f"version_id = {_q(version)} AND "
-                                           f"profile_id = {_q(profile_id)}"):
-                    piece = self._piece_from(f)
-                    piece.vertices = [(float(remap(old_ch, new_ch, s)), float(z))
-                                      for s, z in piece.vertices]
-                    self._write_piece(lyr, piece)
+                pieces = [self._piece_from(f) for f in self._select(
+                    lyr, f"version_id = {_q(version)} AND profile_id = {_q(profile_id)}")]
+                for piece in pieces:
+                    status, parts = plan.get(piece.id, ("kept", [(piece.id, piece.vertices)]))
+                    if status == "gone":
+                        self._delete_where(lyr, f"id = {_q(piece.id)}")
+                        counts["removed"] = counts.get("removed", 0) + 1
+                        continue
+                    if status == "cut":
+                        counts["cut"] = counts.get("cut", 0) + 1
+                    for part_id, vertices in parts:
+                        part = replace(piece, id=part_id, vertices=[
+                            (float(remap(old_ch, new_ch, s)), float(z)) for s, z in vertices])
+                        self._write_piece(lyr, part)
                     counts["pieces"] += 1
+                fl = ds.GetLayerByName("interp_features")
+                for fid in {p.feature_id for p in pieces
+                            if plan.get(p.id, ("kept",))[0] == "gone"}:
+                    if not self._select(lyr, f"feature_id = {_q(fid)}"):
+                        self._delete_where(fl, f"id = {_q(fid)}")
             for d in datasets:
                 zero = (d.reader_options.get("placement") or {}).get("zero")
                 if zero is not None:
@@ -586,6 +627,35 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
             if station_set is not None:
                 self._write_station_set(ds, station_set)
         return counts
+
+    def _line_cut_plan(self, old: Profile, new: Profile) -> dict:
+        """Piece id -> ("cut", [(id, vertices), ...]) or ("gone", []) for the current
+        version's pieces on ``old`` that a line ``new`` shorter at an end does not reach
+        (the first part keeps the piece's id); pieces it leaves whole are not listed."""
+        from ..core.interp_cut import cut_piece
+        from ..core.interpretation import new_id
+        if not self.has_interpretation():
+            return {}
+        lo, hi = line_cut(old.chainage, new.chainage)
+        if lo == -math.inf and hi == math.inf:
+            return {}
+        plan = {}
+        for piece in self.pieces(self.current_version().id, old.id):
+            status, parts = cut_piece(piece.kind, piece.vertices, lo, hi)
+            if status != "kept":
+                plan[piece.id] = (status, [(piece.id if i == 0 else new_id(), v)
+                                           for i, v in enumerate(parts)])
+        return plan
+
+    def line_cut_counts(self, profile_id: str, xy: np.ndarray) -> dict[str, int]:
+        """How many of the current version's pieces on the profile a line ``xy`` would
+        delete (wholly beyond a new end: ``removed``) and cut (reaching over one: ``cut``),
+        for the confirmation before the move."""
+        old = self.profile(profile_id)
+        new = Profile(old.id, old.name, np.asarray(xy, dtype=float), old.crs_authid, {})
+        plan = self._line_cut_plan(old, new)
+        statuses = [status for status, _parts in plan.values()]
+        return {"removed": statuses.count("gone"), "cut": statuses.count("cut")}
 
     def profile_contents(self, profile_id: str) -> dict[str, int]:
         """What deleting the profile removes from the workbench: stations, dataset links,
