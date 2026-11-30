@@ -43,3 +43,32 @@ def test_i1_a_reversed_line_keeps_the_remembered_ground_in_order():
     rec = _remapped_ground({"s": [0.0, 20.0, 100.0], "z": [1.0, 2.0, 3.0]},
                            old.chainage, new.chainage)
     assert rec == {"s": [0.0, 80.0, 100.0], "z": [3.0, 2.0, 1.0]}
+
+
+# -- I-2: an undo or redo that cannot be written clears the whole stack ----------------------
+def test_i2_a_failed_redo_applies_nothing_after_it(drawn, monkeypatch, qgis_app):  # noqa: F811
+    st, p, dock, source, _told = drawn
+    ctl = dock.interp
+    _draw(ctl, [(20.0, 205.0), (25.0, 205.0)])
+    source.points = [replace(q, z_top=215.0) for q in source.points]
+    dock.provider.notify_changed()
+    dock._refresh_now()
+    ctl.follow_ground()
+    _draw(ctl, [(40.0, 200.0), (45.0, 200.0)])
+    stack = ctl.undo.stack
+    stack.undo()
+    stack.undo()                                          # Follow undone: 205 m, 213 m
+    ground = st.profile(p.id).metadata["interp_ground"]
+    assert _z(st, p.id) == {20: 205.0}
+
+    def broken(*_a, **_k):
+        raise RuntimeError("attempt to write a readonly database")
+    monkeypatch.setattr(st, "_tx", broken)
+    stack.redo()                                          # cannot be written
+    monkeypatch.undo()
+    stack.redo()                                          # writable again: applies nothing
+    qgis_app.processEvents()
+    assert _z(st, p.id) == {20: 205.0}
+    assert st.profile(p.id).metadata["interp_ground"] == ground
+    assert dock.provider.ground_change(p.id) == pytest.approx(2.0)
+    assert not stack.canRedo() and not stack.canUndo() and stack.count() == 0
