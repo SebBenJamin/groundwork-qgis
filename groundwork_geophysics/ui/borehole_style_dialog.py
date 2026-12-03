@@ -76,9 +76,11 @@ def drawn_look(copy: QgsVectorLayer, text_field: str):
 
 class BoreholeStyleDialog(QDialog):
     def __init__(self, project, entry, profile_ids: list[str], on_saved: Callable[[], None],
-                 parent=None, profile_name: str = "", title: str = "Borehole style"):
+                 parent=None, profile_name: str = "", title: str = "Borehole style",
+                 shown_note: str = ""):
         """``entry``: a borehole entry, or a sounding entry (its layer table; no text
-        field, so it starts from the style kept for the table)."""
+        field, so it starts from the style kept for the table). ``shown_note``: a line
+        above the editor (e.g. that this style does not show on the open profile)."""
         super().__init__(parent)
         self.project, self.entry, self.on_saved = project, entry, on_saved
         self.log_layer = project.mapLayer(entry.log_layer_id)
@@ -101,6 +103,10 @@ class BoreholeStyleDialog(QDialog):
                            f"only (live source)." if remote else "")
         self.note.setVisible(remote)
         layout.addWidget(self.note)
+        self.shown_note = QLabel(shown_note)
+        self.shown_note.setWordWrap(True)           # never widens the window
+        self.shown_note.setVisible(bool(shown_note))
+        layout.addWidget(self.shown_note)
         self._editor_box = QVBoxLayout()
         layout.addLayout(self._editor_box, 1)
         self.editor = None

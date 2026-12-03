@@ -812,3 +812,86 @@ def test_a_run_of_8_px_columns_has_a_divider_between_each(qgis_app):
         boundary = _x((a.s + b.s) / 2)
         assert any(_close(img.pixel(x, row), (0, 0, 0), tol=60)
                    for x in (boundary - 1, boundary, boundary + 1)), boundary
+
+
+# -- the style window says when its style does not show ---------------------------------------
+def test_style_note_names_the_layer_whose_scale_the_columns_take(qgis_app):
+    from dataclasses import replace
+    from groundwork_geophysics.section.sounding_draw import style_hidden_note
+    model = _layer(_scale())
+    model.dataset = replace(model.dataset, name="Line 5 model")
+    note = style_hidden_note(_setting(), [model])
+    assert "“Line 5 model”" in note and "QGIS style" in note and "Context Layers" in note
+
+
+def test_style_note_is_empty_when_the_style_shows(qgis_app):
+    from groundwork_geophysics.section.sounding_draw import style_hidden_note
+    model = _layer(_scale())
+    assert style_hidden_note(_setting(colour="style"), [model]) == ""    # QGIS style chosen
+    assert style_hidden_note(_setting(), []) == ""                       # nothing lends a scale
+    assert style_hidden_note(_setting(), [_layer(_scale(), visible=False)]) == ""
+    assert style_hidden_note(_setting(), [_layer(_scale(), quantity="p_velocity")]) == ""
+
+
+# -- an entry's own colour scale ------------------------------------------------------------
+def test_own_scale_colours_the_columns_whatever_the_section_shows(qgis_app):
+    from dataclasses import asdict
+    from groundwork_geophysics.section.sounding_draw import sounding_colours, style_hidden_note
+    own = _scale(5.0, 50.0)
+    setting = _setting(colour="own", scale=asdict(own))
+    colour_of = sounding_colours(setting, [_layer(_scale())], _graduated())
+    for value in (3.0, 20.0, 700.0):
+        assert _rgb(colour_of(value)) == _scale_rgb(own, value)
+    assert style_hidden_note(setting, [_layer(_scale())]) == ""     # its window is the scale's
+
+
+def test_own_scale_not_set_yet_is_the_default_scale_over_the_values(qgis_app):
+    from groundwork_geophysics.core.colors import ColorScale
+    from groundwork_geophysics.section.sounding_draw import sounding_colours
+    colour_of = sounding_colours(_setting(colour="own"), [_layer(_scale())], _graduated(),
+                                 values=[4.0, 400.0])
+    auto = ColorScale.auto([4.0, 400.0], log=True, percentiles=(0, 100))
+    assert _rgb(colour_of(40.0)) == _scale_rgb(auto, 40.0)
+
+
+# -- labels and curve tracks from the entries -------------------------------------------------
+def _items(points, **kw):
+    from groundwork_geophysics.core.context import ContextItems
+    return ContextItems(points=points, **kw)
+
+
+def test_section_label_joins_the_parts_the_entry_chose(qgis_app):
+    from groundwork_geophysics.core.context import BoreholeView, LogInterval, ProjectedPoint
+    from groundwork_geophysics.section.context_render import point_label
+    surface = (np.array([0.0, 100.0]), np.array([50.0, 50.0]))
+    snd = ProjectedPoint(20.4, 3.2, "S1", "sounding", z_top=51.26, entry=0)
+    items = _items([snd], sounding_views={0: _setting(labels=["name", "distance"])})
+    text = point_label(items, snd, surface)
+    assert text.startswith("S1 · 20 m, ") and text.endswith("3 m")
+    items.sounding_views[0] = _setting(labels=["elevation"])
+    assert "51" in point_label(items, snd, surface)                  # its own top
+    snd.z_top = None
+    assert "50" in point_label(items, snd, surface)                  # else the ground there
+    items.sounding_views[0] = _setting(labels=[])
+    assert point_label(items, snd, surface) == ""                    # no label at all
+    items.sounding_views[0] = _setting()                             # the name, as before
+    assert point_label(items, snd, surface) == "S1"
+    bh = ProjectedPoint(40.0, -2.0, "B7", "borehole", z_top=49.0, entry=0,
+                        log=[LogInterval(0.0, 1.0, "sand")])
+    items = _items([bh], borehole_views={0: BoreholeView()})
+    assert point_label(items, bh, surface).startswith("B7 ")         # name and offset, as before
+    items.borehole_views[0] = BoreholeView(labels=("name", "distance"))
+    assert point_label(items, bh, surface).startswith("B7 · 40 m, ")
+
+
+def test_curve_track_width_comes_from_the_entry(qgis_app):
+    from groundwork_geophysics.core.context import BoreholeView, ProjectedPoint
+    from groundwork_geophysics.section.context_render_points import section_options
+    snd = ProjectedPoint(20.0, 0.0, "S1", "sounding", entry=0)
+    bh = ProjectedPoint(40.0, 0.0, "B7", "borehole", entry=0)
+    items = _items([snd, bh], sounding_views={0: _setting(track_px=90)},
+                   borehole_views={0: BoreholeView(track_px=70)})
+    assert section_options(None, items, snd).track_px == 90
+    assert section_options(None, items, bh).track_px == 70
+    items = _items([snd], sounding_views={0: _setting()})
+    assert section_options(None, items, snd).track_px == 30          # as before

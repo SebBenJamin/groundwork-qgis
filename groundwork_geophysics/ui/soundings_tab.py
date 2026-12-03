@@ -16,6 +16,7 @@ from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGroupBox, Q
 
 from ..core import soundings as sounding_core
 from ..core.context_settings import (COLUMN_PX_RANGE, MAX_DISTANCE, OPACITY_RANGE,
+                                     TRACK_PX_RANGE,
                                      ContextSettings, SoundingSetting)
 from .borehole_mapping import MISSING, field_of, fill_field_combo, fill_layer_combo, keep_missing
 
@@ -35,7 +36,13 @@ DISTANCE_TIP = ("Used for these soundings instead of the search distance below, 
                 "to points and boreholes.")
 FILE_FILTER = ("Sounding results (*.xyz *.XYZ *.res *.RES *.mdl *.MDL *.csv *.txt *.dat);;"
                "All files (*)")
-COLOURS = (("Scale of the section", "section"), ("QGIS style", "style"))
+COLOURS = (("Scale of the section", "section"), ("QGIS style", "style"),
+           ("Own scale", "own"))
+STYLE_TEXT, SCALE_TEXT = "Soundings Style…", "Colour Scale…"
+SCALE_TIP = "Colour ramp, minimum and maximum of this entry's columns"
+CURVE_STYLE_TIP = ("Line, fill and scale (minimum, maximum, logarithmic) of the resistivity "
+                   "curve")
+TRACK_TIP = "Width of the curve's track beside a column on the section"
 DRAW_TO = (("Depth of investigation", "doi"), ("Auto", "auto"), ("A depth", "depth"))
 #: the field each combo proposes when a layer has one of that name (the import's tables)
 _PROPOSED = {"id_field": "id", "name_field": "name", "elevation_field": "elevation",
@@ -141,11 +148,25 @@ class SoundingGroup(QGroupBox):
         self.colour_combo = QComboBox()
         for text, value in COLOURS:
             self.colour_combo.addItem(text, value)
-        self.colour_combo.setToolTip("The colours of the profile's colour scale, or the QGIS "
-                                     "style of the layer table")
-        self.style_button = QPushButton("Soundings Style…")
+        self.colour_combo.setToolTip("The colours of the profile's colour scale, the QGIS "
+                                     "style of the layer table, or a colour scale of this "
+                                     "entry's own (ramp, minimum, maximum)")
+        self.style_button = QPushButton(STYLE_TEXT)
         self.style_button.setObjectName("sounding_style")
         self.style_button.clicked.connect(self._open_style)
+        self.colour_combo.currentIndexChanged.connect(lambda _i: self._sync_style_button())
+        self.curve_style_button = QPushButton("Curve Style…")
+        self.curve_style_button.setObjectName("sounding_curve_style")
+        self.curve_style_button.setToolTip(CURVE_STYLE_TIP)
+        self.curve_style_button.clicked.connect(self._open_curve_style)
+        self.track_spin = QgsSpinBox()
+        self.track_spin.setRange(*TRACK_PX_RANGE)
+        self.track_spin.setSingleStep(10)
+        self.track_spin.setSuffix(" px")
+        self.track_spin.setClearValue(30)
+        self.track_spin.setValue(30)
+        self.track_spin.setToolTip(TRACK_TIP)
+        self._scale: dict | None = None                 # the entry's own colour scale
         self.draw_combo = QComboBox()
         for text, value in DRAW_TO:
             self.draw_combo.addItem(text, value)
@@ -163,11 +184,12 @@ class SoundingGroup(QGroupBox):
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.addRow("Column width", self.column_spin)
         form.addRow("Opacity", self.opacity_spin)
-        checks = QHBoxLayout()
-        checks.addWidget(self.text_check)
-        checks.addWidget(self.curve_check)
-        checks.addStretch(1)
-        form.addRow(checks)
+        form.addRow(self.text_check)
+        curve = QHBoxLayout()
+        curve.addWidget(self.curve_check, 1)
+        curve.addWidget(self.curve_style_button)
+        form.addRow(curve)
+        form.addRow("Curve track width", self.track_spin)
         colours = QHBoxLayout()
         colours.addWidget(self.colour_combo, 1)
         colours.addWidget(self.style_button)
@@ -203,8 +225,17 @@ class SoundingGroup(QGroupBox):
                                       (self.bottom_combo, "bottom_field", True),
                                       (self.value_combo, "value_field", False)):
             self._fill(combo, layer, name, setting, optional)
+        self._sync_style_button()
+        self.curve_style_button.setEnabled(layer is not None)
+
+    def _sync_style_button(self) -> None:
+        """The button beside Colours: the QGIS style editor, or the entry's own scale."""
+        own = self.colour_combo.currentData() == "own"
+        layer = self._layer(self.log_combo)
+        self.style_button.setText(SCALE_TEXT if own else STYLE_TEXT)
         self.style_button.setEnabled(layer is not None)
-        self.style_button.setToolTip(STYLE_TIP if layer is not None else STYLE_NO_TABLE)
+        self.style_button.setToolTip(STYLE_NO_TABLE if layer is None
+                                     else SCALE_TIP if own else STYLE_TIP)
 
     def _sync_depth(self) -> None:
         on = self.draw_combo.currentData() == "depth"
@@ -229,6 +260,8 @@ class SoundingGroup(QGroupBox):
         self.opacity_spin.setValue(setting.opacity)
         self.text_check.setChecked(setting.layer_text)
         self.curve_check.setChecked(setting.curve)
+        self.track_spin.setValue(setting.track_px)
+        self._scale = dict(setting.scale) if isinstance(setting.scale, dict) else None
         self.colour_combo.setCurrentIndex(max(0, self.colour_combo.findData(setting.colour)))
         self.draw_combo.setCurrentIndex(max(0, self.draw_combo.findData(setting.draw_to)))
         self.depth_spin.setValue(setting.draw_depth)
@@ -263,7 +296,18 @@ class SoundingGroup(QGroupBox):
             distance=self.distance_spin.value(), column_px=self.column_spin.value(),
             opacity=self.opacity_spin.value(), layer_text=self.text_check.isChecked(),
             colour=self.colour_combo.currentData(), draw_to=self.draw_combo.currentData(),
-            draw_depth=self.depth_spin.value(), curve=self.curve_check.isChecked())
+            draw_depth=self.depth_spin.value(), curve=self.curve_check.isChecked(),
+            labels=self._labels(layer_id),
+            track_px=self.track_spin.value(), scale=self._scale)
+
+    def _labels(self, layer_id: str) -> list:
+        """The entry's label parts: set in the viewer, so taken as saved now (the viewer may
+        have changed them while this dialog was open), else as loaded, else the name."""
+        from .context_dialog import read_settings
+        for s in read_settings(self.project).soundings:
+            if s.layer_id == layer_id:
+                return list(s.labels)
+        return list(self.loaded.labels) if self.loaded is not None else ["name"]
 
     def missing_count(self) -> int:
         return sum(1 for c in (self.layer_combo, self.log_combo) if c.currentText() == MISSING)
@@ -273,6 +317,10 @@ class SoundingGroup(QGroupBox):
         setting = self.setting()
         if setting is None or self._layer(self.log_combo) is None:
             return
+        if setting.colour == "own":
+            from .soundings_scale import edit_own_scale
+            edit_own_scale(setting, self._values(setting), self._take_scale, self)
+            return
         try:
             dlg = BoreholeStyleDialog(self.project, setting, [],
                                       self.on_styled or (lambda: None), self,
@@ -280,6 +328,36 @@ class SoundingGroup(QGroupBox):
         except ValueError as exc:
             QMessageBox.warning(self, "Soundings style", str(exc))
             return
+        dlg.exec()
+        dlg.deleteLater()
+
+
+    def _values(self, setting) -> list[float]:
+        """The resistivities of the entry's layer table (for the scale window's Auto)."""
+        layer = self._layer(self.log_combo)
+        index = layer.fields().indexOf(setting.value_field) if layer is not None else -1
+        if index < 0:
+            return []
+        out = []
+        for v in layer.uniqueValues(index):
+            try:
+                out.append(float(v))
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def _take_scale(self, scale: dict) -> None:
+        """The scale window's Apply/OK: kept with the entry (saved with the dialog's OK)."""
+        self._scale = scale
+
+    def _open_curve_style(self) -> None:
+        from ..core.context_settings import sounding_curve_key
+        from .curve_style_dialog import CurveStyleDialog
+        setting = self.setting()
+        if setting is None or not setting.log_layer_id or not setting.value_field:
+            return
+        dlg = CurveStyleDialog(self.project, {sounding_curve_key(setting): "Resistivity Ω·m"},
+                               self.on_styled or (lambda: None), self)
         dlg.exec()
         dlg.deleteLater()
 

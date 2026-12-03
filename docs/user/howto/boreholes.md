@@ -79,7 +79,8 @@ are read, also wrapped files; LAS 3.0 and logs indexed by time are refused with 
 **How they look is set in the borehole viewer**, and the section follows:
 
 - **Layer text** and the ticked **Curves** in the viewer's side panel are drawn on the section too.
-- So are the **column width** and **opacity** under "On the section".
+- So are the **column width** and **opacity** under "On the section", and **Curve track**, the width of a curve's track there (in the viewer a track is twice as wide): widen it to make the curves' swings larger.
+- **Labels** chooses what a column's label says: its name, the elevation of its top, its distance along the line and offset from it. The section labels the same way, in one line; with nothing ticked, columns have no label.
 - These settings apply to **every** borehole entry at once (e.g. your cores and the state boreholes).
 
 ## Styling
@@ -101,6 +102,8 @@ are read, also wrapped files; LAS 3.0 and logs indexed by time are refused with 
 
   - **A class only applies to values that are exactly that code** ("fS, ms, u'" is not "fS"). To style by the main component, add a column in QGIS's field calculator with `trim(regexp_substr("lithology", '^[^,;]+'))` and style by that column.
 - **Curve Style…** in the viewer sets each curve's colour, line, fill, and linear or log scale with min/max.
+  Untick **Name above the curve** to leave out the curve's name and unit above its track, in the
+  viewer, on the section and on plates; the two ends of its scale stay.
   - Until you style a curve, each curve gets its own colour from QGIS: the project's default colour ramp (Project Properties › Styles), else ColorBrewer's *Dark2*. The colours follow the order of the curves in Context Layers.
   - Without your own min/max, a track's scale reaches from the smallest to the largest value of the boreholes in view, rounded outward to readable ends (e.g. 0–12 %, or whole decades such as 0.01–100 on a log scale).
   - A borehole gets a track only for the curves it has values for: cores without lab samples stay narrow.

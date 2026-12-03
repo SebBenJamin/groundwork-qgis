@@ -30,6 +30,11 @@ def _number(text: str) -> float | None:
     return value if math.isfinite(value) else None
 
 
+CAPTION_TIP = ("Write the curve's name and unit above its track, in the viewer, on the "
+               "section and on plates. Off: only the scale's two ends stand there; the "
+               "plate legend and the readout still name the curve.")
+
+
 class _CurveRow(QGroupBox):
     def __init__(self, title: str, style: CurveStyle):
         super().__init__(title)
@@ -70,13 +75,18 @@ class _CurveRow(QGroupBox):
         scale.addWidget(self.vmin)
         scale.addWidget(self.vmax)
         form.addRow("Scale (min, max)", scale)
+        self.caption = QCheckBox("Name above the curve")
+        self.caption.setToolTip(CAPTION_TIP)
+        self.caption.setChecked(style.caption)
+        form.addRow("", self.caption)
 
     def style(self) -> CurveStyle:
         return CurveStyle(colour=_hex(self.colour.color()), width_mm=self.width.value(),
                           dash=self.dash.currentText(), fill=self.fill.currentText(),
                           fill_colour=_hex(self.fill_colour.color(), alpha=True),
                           log=self.log.isChecked(), vmin=_number(self.vmin.text()),
-                          vmax=_number(self.vmax.text()))
+                          vmax=_number(self.vmax.text()),
+                          caption=self.caption.isChecked())
 
 
 class CurveStyleDialog(QDialog):

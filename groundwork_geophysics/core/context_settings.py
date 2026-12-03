@@ -53,6 +53,13 @@ def curve_key(layer_id: str, field_name: str) -> str:
 #: allowed ranges of the section options; values outside fall back to the default
 COLUMN_PX_RANGE = (6, 80)
 OPACITY_RANGE = (0.1, 1.0)
+TRACK_PX_RANGE = (20, 200)              # a curve track beside a column on the section
+#: what a column's label can say, in this order; an entry's ``labels`` holds the chosen ones
+LABEL_PARTS = ("name", "elevation", "distance")
+
+
+def _name_only() -> list:
+    return ["name"]
 
 
 @dataclass
@@ -72,6 +79,8 @@ class BoreholeSetting:
     opacity: float = 1.0
     layer_text: bool = False
     section_curves: list = field(default_factory=list)  # [curve_key]
+    labels: list = field(default_factory=_name_only)    # of LABEL_PARTS; [] = no label
+    track_px: int = 30
 
 
 @dataclass
@@ -102,10 +111,27 @@ class SoundingSetting:
     column_px: int = 16
     opacity: float = 1.0
     layer_text: bool = False
-    colour: str = "section"           # "section" or "style"
+    colour: str = "section"           # "section", "style" or "own"
     draw_to: str = "doi"              # "doi", "auto" or "depth"
     draw_depth: float = 0.0           # metres, for draw_to == "depth"
     curve: bool = False               # the resistivity step curve drawn on the section
+    labels: list = field(default_factory=_name_only)    # of LABEL_PARTS; [] = no label
+    track_px: int = 30
+    #: colour == "own": the columns' own colour scale (a ``ColorScale`` as a dict); None
+    #: until the user sets one (the default resistivity scale over the values draws)
+    scale: dict | None = None
+
+
+def own_scale(setting):
+    """The entry's own ``ColorScale``, or None (none set, or the stored one is unusable)."""
+    from .colors import ColorScale
+    data = getattr(setting, "scale", None)
+    if not isinstance(data, dict):
+        return None
+    try:
+        return ColorScale(**data)
+    except (TypeError, ValueError):
+        return None
 
 
 def sounding_curve_key(setting: SoundingSetting) -> str:
@@ -114,7 +140,7 @@ def sounding_curve_key(setting: SoundingSetting) -> str:
 
 
 #: the allowed values of a sounding entry's choice fields; another value falls back
-_SOUNDING_CHOICES = {"colour": ("section", "style"), "draw_to": ("doi", "auto", "depth")}
+_SOUNDING_CHOICES = {"colour": ("section", "style", "own"), "draw_to": ("doi", "auto", "depth")}
 _SOUNDING_RANGES = {"distance": (0.0, MAX_DISTANCE), "draw_depth": (0.0, math.inf)}
 
 
@@ -205,6 +231,18 @@ def _item(data, kind):
         if f.name == "column_px":
             if _number_in(value, COLUMN_PX_RANGE):
                 kwargs[f.name] = int(value)
+            continue
+        if f.name == "track_px":
+            if _number_in(value, TRACK_PX_RANGE):
+                kwargs[f.name] = int(value)
+            continue
+        if f.name == "labels":                          # absent (older project): the name
+            if isinstance(value, list):
+                kwargs[f.name] = [k for k in LABEL_PARTS if k in value]
+            continue
+        if f.name == "scale":
+            if isinstance(value, dict):
+                kwargs[f.name] = value                  # checked when used (``own_scale``)
             continue
         if f.name == "opacity":
             if _number_in(value, OPACITY_RANGE):

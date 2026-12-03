@@ -111,7 +111,8 @@ def _checked_style(data: dict):
         fill=data.get("fill") if data.get("fill") in FILLS else d.fill,
         fill_colour=colour(data.get("fill_colour"), d.fill_colour),
         log=data.get("log") if isinstance(data.get("log"), bool) else d.log,
-        vmin=number(data.get("vmin"), None), vmax=number(data.get("vmax"), None))
+        vmin=number(data.get("vmin"), None), vmax=number(data.get("vmax"), None),
+        caption=data.get("caption") if isinstance(data.get("caption"), bool) else d.caption)
 
 
 def save_curve_styles(project, styles: dict) -> None:

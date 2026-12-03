@@ -138,3 +138,19 @@ def test_without_saved_style_the_editor_starts_with_the_drawn_look(project, logs
     assert (c.red(), c.green(), c.blue()) == label_colour("clay")
     assert load_renderer(project, logs.id()) is None
     dlg.close()
+
+
+def test_a_given_note_is_shown_above_the_editor_and_wraps(project, logs, qgis_app):
+    from groundwork_geophysics.ui.borehole_style_dialog import BoreholeStyleDialog
+    text = "On this profile the columns take the colours of “Line 5 model”. " * 3
+    dlg = BoreholeStyleDialog(project, _entry(logs), ["B1"], lambda: None, shown_note=text)
+    dlg.show()
+    qgis_app.processEvents()
+    assert dlg.shown_note.text() == text and dlg.shown_note.isVisible()
+    assert dlg.shown_note.wordWrap() and dlg.width() <= 720
+    dlg.close()
+    plain = BoreholeStyleDialog(project, _entry(logs), ["B1"], lambda: None)
+    plain.show()
+    qgis_app.processEvents()
+    assert not plain.shown_note.isVisible()
+    plain.close()

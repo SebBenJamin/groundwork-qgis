@@ -381,3 +381,77 @@ def test_a_failure_after_the_soundings_were_written_does_not_offer_a_retry(proje
             "The soundings were saved, but the layers could not be added."]
     finally:
         dlg.reject()
+
+
+# -- own colour scale, curve track and style, the viewer's labels -----------------------------
+def test_own_scale_track_and_labels_come_back_unchanged(project):
+    points, table = _layers(project)
+    scale = {"cmap": "viridis", "vmin": 5.0, "vmax": 500.0, "log": True, "ramp": "",
+             "lut": None}
+    entry = _entry(points, table, colour="own", scale=scale, track_px=80,
+                   labels=["name", "distance"])            # the labels: set in the viewer
+    tab = _tab(project)
+    tab.load([entry])
+    assert tab.entries() == [entry]
+    assert tab.groups[0].track_spin.value() == 80
+
+
+def test_the_button_beside_colours_opens_what_the_choice_needs(project, monkeypatch):
+    from groundwork_geophysics.ui import soundings_scale, soundings_tab
+    points, table = _layers(project)
+    tab = _tab(project)
+    tab.load([_entry(points, table)])
+    group = tab.groups[0]
+    assert group.style_button.text() == soundings_tab.STYLE_TEXT
+    group.colour_combo.setCurrentIndex(group.colour_combo.findData("own"))
+    assert group.style_button.text() == soundings_tab.SCALE_TEXT
+    assert group.style_button.toolTip() == soundings_tab.SCALE_TIP
+    took = {}
+
+    def edit(setting, values, save, parent=None):
+        took["colour"] = setting.colour
+        save({"cmap": "turbo", "vmin": 2.0, "vmax": 200.0, "log": True, "ramp": "",
+              "lut": None})
+
+    monkeypatch.setattr(soundings_scale, "edit_own_scale", edit)
+    group.style_button.click()
+    assert took == {"colour": "own"}
+    kept = tab.entries()[0]
+    assert kept.colour == "own" and kept.scale["vmax"] == 200.0
+
+
+def test_the_scale_window_starts_from_the_values_and_hands_back_a_dict(project, qgis_app):
+    from groundwork_geophysics.core.context_settings import SoundingSetting, own_scale
+    from groundwork_geophysics.ui.soundings_scale import start_scale
+    first = start_scale(SoundingSetting("s", colour="own"), [4.0, 40.0, 400.0])
+    assert (first.vmin, first.vmax, first.log) == (4.0, 400.0, True)
+    kept = SoundingSetting("s", colour="own", scale={"cmap": "viridis", "vmin": 5.0,
+                                                    "vmax": 50.0, "log": False, "ramp": "",
+                                                    "lut": None})
+    assert start_scale(kept, [4.0, 400.0]) == own_scale(kept)
+
+
+def test_curve_style_is_reached_from_the_entry(project, monkeypatch):
+    from groundwork_geophysics.core.context_settings import sounding_curve_key
+    from groundwork_geophysics.ui import curve_style_dialog
+    points, table = _layers(project)
+    tab = _tab(project)
+    entry = _entry(points, table)
+    tab.load([entry])
+    group = tab.groups[0]
+    seen = {}
+
+    class Fake:
+        def __init__(self, project, names, on_saved, parent=None):
+            seen["names"] = names
+
+        def exec(self):
+            seen["shown"] = True
+
+        def deleteLater(self):
+            pass
+
+    monkeypatch.setattr(curve_style_dialog, "CurveStyleDialog", Fake)
+    assert group.curve_style_button.isEnabled() and group.curve_style_button.toolTip()
+    group.curve_style_button.click()
+    assert seen == {"names": {sounding_curve_key(entry): "Resistivity Ω·m"}, "shown": True}

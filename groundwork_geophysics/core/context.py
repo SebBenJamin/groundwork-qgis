@@ -127,6 +127,23 @@ class BoreholeView:
     opacity: float = 1.0
     layer_text: bool = False
     curve_keys: tuple = ()
+    labels: tuple = ("name",)           # of ``context_settings.LABEL_PARTS``
+    track_px: float = 30
+
+
+def label_lines(point: "ProjectedPoint", parts, z_top: float | None) -> list[str]:
+    """What the label of a borehole or sounding says, one line per chosen part (``parts``
+    of ``context_settings.LABEL_PARTS``): its name, the elevation of its top (left out
+    while unknown), its distance along the line and its offset."""
+    from .numbers import fmt
+    lines = []
+    if "name" in parts and point.label:
+        lines.append(point.label)
+    if "elevation" in parts and z_top is not None and np.isfinite(z_top):
+        lines.append(f"{fmt(z_top, 1)} m")
+    if "distance" in parts:
+        lines.append(f"{fmt(point.s, 0)} m, {fmt(point.offset, 0, sign=True)} m")
+    return lines
 
 
 @dataclass

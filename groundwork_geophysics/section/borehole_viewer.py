@@ -27,9 +27,10 @@ from ..core.borehole_layout import (ViewTransform, column_depth, even_gap, exten
                                     layout_even,
                                     vertical_exaggeration)
 from ..core.context import borehole_key, collar_height
-from ..core.context_settings import COLUMN_PX_RANGE, OPACITY_RANGE, sounding_curve_key
+from ..core.context_settings import (COLUMN_PX_RANGE, LABEL_PARTS, OPACITY_RANGE,
+                                     TRACK_PX_RANGE, sounding_curve_key)
 from .borehole_draw import (ColumnOptions, SymbolPool, draw_borehole, draw_flag,
-                            layer_text_width, shown_curve_keys, text_font,
+                            header_lines, layer_text_width, shown_curve_keys, text_font,
                             track_header_px)
 from .sounding_draw import (EntryColours, bounds_m, column_span, draw_sounding, limits_px,
                             neighbour_widths, texted)
@@ -40,7 +41,8 @@ SCOPE = LEGACY_ID
 OPTIONS_KEY = "borehole_viewer"
 GEOMETRY_KEY = f"{LEGACY_ID}/borehole_viewer/geometry"
 COLUMN_PX = 28
-TRACK_PX = 60
+TRACK_PX = 60                # a curve track here: twice the section's (30 px there)
+TRACK_FACTOR = 2             # ... whatever width the entries say for the section
 GAP_PX = 40
 MIN_GAP_PX = 12              # even spacing: the gaps shrink down to this to fit the window
 AUTO_VE = 0.0                # the VE box's "Auto": the exaggeration that fills the window
@@ -73,8 +75,13 @@ NO_BOREHOLES = ("This profile has no boreholes nearby. Add a borehole layer in "
                 "Context Layers…, or open another profile in the section panel.")
 ALL_HIDDEN = ("Every borehole of this profile is hidden in its section. Tick Show › Hidden "
               "boreholes to see them here.")
-LABELS = (("name", "Name", True), ("elevation", "Elevation", True),
+#: the label parts (``LABEL_PARTS``): kept in the entries, so the section labels alike
+LABELS = (("name", "Name", True), ("elevation", "Elevation", False),
           ("distance", "Distance / offset", False))
+LABELS_TIP = ("What the label of a borehole or sounding says, here and on the section "
+              "(there in one line)")
+TRACK_TIP = ("Width of a curve track beside a column on the section; here a track is "
+             "twice as wide")
 
 
 class BoreholeCanvas(QWidget):
@@ -116,7 +123,7 @@ class BoreholeCanvas(QWidget):
         v = self.viewer
         keys = tuple(v.chosen_curves())
         font = self.layer_font() if v.show_check["text"].isChecked() else None
-        return [COLUMN_PX + len(shown_curve_keys(p, keys)) * (TRACK_PX + 4)
+        return [COLUMN_PX + len(shown_curve_keys(p, keys)) * (v.track_px() + 4)
                 + (layer_text_width(texted(p) if p.kind == "sounding" else p, font)
                    if font is not None else 0.0) for p in points]
 
@@ -244,7 +251,8 @@ class BoreholeCanvas(QWidget):
         styles = v.curve_styles()
         ranges = v.curve_ranges(keys)
         xs = self._x_layout(points)
-        header = track_header_px(text_font(painter, rc))   # above a borehole's curve tracks
+        font = text_font(painter, rc)
+        header = {n: track_header_px(font, n) for n in (1, 2)}   # above the curve tracks
         colours = EntryColours(v.items, v.layers) if v.items is not None else None
         bounds = bounds_m(points) if v.mode == "true" else {}   # a dense line: narrower
         beside = neighbour_widths(points, bounds, lambda s: t.to_px(s, 0.0)[0],
@@ -262,7 +270,7 @@ class BoreholeCanvas(QWidget):
                 highlight = v.is_highlight(p)
                 opts = ColumnOptions(width_px=COLUMN_PX, layer_text=v.show_check["text"].isChecked(),
                                      ticks=v.show_check["ticks"].isChecked(), curve_keys=keys,
-                                     track_px=TRACK_PX, highlight=highlight,
+                                     track_px=v.track_px(), highlight=highlight,
                                      track_backdrop=BACKGROUND_RGB)
                 left, right = px - COLUMN_PX / 2, px + COLUMN_PX / 2
                 if p.kind == "sounding":
@@ -290,7 +298,7 @@ class BoreholeCanvas(QWidget):
                 self.column_rects.append((p, col))
                 if v.show_check["flags"].isChecked() and p.flagged:
                     draw_flag(painter, px, col.top(), 5.0)
-                label_y = col.top() - (header if shown_curve_keys(p, keys) else 0.0)
+                label_y = col.top() - header.get(header_lines(p, keys, styles), 0.0)
                 pending.append((p, px, label_y, z_top, highlight))
                 areas.append((area, col))
         self.overlapping = v.mode == "true" and overlaps_neighbours(areas)
@@ -313,14 +321,9 @@ class BoreholeCanvas(QWidget):
             painter.drawPolyline(QPolygonF(pts))
 
     def _label_lines(self, p, z_top) -> list[str]:
+        from ..core.context import label_lines
         v = self.viewer
-        lines = []
-        if v.label_check["name"].isChecked():
-            lines.append(p.label)
-        if v.label_check["elevation"].isChecked() and v.axis == "elevation" and z_top is not None:
-            lines.append(f"{fmt(z_top, 1)} m")
-        if v.label_check["distance"].isChecked():
-            lines.append(f"{fmt(p.s, 0)} m, {fmt(p.offset, 0, sign=True)} m")
+        lines = label_lines(p, v.label_parts(), z_top if v.axis == "elevation" else None)
         if v.is_hidden(p):
             lines.append(HIDDEN_MARK)
         return lines
@@ -605,12 +608,14 @@ class BoreholeViewer(QWidget):
         self.curves_layout = QVBoxLayout(self.curves_box)
         side.addWidget(self.curves_box)
         label_box = QGroupBox("Labels")
+        label_box.setToolTip(LABELS_TIP)
         label_layout = QVBoxLayout(label_box)
         self.label_check = {}
         for key, text, default in LABELS:
             box = QCheckBox(text)
             box.setChecked(default)
-            box.toggled.connect(lambda _c: self._redraw(refit=False))
+            # more or fewer label lines need other room: fitted again, as for the look
+            box.toggled.connect(lambda _c: self._look_changed())
             label_layout.addWidget(box)
             self.label_check[key] = box
         self.font_button = QgsFontButton()
@@ -629,8 +634,8 @@ class BoreholeViewer(QWidget):
         # how the section draws the columns: written to the borehole and soundings entries, so the
         # section follows (with layer text and the curves ticked above)
         section_box = QGroupBox("On the section")
-        section_box.setToolTip("Applies to every borehole and soundings entry; layer text and "
-                               "ticked curves are drawn on the section too")
+        section_box.setToolTip("Applies to every borehole and soundings entry; layer text, "
+                               "ticked curves and the labels are drawn on the section too")
         section_form = QFormLayout(section_box)
         self.column_spin = QSpinBox()
         self.column_spin.setRange(*COLUMN_PX_RANGE)
@@ -641,8 +646,15 @@ class BoreholeViewer(QWidget):
         self.opacity_spin.setSingleStep(0.1)
         self.opacity_spin.setDecimals(2)
         self.opacity_spin.setValue(1.0)
+        self.track_spin = QSpinBox()
+        self.track_spin.setRange(*TRACK_PX_RANGE)
+        self.track_spin.setSingleStep(10)
+        self.track_spin.setSuffix(" px")
+        self.track_spin.setValue(TRACK_PX // TRACK_FACTOR)
+        self.track_spin.setToolTip(TRACK_TIP)
         section_form.addRow("Column", self.column_spin)
         section_form.addRow("Opacity", self.opacity_spin)
+        section_form.addRow("Curve track", self.track_spin)
         side.addWidget(section_box)
         side.addStretch(1)
         scroll = QScrollArea()
@@ -679,6 +691,7 @@ class BoreholeViewer(QWidget):
         self.show_check["text"].toggled.connect(lambda _c: self._look_changed())
         self.column_spin.valueChanged.connect(lambda _v: self._look_changed())
         self.opacity_spin.valueChanged.connect(lambda _v: self._look_changed())
+        self.track_spin.valueChanged.connect(lambda _v: self._look_changed())
         self.mode_combo.currentIndexChanged.connect(
             lambda _i: self.set_mode(self.mode_combo.currentData()))
         self.axis_combo.currentIndexChanged.connect(
@@ -870,15 +883,26 @@ class BoreholeViewer(QWidget):
             if entries:
                 self.column_spin.setValue(int(entries[0].column_px))
                 self.opacity_spin.setValue(float(entries[0].opacity))
+                self.track_spin.setValue(int(entries[0].track_px))
+                for key, box in self.label_check.items():
+                    box.setChecked(key in entries[0].labels)
             self._rebuild_curves({k for b in settings.boreholes for k in b.section_curves}
                                  | {sounding_curve_key(s) for s in settings.soundings if s.curve})
         finally:
             self._syncing = False
 
+    def label_parts(self) -> tuple:
+        """The label parts ticked (of ``LABEL_PARTS``, in that order)."""
+        return tuple(k for k in LABEL_PARTS if self.label_check[k].isChecked())
+
+    def track_px(self) -> int:
+        """A curve track's width here: ``TRACK_FACTOR`` times the section's."""
+        return self.track_spin.value() * TRACK_FACTOR
+
     def _look_changed(self) -> None:
-        """Layer text, curves, width or opacity changed here: the section follows. What must
-        fit changes with them: the view is fitted again, unless the user zoomed or panned
-        since the last fit."""
+        """Layer text, curves, labels, a width or the opacity changed here: the section
+        follows. What must fit changes with them: the view is fitted again, unless the user
+        zoomed or panned since the last fit."""
         refit = not self.canvas.navigated
         if self._syncing:
             self._redraw(refit=refit)
@@ -893,6 +917,7 @@ class BoreholeViewer(QWidget):
             b.layer_text = self.show_check["text"].isChecked()
             b.column_px = self.column_spin.value()
             b.opacity = round(self.opacity_spin.value(), 2)
+            b.labels, b.track_px = list(self.label_parts()), self.track_spin.value()
             b.section_curves = [k for k in b.section_curves if k not in shown] + [
                 k for k in chosen if k.startswith(prefixes)]
         for s in settings.soundings:              # the same look, and a curve onto the section
@@ -900,6 +925,7 @@ class BoreholeViewer(QWidget):
             s.layer_text = self.show_check["text"].isChecked()
             s.column_px = self.column_spin.value()
             s.opacity = round(self.opacity_spin.value(), 2)
+            s.labels, s.track_px = list(self.label_parts()), self.track_spin.value()
             if key in shown:
                 s.curve = key in chosen
         write_settings(self.project, settings)
@@ -1080,8 +1106,8 @@ class BoreholeViewer(QWidget):
         self.setWindowTitle(f"{what} – {self.profile_name}")
         only = soundings and not boreholes
         self.style_btn.setText("Soundings Style…" if only else "Borehole Style…")
-        self.style_btn.setToolTip("The colours of the soundings' resistivity (their layer "
-                                  "table's style)" if only else
+        self.style_btn.setToolTip("The colours of the soundings' resistivity: their layer "
+                                  "table's style, or their own colour scale" if only else
                                   "The style of the boreholes' interval tables"
                                   + (" and of the soundings' layer tables" if soundings else ""))
 
@@ -1116,11 +1142,16 @@ class BoreholeViewer(QWidget):
 
     def open_style(self, index: int, entry, sounding: bool = False) -> None:
         from ..ui.borehole_style_dialog import BoreholeStyleDialog
+        if sounding and entry.colour == "own":
+            self.open_scale(index)
+            return
         try:
             if sounding:
+                from .sounding_draw import style_hidden_note
                 dlg = BoreholeStyleDialog(self.project, entry, [],
                                           self.dock.provider.notify_changed, self,
-                                          title="Soundings style")
+                                          title="Soundings style",
+                                          shown_note=style_hidden_note(entry, self.layers))
             else:
                 ids = [p.label for p in self.boreholes if p.entry == index]
                 dlg = BoreholeStyleDialog(self.project, entry, ids,
@@ -1131,6 +1162,26 @@ class BoreholeViewer(QWidget):
             return
         dlg.exec()
         dlg.deleteLater()
+
+    def open_scale(self, index: int) -> None:
+        """The colour scale of soundings entry ``index`` (Colours: Own scale): ramp, minimum,
+        maximum, logarithmic; Apply and OK save it to the entry and redraw."""
+        from ..ui.soundings_scale import edit_own_scale
+        values = [v for p in self._all_soundings if p.entry == index and p.values is not None
+                  for v in p.values]
+
+        def save(scale_dict: dict) -> None:
+            from ..ui.context_dialog import write_settings
+            settings = self._entries()
+            if index >= len(settings.soundings):
+                return
+            settings.soundings[index].scale = scale_dict
+            write_settings(self.project, settings)
+            self.dock.provider.set_sounding_views(dict(enumerate(settings.soundings)))
+
+        settings = self._entries()
+        if index < len(settings.soundings):
+            edit_own_scale(settings.soundings[index], values, save, self)
 
     def _curve_style(self) -> None:
         from ..ui.curve_style_dialog import CurveStyleDialog
@@ -1146,7 +1197,6 @@ class BoreholeViewer(QWidget):
     def options(self) -> dict:
         return {"mode": self.mode, "axis": self.chosen_axis, "ve": self.ve_spin.value(),
                 "show": {k: b.isChecked() for k, b in self.show_check.items()},
-                "labels": {k: b.isChecked() for k, b in self.label_check.items()},
                 "font": self.font_button.textFormat().toQFont().toString(),
                 "font_size": self.font_button.textFormat().size(),
                 "font_colour": self.font_button.textFormat().color().name()}
@@ -1180,10 +1230,10 @@ class BoreholeViewer(QWidget):
         self.ve_spin.setEnabled(mode == "true")
         if isinstance(data.get("ve"), (int, float)):
             self.ve_spin.setValue(float(data["ve"]))
-        for group, checks in (("show", self.show_check), ("labels", self.label_check)):
-            for key, value in (data.get(group) or {}).items():
-                if key in checks and isinstance(value, bool):
-                    checks[key].setChecked(value)
+        # (labels saved here by 0.17 are not read: they are kept in the entries now)
+        for key, value in (data.get("show") or {}).items():
+            if key in self.show_check and isinstance(value, bool):
+                self.show_check[key].setChecked(value)
         if isinstance(data.get("font"), str):
             fmt = self.font_button.textFormat()
             font = QFont()

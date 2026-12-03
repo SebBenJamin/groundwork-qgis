@@ -256,8 +256,7 @@ def plan_labels(painter, rc, wt, items, surface) -> dict:
     gaps = _sounding_gaps_px(wt, items)
     from .context_render_points import column_px
     for p in items.points:
-        text = (f"{p.label} {offset_text(p.offset)}".strip()
-                if p.kind == "borehole" and p.log else p.label)
+        text = point_label(items, p, surface)
         gap = gaps.get(id(p)) if p.kind == "sounding" else None
         # centred on its column, half the name must stay off the nearest neighbour's
         # column, which reaches at most half-way to it
@@ -323,6 +322,28 @@ def plan_labels(painter, rc, wt, items, surface) -> dict:
             if last:
                 break
     return out
+
+
+LABEL_JOIN = " · "
+
+
+def point_label(items, p, surface) -> str:
+    """The one-line label of a point on the section: the parts its entry chose (the
+    viewer's Labels box: name, elevation of its top, distance and offset), joined by
+    ``LABEL_JOIN``. With the name alone a borehole with a log also says its offset, as
+    before; "" when nothing is chosen."""
+    from ..core.context import collar_height, label_lines
+    from .context_render_points import point_labels
+    parts = point_labels(items, p)
+    if p.kind not in ("borehole", "sounding") or tuple(parts) == ("name",):
+        return (f"{p.label} {offset_text(p.offset)}".strip()
+                if p.kind == "borehole" and p.log else p.label)
+    z = None
+    if "elevation" in parts:
+        known = surface is not None and len(surface[0])
+        ground = float(np.interp(p.s, *surface)) if known else None
+        z = collar_height(p.z_top, None, ground)[0]
+    return LABEL_JOIN.join(label_lines(p, parts, z))
 
 
 def _sounding_gaps_px(wt, items) -> dict:

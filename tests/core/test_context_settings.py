@@ -177,3 +177,45 @@ def test_sounding_curve_key():
     from groundwork_geophysics.core.context_settings import SoundingSetting, sounding_curve_key
     t = SoundingSetting("pts", log_layer_id="lay", value_field="resistivity")
     assert sounding_curve_key(t) == curve_key("lay", "resistivity") == "lay:resistivity"
+
+
+# -- labels, curve track and the own colour scale -------------------------------------------
+def test_labels_track_and_own_scale_round_trip():
+    from groundwork_geophysics.core.context_settings import SoundingSetting, own_scale
+    scale = {"cmap": "viridis", "vmin": 5.0, "vmax": 500.0, "log": True, "ramp": "",
+             "lut": None}
+    t = SoundingSetting("pts", colour="own", scale=scale, labels=["name", "distance"],
+                        track_px=90)
+    b = BoreholeSetting("b", "bid", labels=[], track_px=60)
+    back = ContextSettings.from_json(ContextSettings(boreholes=[b], soundings=[t]).to_json())
+    assert back.soundings == [t] and back.boreholes == [b]
+    assert back.boreholes[0].labels == []                    # no label at all is kept
+    got = own_scale(back.soundings[0])
+    assert (got.cmap, got.vmin, got.vmax, got.log) == ("viridis", 5.0, 500.0, True)
+
+
+def test_older_entries_label_with_the_name_and_bad_values_fall_back():
+    from groundwork_geophysics.core.context_settings import SoundingSetting, own_scale
+    data = {"version": 5,
+            "boreholes": [{"layer_id": "b", "id_field": "bid"}],
+            "soundings": [{"layer_id": "s", "labels": ["distance", "x", "name"],
+                           "track_px": 5000, "colour": "own", "scale": "blue"},
+                          {"layer_id": "t", "labels": "name", "colour": "own",
+                           "scale": {"cmap": "nope", "vmin": 1, "vmax": 2, "log": True}}]}
+    s = ContextSettings.from_json(json.dumps(data))
+    assert s.boreholes[0].labels == ["name"] and s.boreholes[0].track_px == 30
+    first, second = s.soundings
+    assert first.labels == ["name", "distance"] and first.track_px == 30   # order, range
+    assert first.scale is None and own_scale(first) is None
+    assert second.labels == ["name"] and own_scale(second) is None         # unusable scale
+
+
+def test_label_lines_say_the_chosen_parts():
+    from groundwork_geophysics.core.context import ProjectedPoint, label_lines
+    p = ProjectedPoint(287.6, -8.8, "L5-40-4", "sounding")
+    assert label_lines(p, ("name",), 730.2) == ["L5-40-4"]
+    lines = label_lines(p, ("name", "elevation", "distance"), 730.24)
+    assert lines[0] == "L5-40-4" and lines[1].endswith(" m") and "730" in lines[1]
+    assert lines[2].startswith("288 m, ") and lines[2].endswith("9 m")
+    assert label_lines(p, ("elevation", "distance"), None) == [lines[2]]   # height unknown
+    assert label_lines(p, (), 730.2) == []

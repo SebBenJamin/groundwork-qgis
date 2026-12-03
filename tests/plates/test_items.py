@@ -306,3 +306,20 @@ def test_a_column_legend_the_user_hid_stays_hidden(plate_env):
     legend.setVisibility(False)                                  # the user's choice
     layout = create_or_update_plate(prj, st, prov, plate)
     assert not layout.itemById("wb_legend_boreholes").isVisible()
+
+
+def test_an_entry_with_its_own_scale_prints_that_scale_and_borrows_none(qgis_app):
+    from groundwork_geophysics.core.colors import ColorScale
+    from groundwork_geophysics.core.model import Dataset
+    from groundwork_geophysics.core.plates import FrameLook, ModelLook
+    from groundwork_geophysics.plates.items import lends_scale, sounding_rows
+    from groundwork_geophysics.section.sounding_draw import RendererColours
+    scale = {"cmap": "viridis", "vmin": 5.0, "vmax": 500.0, "log": True, "ramp": "",
+             "lut": None}
+    setting = _sounding_setting(colour="own", scale=scale)
+    model = Dataset("m", "p", "", "ert_model", "", 0, "", "r2_res_dat", {}, {})
+    assert not lends_scale(setting, FrameLook([ModelLook("m")]), [model])
+    classes = RendererColours(ranges=((0.0, 50.0, (10, 20, 200, 255)),))
+    rows = sounding_rows([_sounding_point()], {0: setting}, {0: classes})
+    assert [label for label, _ in rows] == ["TEM soundings · Resistivity (Ω·m), 5–500"]
+    assert isinstance(rows[0][1], ColorScale) and rows[0][1].cmap == "viridis"

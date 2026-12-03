@@ -12,7 +12,7 @@ from .borehole_draw import ColumnOptions, SymbolPool, column_depth, draw_borehol
 from .context_render import line_pen, mm
 
 COLUMN_WIDTH = 2.5          # mm: boreholes without a Context layers entry (older callers)
-SECTION_TRACK_PX = 30       # a curve track on the section
+SECTION_TRACK_PX = 30       # a curve track on the section, unless its entry says another
 FLAG_MM = 1.4
 DIAMOND_HALF = 1.2          # mm
 STICK_RGB = (60, 60, 60)    # point with a depth field: a stick down to that depth
@@ -48,7 +48,7 @@ def right_extent_px(items, p) -> float:
     view = items.borehole_views.get(p.entry)
     if view is None:
         return 0.0
-    px = len(shown_curve_keys(p, view.curve_keys)) * (SECTION_TRACK_PX + TRACK_GAP_PX)
+    px = len(shown_curve_keys(p, view.curve_keys)) * (track_px(view) + TRACK_GAP_PX)
     if view.layer_text:
         px += TEXT_GAP_PX + CHAR_PX * max((len(iv.text) for iv in p.log), default=0)
     return px
@@ -60,11 +60,24 @@ def _sounding_extent_px(items, p) -> float:
     setting = items.sounding_views.get(p.entry)
     if setting is None:
         return 0.0
-    px = len(shown_curve_keys(p, _sounding_curve_keys(setting))) * (SECTION_TRACK_PX
+    px = len(shown_curve_keys(p, _sounding_curve_keys(setting))) * (track_px(setting)
                                                                     + TRACK_GAP_PX)
     if setting.layer_text:
         px += TEXT_GAP_PX + CHAR_PX * max((len(iv.text) for iv in layer_texts(p)), default=0)
     return px
+
+
+def track_px(view) -> float:
+    """The width of a curve track of this entry (a borehole view or a sounding setting)."""
+    return float(getattr(view, "track_px", SECTION_TRACK_PX) or SECTION_TRACK_PX)
+
+
+def point_labels(items, p) -> tuple:
+    """The label parts of borehole or sounding ``p`` from its entry (the viewer's Labels
+    box sets them); a plain point, or a column without an entry: its name."""
+    views = {"sounding": items.sounding_views, "borehole": items.borehole_views}
+    view = views.get(p.kind, {}).get(p.entry)
+    return tuple(getattr(view, "labels", ("name",))) if view is not None else ("name",)
 
 
 def _sounding_curve_keys(setting) -> tuple:
@@ -80,13 +93,13 @@ def section_options(rc, items, p) -> ColumnOptions:
         return ColumnOptions(width_px=float(setting.column_px), opacity=setting.opacity,
                              layer_text=setting.layer_text,
                              curve_keys=_sounding_curve_keys(setting),
-                             track_px=SECTION_TRACK_PX)
+                             track_px=track_px(setting))
     view = items.borehole_views.get(p.entry)
     if view is None:
         return ColumnOptions(width_px=mm(rc, COLUMN_WIDTH))
     return ColumnOptions(width_px=float(view.column_px), opacity=view.opacity,
                          layer_text=view.layer_text, curve_keys=tuple(view.curve_keys),
-                         track_px=SECTION_TRACK_PX)
+                         track_px=track_px(view))
 
 
 def section_ranges(items) -> dict:

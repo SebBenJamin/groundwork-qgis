@@ -160,7 +160,10 @@ https://doi.org/10.5066/P9ZGZTA4, public domain.*
 
 **On the Section** in the entry sets **Column width**, **Opacity**, **Layer text** (each
 layer's resistivity written in its column) and **Resistivity curve** (a step curve beside
-each column).
+each column). The box beside it sets how wide the curve's track is (30 px unless you change
+it): widen it to make the curve's swings larger. **Curve Style…** sets the curve's line and
+fill and its scale: minimum, maximum, logarithmic or linear. Untick **Name above the
+curve** there to leave out "Resistivity Ω·m" above each curve; the scale's two ends stay.
 
 Every sounding is its own column, with its own name, readout and right-click menu. Columns
 never overlap: each reaches at most half its width to either side, and at most half-way to
@@ -193,6 +196,15 @@ its neighbour.
   editor on it. The import gives the table a graduated style on resistivity, with classes on
   a logarithmic scale over the range most values lie in; the first and the last class are
   open, so that a few extreme values take the end colours.
+
+- **Own scale**: a colour scale of this entry's own, whatever the profile shows. The
+  button beside it then reads **Colour Scale…**: choose a colour ramp, type the minimum and
+  the maximum, logarithmic or linear; **Auto** takes the range most of the entry's
+  resistivities lie in. Until you set one, the scale reaches over all of them.
+
+A style set with **Soundings Style…** shows only where the QGIS style is used. Opened from
+the viewer on a profile whose columns take the section's scale, the style window says so and
+names the layer the colours come from.
 
 Columns are always drawn over the models, the fill included. With **Scale of the section** a
 column has the same colours as the fill around it (the fill is made from it), so it shows by
@@ -321,7 +333,13 @@ screen.
   logarithmic by default. **Curve Style…** styles it like any curve. As for boreholes, what
   you tick here is drawn on the section too. After such a change the view fits again, unless
   you zoomed or panned it since the last **Fit**.
-- On a profile with soundings only, the style button reads **Soundings Style…**.
+- On a profile with soundings only, the style button reads **Soundings Style…**. For an
+  entry with Colours **Own scale** it opens that entry's colour scale.
+- **Labels** chooses what a column's label says: its name, the elevation of its top, its
+  distance along the line and offset from it. The section labels the same way, in one line
+  (e.g. "L5-40-4 · 288 m, −9 m"); with nothing ticked, columns have no label.
+- **Curve track** under "On the section" is the width of a curve's track there; in the
+  viewer a track is twice as wide.
 - Names that do not fit side by side stand in two rows; a name that still finds no room is
   named under the view. At true distance, columns that overlap are said under the view:
   *Columns overlap at true distance: choose Spacing › Even.*

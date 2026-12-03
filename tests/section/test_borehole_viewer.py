@@ -431,6 +431,12 @@ def _fresh(fake_dock, qgis_app, pid="p1", options=None):
     v = BoreholeViewer(fake_dock, prj)
     v.resize(900, 600)
     v.show_profile(pid)
+    labels = (options or {}).get("labels")
+    if labels:                      # the labels are kept in the entries: ticked here as the
+        v._syncing = True           # entries would say, without writing any
+        for key, on in labels.items():
+            v.label_check[key].setChecked(on)
+        v._syncing = False
     v.show()
     qgis_app.processEvents()
     return v
@@ -1292,3 +1298,38 @@ def test_a_borehole_only_viewer_refits_on_a_look_change_unless_panned(fake_dock,
         v.show_check["text"].setChecked(False)
         v.close()
         v.deleteLater()
+
+
+# -- labels and curve track follow onto the section -------------------------------------------
+def test_viewer_labels_and_curve_track_reach_the_entries_and_the_section(fake_dock, qgis_app):
+    from qgis.core import QgsProject
+
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    from groundwork_geophysics.section.borehole_viewer import TRACK_FACTOR, BoreholeViewer
+    from groundwork_geophysics.ui.context_dialog import read_settings, write_settings
+    prj = QgsProject.instance()
+    _two_entries(prj)
+    s = read_settings(prj)
+    s.soundings = [SoundingSetting("S1", log_layer_id="tab", value_field="rho")]
+    write_settings(prj, s)
+    _curve_bh(qgis_app, fake_dock)
+    v = BoreholeViewer(fake_dock, prj)
+    v.show_profile("p1")
+    assert v.label_parts() == ("name",)                      # as the entries say
+    before = fake_dock.provider.changed
+    v.label_check["name"].setChecked(False)
+    v.label_check["distance"].setChecked(True)
+    v.track_spin.setValue(80)
+    back = read_settings(prj)
+    assert [b.labels for b in back.boreholes] == [["distance"], ["distance"]]
+    assert back.soundings[0].labels == ["distance"]
+    assert {e.track_px for e in back.boreholes + back.soundings} == {80}
+    assert v.track_px() == 80 * TRACK_FACTOR
+    assert fake_dock.provider.views[0].labels == ("distance",)
+    assert fake_dock.provider.views[0].track_px == 80
+    assert fake_dock.provider.changed == before              # redrawn, not gathered again
+    v.deleteLater()
+    again = BoreholeViewer(fake_dock, prj)                   # reopened: from the entries
+    assert again.label_parts() == ("distance",) and again.track_spin.value() == 80
+    again.deleteLater()
+    _two_entries(prj)                                        # as the other tests leave it

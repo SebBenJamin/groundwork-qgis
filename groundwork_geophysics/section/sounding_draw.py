@@ -129,9 +129,9 @@ def _layer_scale(layer) -> ColorScale | None:
         return None
 
 
-def section_scale(setting, layers) -> ColorScale | None:
-    """The section scale a sounding entry's columns take: its own visible fill's, else the
-    topmost visible resistivity model's, as the tie strips take theirs (``layers`` in
+def scale_lender(setting, layers):
+    """The section layer whose scale a sounding entry's columns take: its own visible fill,
+    else the topmost visible resistivity model, as the tie strips take theirs (``layers`` in
     drawing order, the last on top; measured data never lend theirs); None without."""
     shown = [la for la in (layers or ()) if la.style.visible and la.mesh is not None]
     fills = [la for la in shown if la.dataset.kind == FILL_KIND
@@ -139,10 +139,33 @@ def section_scale(setting, layers) -> ColorScale | None:
     models = [la for la in shown if getattr(la.mesh, "quantity", "") == "resistivity"
               and la.dataset.kind not in READINGS_KINDS]
     for la in fills[::-1] + models[::-1]:
-        scale = _layer_scale(la)
-        if scale is not None:
-            return scale
+        if _layer_scale(la) is not None:
+            return la
     return None
+
+
+def section_scale(setting, layers) -> ColorScale | None:
+    """The section scale a sounding entry's columns take (``scale_lender``'s); None without."""
+    lender = scale_lender(setting, layers)
+    return None if lender is None else _layer_scale(lender)
+
+
+#: shown in the Soundings style window while the style it edits is not what the columns show
+STYLE_HIDDEN_NOTE = ("On this profile the columns take the colours of “{name}” (Colours: "
+                     "Scale of the section), so this style does not show here. It shows on "
+                     "profiles without a resistivity model or fill. To use it everywhere, "
+                     "set Colours to “QGIS style” in Context Layers… › Soundings.")
+
+
+def style_hidden_note(setting, layers) -> str:
+    """``STYLE_HIDDEN_NOTE`` naming the layer that lends its scale, when the entry's columns
+    on a profile with these section ``layers`` do not show the layer table's style; else ""."""
+    if setting.colour != "section":
+        return ""
+    lender = scale_lender(setting, layers)
+    if lender is None:
+        return ""
+    return STYLE_HIDDEN_NOTE.format(name=lender.dataset.name or "the section's model")
 
 
 def default_scale(values) -> ColorScale:
@@ -160,7 +183,14 @@ def sounding_colours(setting, layers, renderer, values=()) -> Callable[[float], 
     for "style", the layer table's renderer (a ``QgsFeatureRenderer`` or its
     ``RendererColours``): a graduated one by value, any other its first symbol's colour;
     without a usable renderer the default resistivity scale over ``values`` (the gathered
-    resistivities)."""
+    resistivities). "own": the entry's own scale (``context_settings.own_scale``), the
+    default scale over ``values`` until one is set."""
+    if setting.colour == "own":
+        from ..core.context_settings import own_scale
+        scale = own_scale(setting)
+        if scale is None:                           # none set yet: over the values
+            scale = default_scale(values)
+        return scale_colours(scale)
     if setting.colour != "style":
         scale = section_scale(setting, layers)
         if scale is not None:

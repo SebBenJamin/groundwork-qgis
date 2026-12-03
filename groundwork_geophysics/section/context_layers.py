@@ -1070,7 +1070,8 @@ class _StripTask(QgsTask):
 def borehole_views(settings) -> dict:
     """How the section draws each borehole entry (from its settings, set in the viewer)."""
     from ..core.context import BoreholeView
-    return {i: BoreholeView(b.column_px, b.opacity, b.layer_text, tuple(b.section_curves))
+    return {i: BoreholeView(b.column_px, b.opacity, b.layer_text, tuple(b.section_curves),
+                            tuple(b.labels), b.track_px)
             for i, b in enumerate(settings.boreholes)}
 
 
@@ -1083,7 +1084,8 @@ def _project(xy, found, buffer):
 
 
 #: what only changes how soundings are drawn, not what is gathered
-_SOUNDING_LOOK = ("column_px", "opacity", "layer_text", "colour", "curve")
+_SOUNDING_LOOK = ("column_px", "opacity", "layer_text", "colour", "curve", "labels",
+                  "track_px", "scale")
 
 
 def _sounding_data(setting: SoundingSetting) -> tuple:

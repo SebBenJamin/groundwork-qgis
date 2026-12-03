@@ -241,3 +241,28 @@ def test_section_room_right_of_a_column_counts_only_its_own_curves(qgis_app):
                          borehole_views={-1: BoreholeView(curve_keys=("t:toc", "t:clay"))})
     assert right_extent_px(items, with_lab) == SECTION_TRACK_PX + TRACK_GAP_PX
     assert right_extent_px(items, without) == 0.0
+
+
+def test_curve_name_above_the_track_can_be_switched_off(qgis_app):
+    """With the style's caption off only the scale's ends stand above the track; the name
+    line above them is left empty."""
+    from groundwork_geophysics.core.borehole_curves import CurveStyle
+    from groundwork_geophysics.core.context import Curve
+    from groundwork_geophysics.section.borehole_draw import ColumnOptions, header_lines
+    c = Curve("t:gr", "gr", "API", np.linspace(0, 4, 41), np.linspace(10, 140, 41))
+    p = _bh([(0, 4, "a", (200, 200, 200))], curves=[c])
+    opts = ColumnOptions(width_px=16, curve_keys=("t:gr",), track_px=60)
+
+    def first_text_row(style):
+        img, _ = _draw(p, opts, y_of_depth=lambda d: 60.0 + 40.0 * d,
+                       styles={"t:gr": style}, ranges={"t:gr": (0.0, 150.0)})
+        rows = [y for y in range(0, 58) for x in range(110, 180)
+                if _close(img.pixel(x, y), (60, 60, 60), tol=80)]
+        return min(rows)
+
+    with_name, scale_only = first_text_row(CurveStyle()), first_text_row(CurveStyle(caption=False))
+    assert scale_only - with_name >= 6              # one text line less
+    assert scale_only < 58                          # the scale's ends are still written
+    assert header_lines(p, ("t:gr",), {}) == 2
+    assert header_lines(p, ("t:gr",), {"t:gr": CurveStyle(caption=False)}) == 1
+    assert header_lines(p, (), {}) == 0

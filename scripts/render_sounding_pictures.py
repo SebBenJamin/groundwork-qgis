@@ -217,9 +217,14 @@ def viewer_picture(app, plugin, out: Path, private: list[str]) -> None:
     viewer.mode_combo.setCurrentIndex(viewer.mode_combo.findData("even"))
     (curve,) = viewer._curve_checks.values()     # the soundings' resistivity curve
     curve.setChecked(True)
+    # name and elevation for this picture; the labels also set the section's, so the
+    # elevation is unticked again for the section pictures that follow
+    viewer.label_check["elevation"].setChecked(True)
     settle(app, 20)
     rd.check_no_private_path(viewer, private)
     save(viewer, out)
+    viewer.label_check["elevation"].setChecked(False)
+    settle(app, 20)
 
 
 def drawn_profile(app, plugin, out: Path | None) -> None:

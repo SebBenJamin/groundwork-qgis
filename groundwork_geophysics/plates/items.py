@@ -379,7 +379,7 @@ def lends_scale(setting, look, datasets) -> bool:
     ``sounding_draw.section_scale`` (the entry's own fill, or any shown resistivity layer
     that is not measured data, another entry's fill too)."""
     from ..core.dataset_types import FILL_KIND, READINGS_KINDS
-    if setting.colour == "style":
+    if setting.colour != "section":
         return False
     by_id = {d.id: d for d in datasets}
     for m in look.models:
@@ -416,7 +416,12 @@ def sounding_rows(points, views: dict, looks: dict) -> list[tuple[str, object]]:
         heading = sounding_heading(setting.method)
         look = looks.get(entry)
         look = look if isinstance(look, RendererColours) else RendererColours()
-        if look.ranges:
+        if setting.colour == "own":             # its own scale as a ramp, the ends named
+            from ..core.context_settings import own_scale
+            scale = own_scale(setting) or default_scale(values)
+            out.append((f"{heading}, {fmt_digits(scale.vmin)}–{fmt_digits(scale.vmax)}",
+                        scale))
+        elif look.ranges:
             out.append((heading, None))
             out += [(class_label(lo, hi), QColor(*rgba)) for lo, hi, rgba in look.ranges]
         elif look.colour is not None:
