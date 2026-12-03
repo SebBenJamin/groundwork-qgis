@@ -120,7 +120,7 @@ table**, as for [borehole collars](boreholes.md#into-qgis-step-by-step), or poin
 After the import the **Soundings** tab shows the new entry. You can also set one up by hand
 with **Add**, for soundings you already have as a point layer and a table of layers.
 
-![The Soundings tab of Context Layers with the imported Edwards entry; its fields are numbered 1 to 8](../../images/howto/context-layers-soundings.png)
+![The Soundings tab of Context Layers with the imported Edwards entry; its fields are numbered 1 to 10](../../images/howto/context-layers-soundings.png)
 
 *Data: U.S. Geological Survey, https://doi.org/10.5066/P9ZGZTA4, public domain.*
 
@@ -132,8 +132,10 @@ with **Add**, for soundings you already have as a point layer and a table of lay
 | ④ | Layer table, and its sounding id, top depth and resistivity fields | one row per layer, depths in metres below the sounding's top |
 | ⑤ | Method | TEM, VES, or a word you type; shown in tooltips and legends |
 | ⑥ | Search distance for these soundings | see [The search distance](#the-search-distance) |
-| ⑦ | Colours, **Soundings Style…** | see [Colours](#colours) |
-| ⑧ | Draw the last layer down to | see [The last layer and the DOI](#the-last-layer-and-the-doi) |
+| ⑦ | Column width, Opacity, Layer text | how each column is drawn; see [Columns on the section](#columns-on-the-section) |
+| ⑧ | Resistivity curve, **Curve Style…**, Curve track width | a step curve beside each column, its look and scale, and how wide its track is |
+| ⑨ | Colours, **Soundings Style…** | see [Colours](#colours) |
+| ⑩ | Draw the last layer down to | see [The last layer and the DOI](#the-last-layer-and-the-doi) |
 
 **Remove** under the list removes the entry only; the layers stay in the project.
 
@@ -160,8 +162,8 @@ https://doi.org/10.5066/P9ZGZTA4, public domain.*
 
 **On the Section** in the entry sets **Column width**, **Opacity**, **Layer text** (each
 layer's resistivity written in its column) and **Resistivity curve** (a step curve beside
-each column). The box beside it sets how wide the curve's track is (30 px unless you change
-it): widen it to make the curve's swings larger. **Curve Style…** sets the curve's line and
+each column). **Curve track width** sets how wide the curve's track is (30 px unless you
+change it): widen it to make the curve's swings larger. **Curve Style…** sets the curve's line and
 fill and its scale: minimum, maximum, logarithmic or linear. Untick **Name above the
 curve** there to leave out "Resistivity Ω·m" above each curve; the scale's two ends stay.
 
@@ -368,6 +370,28 @@ soundings with elevations near it is a
 it, but soundings are: they hang from the flat line by their depths, so a handful of VES
 without a DEM still makes a section. Such a profile has no place in 3D until it has a
 [reference height](reference-height.md).
+
+## Try it: the Edwards demo
+
+1. Unzip `groundwork_geophysics-demo-edwards-<version>.zip` into a folder of its own and open
+   `edwards_project.qgz`: 23 TEM soundings on three lines and four ERT lines of the U.S.
+   Geological Survey at Edwards Air Force Research Laboratory, California.
+2. **Groundwork → Show Section Panel** opens **ERT line 2**: three soundings stand on the
+   resistivity model in its colours, resistive at depth in the west, conductive in the east.
+3. The **Layers** list holds two models of this line: the preliminary one of the data
+   release, and one re-inverted from the release's raw readings with pyGIMLi (not a U.S.
+   Geological Survey model). Untick one to see the other.
+4. Open **TEM line 4**: the same soundings on their own profile, with **Fill Between
+   Soundings** and the ground line from their elevations.
+5. **ERT line 5** shows where two methods disagree. The preliminary model holds no value
+   below 10 Ω·m, and the three 20 m loop soundings in the east show less than 1 Ω·m below
+   about 40 m, which neither model of that line does. Groundwork shows the files as they are.
+6. To try the import yourself, start a new project and pick the files in `data/tem/` in
+   **Context Layers… → Soundings → Import Soundings…**. One of them is not read; the dialog
+   says which and why.
+
+Sources and licences are in `ATTRIBUTION.md` beside the project. Data: U.S. Geological
+Survey, https://doi.org/10.5066/P9ZGZTA4, public domain.
 
 ## What is covered
 

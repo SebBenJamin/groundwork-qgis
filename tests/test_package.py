@@ -53,7 +53,13 @@ def test_package_builds_guelpe_demo_zip(tmp_path):
     import package
 
     zips = package.build(tmp_path)
-    assert len(zips) == 6
+    assert len(zips) == 7
+    assert zips[6].name == f"groundwork_geophysics-demo-edwards-{package.version()}.zip"
+    edwards_names = zipfile.ZipFile(zips[6]).namelist()
+    for need in ("edwards_project.qgz", "edwards_groundwork.gpkg", "ATTRIBUTION.md",
+                 "data/tem/Line2/L2-100-1b_Project57_SMOOTH_inv.xyz",
+                 "data/ert/L5NS0604_pygimli_model.txt", "context/dem_3dep_5m.tif"):
+        assert need in edwards_names
     assert zips[5].name == f"groundwork_geophysics-demo-vaud-{package.version()}.zip"
     vaud_names = zipfile.ZipFile(zips[5]).namelist()
     for need in ("vaud_project.qgz", "vaud_groundwork.gpkg", "ATTRIBUTION.md",

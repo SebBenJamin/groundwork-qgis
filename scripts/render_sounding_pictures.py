@@ -73,7 +73,7 @@ DRAWN_VIEW = (-20.0, 660.0, 770.0, 215.0)
 TAB_WIDTH = 820
 #: the Soundings tab's entry fields in marker order (attribute names of the entry)
 ENTRY_PARTS = ("layer_combo", "elevation_combo", "doi_combo", "log_combo", "method_combo",
-               "distance_spin", "colour_combo", "draw_combo")
+               "distance_spin", "column_spin", "curve_check", "colour_combo", "draw_combo")
 VIEWER = (1480, 640)
 
 

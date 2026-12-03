@@ -11,7 +11,9 @@ DEMOS = [("demo", "demo_project.qgz", "demo_groundwork.gpkg", "demo_workbench.gp
          ("demo_erfurt", "erfurt_project.qgz", "erfurt_groundwork.gpkg", "erfurt_workbench.gpkg"),
          ("demo_calhoun", "calhoun_project.qgz", "calhoun_groundwork.gpkg",
           "calhoun_workbench.gpkg"),
-         ("demo_vaud", "vaud_project.qgz", "vaud_groundwork.gpkg", "vaud_workbench.gpkg")]
+         ("demo_vaud", "vaud_project.qgz", "vaud_groundwork.gpkg", "vaud_workbench.gpkg"),
+         ("demo_edwards", "edwards_project.qgz", "edwards_groundwork.gpkg",
+          "edwards_workbench.gpkg")]
 
 
 def _qgs_text(qgz):
