@@ -1730,15 +1730,16 @@ class SectionDataProvider:
         no fill of them yet (where Fill Between Soundings would offer it), in the store's
         order. A profile whose context cannot be gathered is left out."""
         out = []
-        for profile in self.store.profiles():
-            if self.fill_of(profile.id, layer_id) is not None:
-                continue
-            try:
-                sets = self.sounding_sets(profile.id)
-            except Exception:
-                continue
-            if any(lid == layer_id and n >= 2 for lid, _label, n, _d in sets):
-                out.append(profile.id)
+        with self.store.reading():              # one open file for every profile's questions
+            for profile in self.store.profiles():
+                if self.fill_of(profile.id, layer_id) is not None:
+                    continue
+                try:
+                    sets = self.sounding_sets(profile.id)
+                except Exception:
+                    continue
+                if any(lid == layer_id and n >= 2 for lid, _label, n, _d in sets):
+                    out.append(profile.id)
         return out
 
     def add_fills(self, profile_ids, layer_id: str) -> list[Dataset]:
