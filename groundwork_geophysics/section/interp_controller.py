@@ -282,13 +282,14 @@ class InterpController(QObject):
             topo_key = None if surface is None else (np.asarray(surface[0]).tobytes(),
                                                      np.asarray(surface[1]).tobytes())
             key = (layer.dataset.id, hash(mesh.vertices.tobytes()),
-                   hash(mesh.coverage.tobytes()), thr, st.grid_cell, topo_key)
+                   hash(mesh.coverage.tobytes()), thr, st.grid_cell, topo_key,
+                   st.interpolation.key())
             lines = _EDGE_CACHE.get(key)
             if lines is None:
                 try:
-                    grid = gridding.grid_model(mesh, surface,
-                                               gridding.grid_shape(mesh, st.grid_cell),
-                                               False, values=mesh.coverage)
+                    grid = gridding.grid_coverage(mesh, surface,
+                                                  gridding.grid_shape(mesh, st.grid_cell),
+                                                  st.interpolation)
                     lines = [x for _lv, ls in gridding.contour_lines(grid, [thr], False)
                              for x in ls]
                 except ValueError:              # cannot be gridded: drawn as cells, no edge

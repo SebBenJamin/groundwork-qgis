@@ -24,7 +24,7 @@ in 3D until you ask; untick something to take it out again.
 | | Part of the dialog | What it does |
 |---|---|---|
 | ① | The list, **Show As** | what stands in 3D, and how each model stands there |
-| ② | **Select All**, **Deselect All** | tick or untick everything at once |
+| ② | **Select All**, **Deselect All**, **Show All As** | tick or untick everything at once; one look for every model |
 | ③ | **Section pictures show the interpretation**, **Restyle Interpretation from 2D** | the interpretation painted into the pictures; its 3D style back to its 2D style |
 | ④ | **Sizes** | the borehole columns' width and the station spheres' size |
 | ⑤ | **Apply**, **OK** | show the choice; **Apply** keeps the dialog open |
@@ -72,7 +72,8 @@ first.
 
 ## How a model stands in 3D
 
-**Show As** sets each model's look on its own:
+**Show As** sets each model's look on its own; **Show All As** under the list sets it for
+every model at once, for a survey of many lines:
 
 | Show As | In 3D | Style in QGIS, **Identify** values |
 |---|---|---|

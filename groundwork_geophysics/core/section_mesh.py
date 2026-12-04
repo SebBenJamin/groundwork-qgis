@@ -134,6 +134,10 @@ class SectionMesh:
     #: the coverage the source program itself takes as resolved (default fade threshold);
     #: None when the file does not say
     coverage_cut: float | None = field(default=None, repr=False, compare=False)
+    #: a soundings fill: its soundings as scattered points (``core.soundings.ColumnSamples``,
+    #: s and depth below the mesh's top), what the interpolation methods work on instead of
+    #: the cell centres; None for every other mesh
+    samples: object | None = field(default=None, repr=False, compare=False)
     _bbox: np.ndarray | None = field(default=None, init=False, repr=False, compare=False)
     #: what is worked out once per mesh (bounds, the automatic grid cell): a mesh is never
     #: changed in place, and a copy (dataclasses.replace) starts with an empty memo
@@ -241,7 +245,8 @@ class SectionMesh:
         verts = self.vertices.copy()
         verts[:, 0] = fn(verts[:, 0])
         readings = None if self.readings is None else self.readings.with_x(fn)
-        return replace(self, vertices=verts, readings=readings)
+        samples = None if self.samples is None else self.samples.with_x(fn)
+        return replace(self, vertices=verts, readings=readings, samples=samples)
 
     def depth_to_elevation(self, surface_s, surface_z) -> "SectionMesh":
         """z_elev = interp(x, surface_s, surface_z) - |z|. Beyond the ends of the

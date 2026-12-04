@@ -10,7 +10,8 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from .gridding import (FADE_ALPHA, Grid, contour_lines, default_threshold, fade_band,
-                       grid_model, grid_shape, next_to_empty, soft_coverage_alpha)
+                       grid_coverage, grid_model, grid_shape, next_to_empty,
+                       soft_coverage_alpha)
 
 
 @dataclass(frozen=True)
@@ -30,7 +31,8 @@ def field_grid(mesh, topo, style, threshold: float | None) -> Grid:
                       interp=getattr(style, "interpolation", None))
     drop = next_to_empty(grid, mesh)
     if threshold is not None and getattr(mesh, "coverage", None) is not None:
-        cov = grid_model(mesh, topo, shape, False, values=mesh.coverage, fill_to_ground=True)
+        cov = grid_coverage(mesh, topo, shape, getattr(style, "interpolation", None),
+                            fill_to_ground=True)
         alpha = soft_coverage_alpha(cov.values, threshold, style.fade_mode,
                                     fade_band(mesh.coverage))
         floor = 0.0 if style.fade_mode == "blank" else FADE_ALPHA

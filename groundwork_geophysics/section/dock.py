@@ -17,10 +17,11 @@ from qgis.gui import QgsElevationProfileCanvas, QgsPlotToolPan
 from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QEvent, QLineF, QRectF, Qt, QTimer, pyqtSignal
 from qgis.PyQt.QtGui import QColor, QKeySequence, QPen, QShortcut
-from qgis.PyQt.QtWidgets import (QComboBox, QDockWidget, QDoubleSpinBox, QGraphicsEllipseItem,
+from qgis.PyQt.QtWidgets import (QApplication, QComboBox, QDockWidget, QDoubleSpinBox,
+                                 QGraphicsEllipseItem,
                                  QGraphicsLineItem,
                                  QToolTip,
-                                 QHBoxLayout, QLabel, QMenu, QSizePolicy, QSplitter,
+                                 QHBoxLayout, QLabel, QMenu, QMessageBox, QSizePolicy, QSplitter,
                                  QToolButton,
                                  QVBoxLayout,
                                  QWidget)
@@ -88,6 +89,15 @@ HIDE_IN_SECTION = "Hide in Section"
 SHOW_IN_SECTION = "Show in Section"
 APPLIED_ALL = ("Style applied to {n} other {what}(s) of the project. Ctrl+Z in the "
                "panel takes it back.")
+#: Apply Style to All Sections on a fill between soundings
+FILL_ALL_QUESTION = ("{n} other profile(s) show these soundings but have no fill between "
+                     "them yet.\n\nAdd the fill there too, with this style? The soundings are "
+                     "not changed, and Remove from profile… on a fill takes it away again.")
+FILL_ALL_ADD = "Add Fills and Apply"
+FILL_ALL_ONLY = "Existing Fills Only"
+FILLS_ADDED = "Fill added on {n} profile(s)."
+FILL_NO_OTHER = ("No other profile shows two or more of these soundings, so there is no "
+                 "other fill to style.")
 NO_ID_TIP = "This borehole has no id in its layer, so it cannot be hidden on its own."
 FILL_TIP = ("Add a layer to this profile that fills between these soundings, coloured like "
             "a model")
@@ -1146,24 +1156,59 @@ class SectionDock(QDockWidget):
         profile, ``dataset_id``'s style; whether each is shown stays. A radargram of another
         known antenna frequency gets the band-pass and the windows scaled to its antenna.
         One step on the panel's undo stack."""
-        from ..core.dataset_types import type_label
+        from ..core.dataset_types import is_fill_kind, type_label
         from .style_store import antenna_ratio, applied, same_method
         if self.provider is None:
             return
-        targets = same_method(self.provider.store, dataset_id)
+        store = self.provider.store
+        source_dataset = next((d for p in store.profiles() for d in store.datasets(p.id)
+                               if d.id == dataset_id), None)
+        if source_dataset is None:
+            return
+        added = []
+        if is_fill_kind(source_dataset.kind):
+            # a fill is made per profile: offer it on the others that show these soundings
+            layer_id = (source_dataset.reader_options or {}).get("layer_id")
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                missing = self.provider.profiles_without_fill(layer_id)
+            finally:
+                QApplication.restoreOverrideCursor()
+            if missing:
+                answer = self.ask_fill_all(len(missing))
+                if answer is None:
+                    return
+                if answer:
+                    added = self.provider.add_fills(missing, layer_id)
+        targets = same_method(store, dataset_id)
         if not targets:
+            if is_fill_kind(source_dataset.kind):
+                self.readout.setText(FILL_NO_OTHER)
             return
         source = self.provider.style(dataset_id)
-        store = self.provider.store
-        source_dataset = next(d for p in store.profiles() for d in store.datasets(p.id)
-                              if d.id == dataset_id)
         before = {d.id: self.provider.style(d.id) for d in targets}
         after = {d.id: applied(source, before[d.id], antenna_ratio(source_dataset, d))
                  for d in targets}
         self.interp.undo.push_with(self._apply_styles, "Apply style to all sections",
                                    before, after)
-        self.readout.setText(APPLIED_ALL.format(n=len(targets),
-                                                what=type_label(targets[0].kind)))
+        text = APPLIED_ALL.format(n=len(targets), what=type_label(targets[0].kind))
+        if added:
+            text = FILLS_ADDED.format(n=len(added)) + " " + text
+        self.readout.setText(text)
+
+    def ask_fill_all(self, count: int) -> bool | None:
+        """Apply Style to All Sections on a fill, when ``count`` other profiles show its
+        soundings without a fill: True to add the fill there and style it, False to style
+        the fills there are, None to do nothing."""
+        box = QMessageBox(QMessageBox.Icon.Question, "Apply Style to All Sections",
+                          FILL_ALL_QUESTION.format(n=count),
+                          QMessageBox.StandardButton.NoButton, self)
+        add = box.addButton(FILL_ALL_ADD, QMessageBox.ButtonRole.AcceptRole)
+        only = box.addButton(FILL_ALL_ONLY, QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        return True if clicked is add else False if clicked is only else None
 
     def _apply_styles(self, styles, _other) -> None:
         if self.provider is not None:

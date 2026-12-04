@@ -174,6 +174,9 @@ cannot be used on a model (kriging on values that do not vary, for example), the
 linearly and the **Log Messages** panel (Groundwork tab) says why. Kriging and spline take a few
 seconds on large models.
 
+For a fill between soundings the methods work on the soundings instead of cells; see
+[An interpolated field](soundings.md#an-interpolated-field).
+
 The setting is part of the model's look: the 3D view's smooth clouds and section pictures and
 the plates use it too.
 

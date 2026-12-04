@@ -50,6 +50,8 @@ class ModelLook:
     max_depth: float | None = None
     #: soundings fills: neighbours up to this far apart (m) are joined; None = Auto
     fill_gap: float | None = None
+    #: soundings fills: the soundings' columns are drawn over the fill
+    fill_columns: bool = True
 
 
 @dataclass
@@ -168,7 +170,8 @@ def _model(d) -> ModelLook | None:
                      else None,
                      _clip(d), d.get("gain") if isinstance(d.get("gain"), dict) else None,
                      _colour(d.get("contour_colour")), _width(d.get("contour_width")),
-                     _depth(d.get("max_depth")), _depth(d.get("fill_gap")))
+                     _depth(d.get("max_depth")), _depth(d.get("fill_gap")),
+                     bool(d.get("fill_columns", True)))
 
 
 def _depth(v) -> float | None:

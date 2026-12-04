@@ -256,6 +256,9 @@ class LayerStyle:
     #: a soundings fill: neighbours up to this far apart (m) are joined; None = Auto
     #: (``core.soundings.auto_gap``)
     fill_gap: float | None = None
+    #: a soundings fill: its soundings are drawn as columns over it; False: the fill alone
+    #: while it is shown (the soundings still make it)
+    fill_columns: bool = True
 
 
 @dataclass
@@ -435,6 +438,19 @@ def starts_hidden(d, datasets) -> bool:
 
 def _copy_style(style: LayerStyle) -> LayerStyle:
     return replace(style, scale=None if style.scale is None else replace(style.scale))
+
+
+def without_fill_columns(context, layers):
+    """``context`` without the soundings whose fill among ``layers`` is shown, was made and
+    says its soundings are not drawn as columns (``LayerStyle.fill_columns``). They are
+    only not drawn: the fill is still made from them, and the viewer still lists them."""
+    off = {(la.dataset.reader_options or {}).get("layer_id") for la in layers
+           if is_fill_kind(la.dataset.kind) and la.mesh is not None and la.style.visible
+           and not getattr(la.style, "fill_columns", True)}
+    if not off:
+        return context
+    return replace(context, points=[p for p in context.points
+                                    if not (p.kind == "sounding" and p.layer_id in off)])
 
 
 def _layers_for_look(layers: list, look) -> list:
@@ -1685,6 +1701,13 @@ class SectionDataProvider:
         model layer ("TEM soundings, filled"): saved in the store, drawn as cells, faded below
         the depth of investigation when a sounding has one. Raises ValueError when the profile
         has it already or the soundings are not among the context layers."""
+        d = self._new_fill(profile_id, layer_id)
+        self._told_style()
+        self.notify_changed()
+        return d
+
+    def _new_fill(self, profile_id: str, layer_id: str) -> Dataset:
+        """``add_fill`` without telling anyone (several are added in one go)."""
         import uuid
 
         from ..core.soundings import method_label
@@ -1700,9 +1723,38 @@ class SectionDataProvider:
         self.store.save_dataset(d)
         doi = any(p.doi is not None and np.isfinite(p.doi) for p in points)
         self._styles[d.id] = LayerStyle(mode="cells", fade_coverage=doi)
-        self._told_style()
-        self.notify_changed()
         return d
+
+    def profiles_without_fill(self, layer_id: str) -> list[str]:
+        """The profiles that show two or more soundings of point layer ``layer_id`` and have
+        no fill of them yet (where Fill Between Soundings would offer it), in the store's
+        order. A profile whose context cannot be gathered is left out."""
+        out = []
+        with self.store.reading():              # one open file for every profile's questions
+            for profile in self.store.profiles():
+                if self.fill_of(profile.id, layer_id) is not None:
+                    continue
+                try:
+                    sets = self.sounding_sets(profile.id)
+                except Exception:
+                    continue
+                if any(lid == layer_id and n >= 2 for lid, _label, n, _d in sets):
+                    out.append(profile.id)
+        return out
+
+    def add_fills(self, profile_ids, layer_id: str) -> list[Dataset]:
+        """``add_fill`` on each of ``profile_ids`` (those that have it already or cannot
+        get it are passed over), told once. The fills added."""
+        added = []
+        for pid in profile_ids:
+            try:
+                added.append(self._new_fill(pid, layer_id))
+            except ValueError:
+                continue
+        if added:
+            self._told_style()
+            self.notify_changed()
+        return added
 
     def sounding_sets(self, profile_id: str) -> list[tuple[str, str, int, float]]:
         """(point layer id, method label, soundings shown, search distance) of each sounding
@@ -2242,9 +2294,15 @@ class SectionDataProvider:
     def drawn_context(self, profile_id: str, include_hidden: bool = False
                       ) -> ContextItems | None:
         """``context`` as the section draws it: a local section (``is_local``) leaves out
-        the DEM line and the boreholes (``without_heights``); otherwise unchanged. Used
-        wherever the context is hovered, snapped to, picked or listed."""
+        the DEM line and the boreholes (``without_heights``), and soundings whose shown fill
+        is drawn without their columns are left out (``without_fill_columns``); otherwise
+        unchanged. Used wherever the context is hovered, snapped to, picked or listed."""
         items = self.context(profile_id, include_hidden)
+        if items is not None and any(p.kind == "sounding" for p in items.points):
+            try:
+                items = without_fill_columns(items, self.layers(profile_id))
+            except Exception:                   # a broken layer must not hide the context
+                pass
         if items is not None and self.is_local(profile_id):
             items = without_heights(items)[0]
         return items
@@ -2295,6 +2353,8 @@ class SectionDataProvider:
                     context = replace(context, note_looks=self.note_looks())
                 except Exception:
                     pass
+        if context is not None:
+            context = without_fill_columns(context, layers)
         local_reason = ""
         if local and context is not None:
             context, left_out = without_heights(context)

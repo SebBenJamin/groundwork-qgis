@@ -302,20 +302,82 @@ and only on the profile where you ask:
   the soundings of the profile. Farther apart, each keeps a short stretch and the gap stays
   empty.
 - In **Display…** of a fill, **Draw as** offers plain **Cells** (a fill was never inverted)
-  beside the smooth field and contours, **Interpolation** offers plain **Linear**, and the
-  **Depth of Investigation** group, above **Contours**, holds **Fade below the depth of
-  investigation**.
+  beside the smooth field and contours, **Interpolation** offers plain **Linear** beside the
+  other methods (see [An interpolated field](#an-interpolated-field)), and the **Depth of
+  Investigation** group, above **Contours**, holds **Fade below the depth of investigation**.
 - It follows the soundings: a new import, another search distance or a sounding hidden in
   the section changes it at once.
 - **Dataset info…** on the layer names the set, the method, how many soundings feed it and
   the gap limit in use.
 - When **Apply Style to All Sections** gives a fill's look to other fills, each keeps its own
-  **Fill gaps up to**.
+  **Fill gaps up to**. See [The same fill on every profile](#the-same-fill-on-every-profile).
 - **Remove from profile…** removes the fill only. The soundings stay.
 
 A fill already on a profile stays in the list when it cannot be made, and says why: fewer than
 two soundings of the set on the profile, the soundings no longer in the project, no usable
 layers, or a layer that could not be read (see the message log).
+
+### An interpolated field
+
+The blocks of a fill show each sounding as it is. For a line of many soundings close
+together (a towed survey), the fill can also be drawn as a field interpolated between the
+soundings:
+
+1. Right-click the fill in the **Layers** list → **Display…**.
+2. Set **Draw as** to **Smooth colour field** (or one of the choices with contours).
+3. Choose the **Interpolation**: **Nearest neighbour**, **Inverse distance**, **Spline** or
+   **Ordinary kriging**, with the same settings as for a model (see
+   [Interpolation](section-panel.md#interpolation)).
+
+![TEM line 4 at Edwards: the fill drawn as a smooth field interpolated by kriging, the layers running from sounding to sounding below the ground line](../../images/howto/soundings-interpolated.jpg)
+
+*The fill of the picture above as a field interpolated by kriging. Data: U.S. Geological
+Survey, https://doi.org/10.5066/P9ZGZTA4, public domain.*
+
+- The methods work on the soundings themselves: every sounding is sampled down its layers at
+  its own place on the line. The field passes through the soundings and is interpolated
+  between them.
+- It is interpolated along the depth below the ground, so layers follow the ground from one
+  sounding to the next instead of being cut by a slope.
+- **Anisotropy** on **Automatic** is the usual distance between the soundings over the usual
+  step down a sounding, so that a neighbouring sounding counts as much as the layers above
+  and below. Type a larger value to follow the layers farther along the line, a smaller one
+  to keep each sounding more to itself.
+- Where the field is drawn does not change: **Fill gaps up to** still keeps soundings far
+  apart from being joined, and nothing is drawn below a sounding's last layer. The fade
+  below the depth of investigation runs from sounding to sounding as well.
+- **Linear** keeps the blocks, softened at the layer boundaries only. **Cells** draws the
+  blocks as they are.
+
+An interpolated field invents more of the ground than the blocks do. The columns of the
+soundings stay drawn over it, so what was measured stays visible.
+
+### The same fill on every profile
+
+A survey of many lines needs the fill on each of them. Set one up the way you want it
+(colours, **Draw as**, **Interpolation**, columns or not), then right-click it in the
+**Layers** list → **Apply Style to All Sections**.
+
+- The other fills of the project get this look.
+- When other profiles show these soundings but have no fill yet, you are asked first: **Add
+  Fills and Apply** adds the fill on each of them with this look, **Existing Fills Only**
+  styles only the fills there are, **Cancel** does nothing.
+- **Ctrl+Z** in the panel takes the look back. An added fill stays; **Remove from
+  profile…** on it takes it away.
+- **Show in 3D…** lists a profile's fill once the profile has one, so after this every line
+  can stand in 3D with its interpolated field.
+
+### The fill alone, without the columns
+
+On a line of many soundings the columns cover the field. In **Display…** of the fill, untick
+**Soundings: Draw as columns over the fill**. The profile then shows the fill alone, without
+the columns, names and curves of these soundings.
+
+- The fill is still made from the soundings; nothing is removed from the project.
+- It applies to this profile and to plates made from it. On other profiles, such as an ERT
+  line the soundings stand on, they stay columns.
+- The borehole viewer still lists the soundings.
+- Untick the fill in the **Layers** list and the columns are back.
 
 ## In the borehole viewer
 

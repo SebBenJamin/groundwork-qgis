@@ -774,3 +774,61 @@ def test_a_fill_reads_linear_and_shows_its_doi_switch_before_the_contours(qgis_a
             "Linear (mesh)"
     finally:
         model.close()
+
+
+def test_a_fills_interpolation_is_set_up_from_its_soundings(qgis_app):
+    """The automatic stretch shown, its tooltip, the neighbours' tooltip and Fit Now all
+    speak of the fill's soundings: the methods work on them, not on the fill's blocks."""
+    from groundwork_geophysics.section.scale_dialog import (ANISO_AUTO_TIP, DisplayDialog,
+                                                            FILL_ANISO_AUTO_TIP,
+                                                            FILL_NEIGHBOURS_TIP, NEIGHBOURS_TIP)
+    layer = _fill_display_layer()
+    dlg = DisplayDialog(None, layer)
+    try:
+        assert dlg.auto_aniso.isChecked()
+        assert dlg.aniso_spin.value() == pytest.approx(layer.mesh.samples.aspect, abs=0.01)
+        assert dlg.auto_aniso.toolTip() == FILL_ANISO_AUTO_TIP
+        assert dlg.idw_neighbours.toolTip() == FILL_NEIGHBOURS_TIP
+        dlg.method_combo.setCurrentIndex(dlg.method_combo.findData("kriging"))
+        dlg.fit_variogram_now()
+        text = dlg.fit_label.text()
+        assert text.startswith("Range ") and "Cannot fit" not in text
+        assert f"anisotropy {layer.mesh.samples.aspect:.3g}"[:14] in text
+    finally:
+        dlg.close()
+    from dataclasses import replace
+    plain = _fill_display_layer(fill=False)
+    plain.mesh = replace(plain.mesh, samples=None)      # a model: cells only
+    model = DisplayDialog(None, plain)
+    try:
+        assert model.auto_aniso.toolTip() == ANISO_AUTO_TIP
+        assert model.idw_neighbours.toolTip() == NEIGHBOURS_TIP
+    finally:
+        model.close()
+
+
+def test_a_fill_has_the_columns_switch_and_a_model_has_none(qgis_app):
+    from dataclasses import replace
+
+    from groundwork_geophysics.section.scale_dialog import COLUMNS_TEXT, DisplayDialog
+    layer = _fill_display_layer()
+    dlg = DisplayDialog(None, layer)
+    try:
+        box = dlg.columns_check
+        assert box.text() == COLUMNS_TEXT and box.isChecked() and not box.isHidden()
+        assert dlg.style().fill_columns
+        box.setChecked(False)
+        assert not dlg.style().fill_columns
+    finally:
+        dlg.close()
+    layer.style = replace(layer.style, fill_columns=False)
+    again = DisplayDialog(None, layer)
+    try:
+        assert not again.columns_check.isChecked()
+    finally:
+        again.close()
+    model = DisplayDialog(None, _fill_display_layer(fill=False))
+    try:
+        assert model.columns_check.isHidden() and model.style().fill_columns
+    finally:
+        model.close()

@@ -558,22 +558,27 @@ class WorkbenchPlugin:
             return
         project = QgsProject.instance()
         local = set()
-        for profile in self.store.profiles():
-            try:
-                if self.provider.is_local(profile.id):
-                    local.add(profile.id)
-            except Exception:
-                continue
         QGuiApplication.setOverrideCursor(QtNs.CursorShape.WaitCursor)
-        try:                                    # each profile's context is gathered once
-            with_boreholes = profiles_with_boreholes(self.store, self.provider)
-            with_soundings = profiles_with_soundings_of(
-                self.provider, [p.id for p in self.store.profiles()], project)
+        # one open project file for all the small questions about every profile (heights,
+        # stations, layers): opened for each, a survey of many lines took long to list
+        try:
+            with self.store.reading():
+                for profile in self.store.profiles():
+                    try:
+                        if self.provider.is_local(profile.id):
+                            local.add(profile.id)
+                    except Exception:
+                        continue
+                # each profile's context is gathered once
+                with_boreholes = profiles_with_boreholes(self.store, self.provider)
+                with_soundings = profiles_with_soundings_of(
+                    self.provider, [p.id for p in self.store.profiles()], project)
+                dialog = View3dDialog(self.store, read_choice(project), local=local,
+                                      parent=self.iface.mainWindow(),
+                                      with_boreholes=with_boreholes,
+                                      with_soundings=with_soundings)
         finally:
             QGuiApplication.restoreOverrideCursor()
-        dialog = View3dDialog(self.store, read_choice(project), local=local,
-                              parent=self.iface.mainWindow(), with_boreholes=with_boreholes,
-                              with_soundings=with_soundings)
         dialog.applied.connect(lambda: self._apply_3d(dialog))
         dialog.restyle_requested.connect(self._restyle_interpretation_3d)
         dialog.finished.connect(lambda _r: self._forget_view3d_dialog(dialog))

@@ -804,3 +804,127 @@ def test_the_note_measures_widths_as_painted_and_once_per_view(qgis_app, dock, m
     rc.setScaleFactor(dock.logicalDpiX() / 25.4)
     assert len(seen) == 1
     assert seen[0][0] == pytest.approx(mm(rc, COLUMN_WIDTH)) and seen[0][0] > 1.0
+
+
+# -- the fill alone: its soundings not drawn as columns -------------------------------------
+def _soundings(items):
+    return [p.label for p in items.points if p.kind == "sounding"]
+
+
+def test_a_fill_can_be_drawn_without_its_soundings_columns(prov):
+    """Display… › Soundings: Draw as columns over the fill, unticked: the section, its
+    readout and a plate leave the soundings out while the fill is shown; the fill is still
+    made from them, the viewer still lists them, and they come back with the fill unticked."""
+    from dataclasses import replace
+    prov, p = prov
+    other = _sounding(40.0, layer_id="other")           # another set: never touched
+    prov.context_source = _Source(_two() + [other])
+    d = prov.add_fill(p.id, "pts")
+    assert prov.style(d.id).fill_columns
+    assert _soundings(prov.snapshot(p.id).context) == ["S10", "S30", "S40"]
+
+    prov.set_style(d.id, replace(prov.style(d.id), fill_columns=False))
+    assert _soundings(prov.snapshot(p.id).context) == ["S40"]
+    assert _soundings(prov.drawn_context(p.id)) == ["S40"]
+    assert _soundings(prov.context(p.id)) == ["S10", "S30", "S40"]       # the viewer's list
+    layer = _fill_layer(prov, p.id)
+    assert layer.error is None and layer.mesh is not None                # still made
+    assert sorted(set(layer.mesh.samples.s)) == [10.0, 30.0]
+
+    prov.set_style(d.id, replace(prov.style(d.id), visible=False))       # fill unticked
+    assert _soundings(prov.snapshot(p.id).context) == ["S10", "S30", "S40"]
+    assert _soundings(prov.drawn_context(p.id)) == ["S10", "S30", "S40"]
+
+
+def test_a_fill_that_cannot_be_made_keeps_its_soundings_columns(prov):
+    from dataclasses import replace
+    prov, p = prov
+    d = prov.add_fill(p.id, "pts")
+    prov.set_style(d.id, replace(prov.style(d.id), fill_columns=False))
+    prov.context_source = _Source(_two()[:1])           # one sounding left: no fill
+    prov.notify_changed()
+    assert _fill_layer(prov, p.id).mesh is None
+    assert _soundings(prov.snapshot(p.id).context) == ["S10"]
+
+
+def test_the_columns_switch_is_kept_in_the_project_and_on_plates():
+    from groundwork_geophysics.core.plates import ModelLook
+    from groundwork_geophysics.section.data import LayerStyle
+    from groundwork_geophysics.section.style_store import (look_of, styled, styles_from_json,
+                                                           styles_to_json)
+    back = styles_from_json(styles_to_json({"f": LayerStyle(fill_columns=False),
+                                            "g": LayerStyle()}))
+    assert not back["f"].fill_columns and back["g"].fill_columns
+    look = look_of("f", LayerStyle(fill_columns=False))
+    assert isinstance(look, ModelLook) and not styled(LayerStyle(), look).fill_columns
+    # a project saved before the switch existed: columns drawn
+    assert styles_from_json('[{"dataset_id": "x"}]')["x"].fill_columns
+
+
+# -- Apply Style to All Sections on a fill: the fill on the other profiles too ---------------
+def _three_profiles(dock):
+    """The dock's profile with a fill, "p2" beside it showing the same two soundings without
+    one, and "p3" 500 m away showing none."""
+    from groundwork_geophysics.core.model import Profile
+    prov = dock.provider
+    prov.context_source = lambda profile: _Source(
+        _two() if float(profile.chainage.xy[0][1]) < 100.0 else [])(profile)
+    for pid, y in (("p2", 5.0), ("p3", 500.0)):
+        prov.store.save_profile(Profile(pid, pid.upper(), np.array([[0.0, y], [50.0, y]]),
+                                        "EPSG:25832"))
+    return prov, prov.add_fill(dock.current_profile_id(), "pts")
+
+
+def test_apply_to_all_offers_the_fill_where_the_soundings_show_without_one(qgis_app, dock):
+    from dataclasses import replace
+
+    from groundwork_geophysics.section.dock import APPLIED_ALL, FILLS_ADDED
+    prov, a = _three_profiles(dock)
+    assert prov.profiles_without_fill("pts") == ["p2"]
+    prov.set_style(a.id, replace(prov.style(a.id), mode="smooth", fill_columns=False))
+    asked = []
+    dock.ask_fill_all = lambda n: asked.append(n) or True
+    dock.apply_style_to_all(a.id)
+    assert asked == [1]
+    b = prov.fill_of("p2", "pts")
+    assert b is not None and prov.fill_of("p3", "pts") is None
+    assert (prov.style(b.id).mode, prov.style(b.id).fill_columns) == ("smooth", False)
+    assert dock.readout.text() == FILLS_ADDED.format(n=1) + " " + \
+        APPLIED_ALL.format(n=1, what="Soundings fill")
+    assert prov.profiles_without_fill("pts") == []
+    dock.apply_style_to_all(a.id)                       # nothing left to add: not asked
+    assert asked == [1]
+
+
+def test_apply_to_all_can_leave_the_other_profiles_without_a_fill(qgis_app, dock):
+    from groundwork_geophysics.section.dock import FILL_NO_OTHER
+    prov, a = _three_profiles(dock)
+    dock.ask_fill_all = lambda n: None                  # Cancel
+    dock.apply_style_to_all(a.id)
+    assert prov.fill_of("p2", "pts") is None and dock.readout.text() != FILL_NO_OTHER
+    dock.ask_fill_all = lambda n: False                 # Existing Fills Only: there is none
+    dock.apply_style_to_all(a.id)
+    assert prov.fill_of("p2", "pts") is None
+    assert dock.readout.text() == FILL_NO_OTHER
+
+
+def test_the_question_names_how_many_profiles_and_its_three_answers(qgis_app, dock,
+                                                                   monkeypatch):
+    from qgis.PyQt.QtWidgets import QMessageBox
+
+    from groundwork_geophysics.section.dock import FILL_ALL_ADD, FILL_ALL_ONLY
+    seen = {}
+
+    def exec_(box):
+        seen["text"] = box.text()
+        seen["buttons"] = [b.text() for b in box.buttons()]
+        box.buttons()[seen.get("click", 0)].click()
+
+    monkeypatch.setattr(QMessageBox, "exec", exec_)
+    assert dock.ask_fill_all(12) is True
+    assert seen["text"].startswith("12 other profile(s) show these soundings")
+    assert seen["buttons"][:2] == [FILL_ALL_ADD, FILL_ALL_ONLY] and len(seen["buttons"]) == 3
+    seen["click"] = 1
+    assert dock.ask_fill_all(12) is False
+    seen["click"] = 2
+    assert dock.ask_fill_all(12) is None

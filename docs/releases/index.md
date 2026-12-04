@@ -2,6 +2,7 @@
 
 The changes in each release, newest first. Versions before 0.10.0 were called Geophysics Workbench.
 
+- [0.18.1](0.18.1.md): an interpolated field from soundings
 - [0.18.0](0.18.0.md): TEM and VES soundings
 - [0.17.0](0.17.0.md): seismic reflection sections and ground-penetrating radar
 - [0.16.0](0.16.0.md): nothing waits for the reading, and well logs from LAS

@@ -104,3 +104,103 @@ def test_a_smooth_field_of_the_fill_keeps_each_layers_own_value():
             j = int(np.argmin(np.abs(g.z - (100.0 - depth))))
             assert g.values[j, i] == pytest.approx(value, rel=1e-6)
     assert m.value_at(15.0, 100.0 - 1.95) == 30.0 and m.value_at(15.0, 100.0 - 2.05) == 300.0
+
+
+# -- the soundings themselves as the points of an interpolated fill --------------------------
+def _dipping(n=9, spacing=20.0, slope=0.5):
+    """``n`` soundings every ``spacing`` m on ground rising by ``slope``: 10 ohm.m over
+    1000 ohm.m, the boundary 4 m deep at the first and 1 m deeper at each next one."""
+    return [FillColumn(i * spacing, 0.0, 100.0 + slope * i * spacing,
+                       np.array([0.0, 4.0 + i]), np.array([10.0, 1000.0]), 30.0, None)
+            for i in range(n)]
+
+
+def test_fill_carries_its_soundings_as_samples_down_each_column():
+    m = fill_mesh(_dipping(), None)
+    sm = m.samples
+    assert sorted(set(sm.s)) == [i * 20.0 for i in range(9)]          # at the soundings only
+    first = sm.s == 0.0
+    assert (sm.depth[first] > 0).all() and sm.depth[first].max() < 30.0
+    assert set(sm.values[first & (sm.depth < 4.0)]) == {10.0}         # each layer's own value
+    assert set(sm.values[first & (sm.depth > 4.0)]) == {1000.0}
+    assert first.sum() <= 48                                          # a thick layer is capped
+    # the usual spacing over the usual step down a column: z is stretched by about this
+    steps = np.diff(sm.depth[first])
+    assert sm.aspect == pytest.approx(20.0 / np.median(steps), rel=0.5)
+
+
+def test_samples_drop_doubles_as_the_fill_does_and_follow_a_mirrored_line():
+    a = FillColumn(0.0, 0.0, 0.0, np.array([0.0, 2]), np.array([10.0, 50]), 6.0, None)
+    b = FillColumn(10.0, 0.0, 0.0, np.array([0.0, 2]), np.array([10.0, 50]), 6.0, None)
+    far = FillColumn(10.004, 5.0, 0.0, np.array([0.0]), np.array([999.0]), 6.0, None)
+    m = fill_mesh([a, far, b], None)
+    assert 999.0 not in m.samples.values
+    mirrored = m.with_x(lambda x: 10.0 - x)
+    assert sorted(set(mirrored.samples.s)) == [0.0, 10.0]
+    assert mirrored.samples.depth is m.samples.depth or \
+        np.array_equal(mirrored.samples.depth, m.samples.depth)
+
+
+@pytest.mark.parametrize("method", ["nearest", "idw", "spline", "kriging"])
+def test_an_interpolated_fill_is_fed_from_the_soundings_along_depth(method):
+    """Half-way between two soundings the boundary lies half-way between their two depths
+    below the (sloping) ground: the methods work on the soundings, in depth below ground,
+    and not on the centres of the fill's blocks at their elevations."""
+    from groundwork_geophysics.core.gridding import grid_model
+    from groundwork_geophysics.core.interpolators import Interpolation
+    cols = _dipping()
+    m = fill_mesh(cols, None)
+    g = grid_model(m, None, (321, 401), log=True, interp=Interpolation(method))
+    assert g.note == ""
+
+    def at(s, depth):
+        ground = 100.0 + 0.5 * s
+        i, j = int(np.argmin(np.abs(g.s - s))), int(np.argmin(np.abs(g.z - (ground - depth))))
+        return g.values[j, i]
+
+    # at a sounding the field shows the sounding (boundary 8 m deep at s = 80)
+    assert at(80.0, 5.0) < 30.0 and at(80.0, 11.0) > 300.0
+    if method != "nearest":
+        # between s = 80 and 100 the boundary is about 8.5 m deep: clearly conductive 2 m
+        # above it and resistive 2 m below, although the ground rose by 5 m meanwhile
+        assert at(90.0, 6.5) < 60.0 and at(90.0, 10.5) > 150.0
+    # nothing is drawn outside the fill
+    assert np.isnan(g.values[0, 0]) or g.z[0] >= m.bounds()[2] - 1e-9
+    assert np.isfinite(g.values).sum() > 1000
+
+
+def test_an_interpolated_fill_never_bridges_a_gap():
+    from groundwork_geophysics.core.gridding import grid_model
+    from groundwork_geophysics.core.interpolators import Interpolation
+    cols = _dipping(4) + [FillColumn(400.0, 0.0, 100.0, np.array([0.0, 4.0]),
+                                     np.array([10.0, 1000.0]), 30.0, None)]
+    m = fill_mesh(cols, None)
+    g = grid_model(m, None, (401, 201), log=True, interp=Interpolation("idw"))
+    gap = (g.s > 80.0) & (g.s < 380.0)
+    assert not np.isfinite(g.values[:, gap]).any()
+
+
+def test_an_interpolated_fills_fade_runs_from_sounding_to_sounding():
+    """Two soundings with their DOI at 10 m and 20 m: under a method other than linear the
+    coverage half-way between them changes near 15 m, between the two depths."""
+    from groundwork_geophysics.core.gridding import grid_coverage
+    from groundwork_geophysics.core.interpolators import Interpolation
+    tops, values = np.arange(0.0, 30.0, 2.0), np.full(15, 50.0)
+    cols = [FillColumn(s, 0.0, 100.0, tops, values, 32.0, doi)
+            for s, doi in ((0.0, 10.0), (40.0, 20.0), (80.0, 20.0))]
+    m = fill_mesh(cols, None)
+    assert set(m.samples.cover) == {0.0, 1.0}
+    blocks = grid_coverage(m, None, (161, 129))
+    soft = grid_coverage(m, None, (161, 129), Interpolation("kriging"))
+
+    def at(g, s, depth):
+        return g.values[int(np.argmin(np.abs(g.z - (100.0 - depth)))),
+                        int(np.argmin(np.abs(g.s - s)))]
+
+    assert at(blocks, 6.0, 14.0) < 0.2 and at(blocks, 34.0, 14.0) > 0.8     # each its own
+    assert at(soft, 20.0, 11.0) > 0.5 > at(soft, 20.0, 19.0)                 # between the two
+    assert 0.0 <= np.nanmin(soft.values) and np.nanmax(soft.values) <= 1.0
+    assert np.array_equal(np.isfinite(soft.values), np.isfinite(blocks.values))
+    # soundings without any DOI: nothing to interpolate, the blocks' (absent) coverage stands
+    assert fill_mesh([FillColumn(s, 0.0, 100.0, tops, values, 32.0, None)
+                      for s in (0.0, 40.0)], None).samples.cover is None
