@@ -96,3 +96,21 @@ def sample_point(layer, x: float, y: float, crs_authid: str, project=None) -> fl
         x, y = p.x(), p.y()
     v = _value(layer, x, y)
     return None if math.isnan(v) else v
+
+
+def sample_points(layer, xy, crs_authid: str, project=None) -> np.ndarray:
+    """Heights at many points (``xy`` in ``crs_authid``) in one pass with one transform, as
+    ``sample_point`` gives them; NaN where the DEM has none (off the raster, nodata)."""
+    xy = np.asarray(xy, dtype=float).reshape(-1, 2)
+    out = np.full(len(xy), np.nan)
+    if not len(xy):
+        return out
+    ct = _transform(crs_authid, layer, project)
+    ext = layer.extent()
+    for i, (x, y) in enumerate(xy):
+        if ct is not None:
+            p = ct.transform(QgsPointXY(float(x), float(y)))
+            x, y = p.x(), p.y()
+        if ext.contains(QgsPointXY(x, y)):
+            out[i] = _value(layer, float(x), float(y))
+    return out

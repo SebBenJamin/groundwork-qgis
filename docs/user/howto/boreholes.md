@@ -74,16 +74,18 @@ are read, also wrapped files; LAS 3.0 and logs indexed by time are refused with 
 - **Even** spacing moves the columns closer together until they fit the window. When they still do not fit, the line under the view counts the ones out of sight, e.g. "4 more boreholes to the right (drag to see them)".
 - **Layer text** in thin layers is spread apart, with a short line to its layer; in a column too short for all of it, the thinnest layers' text is left out (hover over the column to read it). The section draws layer text the same way.
 - Column labels that find no room are named under the view: "Labels left out: RK11, RK13".
+- At true distance, columns that overlap are said under the view: "Columns overlap at true distance: choose Spacing › Even."
 
 **How they look is set in the borehole viewer**, and the section follows:
 
 - **Layer text** and the ticked **Curves** in the viewer's side panel are drawn on the section too.
-- So are the **column width** and **opacity** under "On the section".
+- So are the **column width** and **opacity** under "On the section", and **Curve track**, the width of a curve's track there (in the viewer a track is twice as wide): widen it to make the curves' swings larger.
+- **Labels** chooses what a column's label says: its name, the elevation of its top, its distance along the line and offset from it. The section labels the same way, in one line; with nothing ticked, columns have no label.
 - These settings apply to **every** borehole entry at once (e.g. your cores and the state boreholes).
 
 ## Styling
 
-- **Borehole Style…**, in Context Layers… or in the borehole viewer, opens QGIS's own style editor.
+- **Borehole Style…**, in Context Layers… or in the borehole viewer, opens QGIS's own style editor. (On a profile with soundings only, the viewer's button reads **Soundings Style…**.)
   - **Categorized** on `lithology`, then **Classify**, gives one class per value.
   - **Patterns…** (button in the same window) gives every class a colour and an FGDC lithology pattern in one table.
     - Type in a pattern box to search, e.g. "sand" or "607".
@@ -100,6 +102,8 @@ are read, also wrapped files; LAS 3.0 and logs indexed by time are refused with 
 
   - **A class only applies to values that are exactly that code** ("fS, ms, u'" is not "fS"). To style by the main component, add a column in QGIS's field calculator with `trim(regexp_substr("lithology", '^[^,;]+'))` and style by that column.
 - **Curve Style…** in the viewer sets each curve's colour, line, fill, and linear or log scale with min/max.
+  Untick **Name above the curve** to leave out the curve's name and unit above its track, in the
+  viewer, on the section and on plates; the two ends of its scale stay.
   - Until you style a curve, each curve gets its own colour from QGIS: the project's default colour ramp (Project Properties › Styles), else ColorBrewer's *Dark2*. The colours follow the order of the curves in Context Layers.
   - Without your own min/max, a track's scale reaches from the smallest to the largest value of the boreholes in view, rounded outward to readable ends (e.g. 0–12 %, or whole decades such as 0.01–100 on a log scale).
   - A borehole gets a track only for the curves it has values for: cores without lab samples stay narrow.
@@ -108,5 +112,8 @@ are read, also wrapped files; LAS 3.0 and logs indexed by time are refused with 
 - Without a saved style, each layer text gets its own neutral colour. The plugin never guesses a colour from the words.
 
 If something doesn't show, see [Troubleshooting](../troubleshooting.md#when-boreholes-dont-show).
+
+TEM and VES soundings work like boreholes but come in through their own tab: see
+[Soundings](soundings.md).
 
 *These steps are checked by the plugin's tests on the templates* (`tests/docs/test_borehole_guide.py`).

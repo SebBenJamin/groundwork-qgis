@@ -19,7 +19,8 @@ from .section.data import SectionDataProvider
 from .section.dock import UNCUT_3D_TEXT, SectionDock
 from .section.map_link import MapLink
 from .section.view3d_link import View3dLink
-from .section.profile_source import register_source, unregister_source
+from .section.profile_source import (register_source, unregister_blank_source,
+                                     unregister_source)
 from .section.style_watch import StyleWatch
 from .ui import derived_layers, project_actions, view3d_layers, view3d_view
 from .ui.context_dialog import read_settings
@@ -37,6 +38,13 @@ def _own_styled_layers(store, project) -> list:
 
 MENU_TITLE = NAME
 _ICON_DIR = Path(__file__).parent / "icons"
+
+
+def _not_points(store, project) -> set[str]:
+    """The layers never offered as the user's points: the plugin's own layers and the
+    soundings tables an import made (a section draws those as sounding columns)."""
+    from .ui.soundings_import import sounding_table_ids
+    return own_layer_ids(store, project) | sounding_table_ids(store, project)
 
 
 class WorkbenchPlugin:
@@ -148,6 +156,8 @@ class WorkbenchPlugin:
             action.setMenuRole(QAction.MenuRole.NoRole)            # into its app menu
         self.dock.profile_changed.connect(self._update_actions)
         self.dock.borehole_clicked.connect(self.open_borehole_viewer)
+        self.dock.sounding_clicked.connect(
+            lambda entry, label: self.open_borehole_viewer(entry, label, "sounding"))
         self.dock.rename_requested.connect(self.rename_profile)
         self.dock.delete_requested.connect(self.delete_profile)
         self.dock.view3d_requested.connect(self.profile_in_3d)
@@ -209,6 +219,7 @@ class WorkbenchPlugin:
             self.dock = None
         self._drop_plate_sources()
         self._drop_source()
+        unregister_blank_source()               # QGIS 4.4: what cleared canvases were given
         self._close_gatherer()
         self.provider = None
         if self.menu is not None:
@@ -304,6 +315,11 @@ class WorkbenchPlugin:
             self.provider.finish_context_fetches = self.gatherer.finish_fetches
             self.provider.context_source = self.gatherer.items_for
             self.provider.borehole_source = self.gatherer.borehole_keys
+            self.provider.sounding_source = self.gatherer.sounding_keys
+            gatherer = self.gatherer
+            self.provider.skipped_layers = lambda: gatherer.skipped
+            self.provider.height_layers = gatherer.height_layer_ids
+            self.provider.layer_exists = lambda layer_id: project.mapLayer(layer_id) is not None
             self.provider.interp_layers = lambda: interp_layers(store, project)
             self.style_watch = StyleWatch(project, partial(_own_styled_layers, store, project),
                                           self.provider.notify_redraw)
@@ -357,6 +373,9 @@ class WorkbenchPlugin:
         if self.provider is not None:
             self.provider.context_source = None
             self.provider.borehole_source = None
+            self.provider.sounding_source = None
+            self.provider.skipped_layers = None
+            self.provider.height_layers = None
         if self.gatherer is not None:
             self.gatherer.close()
             self.gatherer = None
@@ -528,7 +547,8 @@ class WorkbenchPlugin:
         from qgis.PyQt.QtCore import Qt as QtNs
 
         from .ui.view3d_dialog import View3dDialog
-        from .ui.view3d_layers import profiles_with_boreholes, read_choice
+        from .ui.view3d_layers import (profiles_with_boreholes, profiles_with_soundings_of,
+                                       read_choice)
         if self.store is None:
             return
         if self._view3d_dialog is not None:
@@ -547,10 +567,13 @@ class WorkbenchPlugin:
         QGuiApplication.setOverrideCursor(QtNs.CursorShape.WaitCursor)
         try:                                    # each profile's context is gathered once
             with_boreholes = profiles_with_boreholes(self.store, self.provider)
+            with_soundings = profiles_with_soundings_of(
+                self.provider, [p.id for p in self.store.profiles()], project)
         finally:
             QGuiApplication.restoreOverrideCursor()
         dialog = View3dDialog(self.store, read_choice(project), local=local,
-                              parent=self.iface.mainWindow(), with_boreholes=with_boreholes)
+                              parent=self.iface.mainWindow(), with_boreholes=with_boreholes,
+                              with_soundings=with_soundings)
         dialog.applied.connect(lambda: self._apply_3d(dialog))
         dialog.restyle_requested.connect(self._restyle_interpretation_3d)
         dialog.finished.connect(lambda _r: self._forget_view3d_dialog(dialog))
@@ -650,7 +673,7 @@ class WorkbenchPlugin:
             self._info("Open a 3D map view with View → 3D Map Views → New 3D Map View.")
             return
         if added is None:
-            self._info(f"{profile.name} has no model or boreholes to show in 3D.")
+            self._info(f"{profile.name} has no model, boreholes or soundings to show in 3D.")
         elif added:
             self._info(f"{profile.name} is now shown in 3D. Change what is shown in "
                        f"Groundwork → Show in 3D….")
@@ -667,8 +690,9 @@ class WorkbenchPlugin:
         models = {d.id for d in self.store.datasets(profile_id) if view3d_layers.in_3d(d.kind)}
         if profile_id in choice.boreholes or models & choice.models:
             return False
-        boreholes = {profile_id} & view3d_layers.profiles_with_boreholes_of(
-            self.provider, [profile_id])
+        boreholes = {profile_id} & (view3d_layers.profiles_with_boreholes_of(
+            self.provider, [profile_id]) | view3d_layers.profiles_with_soundings_of(
+            self.provider, [profile_id], project))
         if not models and not boreholes:
             return None
         view3d_layers.write_choice(project, replace(
@@ -705,9 +729,11 @@ class WorkbenchPlugin:
         self._close_borehole_viewer()
         self.set_store(None)
 
-    def open_borehole_viewer(self, entry: int | None = None, label: str = "") -> None:
-        """Show the current profile's boreholes, ``(entry, label)`` highlighted (from a click
-        on a column; none from the menu); one window, re-used later."""
+    def open_borehole_viewer(self, entry: int | None = None, label: str = "",
+                             kind: str = "borehole") -> None:
+        """Show the current profile's boreholes and soundings, ``(entry, label)`` of a
+        borehole or (``kind`` "sounding") of a sounding highlighted (from a click on a
+        column; none from the menu); one window, re-used later."""
         from .section.borehole_viewer import BoreholeViewer
         if self.dock is None or self.dock.provider is None:
             return
@@ -718,7 +744,7 @@ class WorkbenchPlugin:
             self.borehole_viewer = BoreholeViewer(self.dock, QgsProject.instance(),
                                                   self.iface.mainWindow())
         self.borehole_viewer.show_profile(profile_id,
-                                          None if entry is None else (entry, label))
+                                          None if entry is None else (entry, label), kind)
         self.borehole_viewer.show()
         self.borehole_viewer.raise_()
         self.borehole_viewer.activateWindow()
@@ -889,10 +915,10 @@ class WorkbenchPlugin:
             return
         project = QgsProject.instance()
         dialog = ContextDialog(self.iface, project,
-                               exclude=own_layer_ids(self.store, project),
+                               exclude=_not_points(self.store, project),
                                current_boreholes=self._current_boreholes,
                                store_path=lambda: None if self.store is None
-                               else self.store.path)
+                               else self.store.path, store=lambda: self.store)
         dialog.applied.connect(self._context_applied)
         dialog.finished.connect(lambda _r, d=dialog: self._context_finished(d))
         self._context_dialog = dialog

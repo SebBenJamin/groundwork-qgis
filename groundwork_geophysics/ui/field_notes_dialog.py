@@ -7,16 +7,20 @@ from __future__ import annotations
 from typing import Callable
 
 from qgis.PyQt.QtCore import Qt
+from qgis.PyQt.QtGui import QPalette
 from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                  QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
                                  QLabel, QLineEdit, QPlainTextEdit, QPushButton, QTableWidget,
                                  QTableWidgetItem, QVBoxLayout)
 
-from ..core.field_notes import FieldNote, clamp_to_profile, note_range, stations_to_chainage
+from ..core.field_notes import (FieldNote, clamp_to_profile, note_range, on_profile,
+                                stations_to_chainage)
 from ..core.interpretation import new_id
 from ..core.numbers import fmt
 
 COLUMNS = ("From (m)", "To (m)", "Electrodes", "Category", "Text", "Shown")
+#: after a note's text in the list when it lies beyond the profile (kept after a line move)
+BEYOND_TEXT = "(beyond the line – not shown on the section)"
 
 
 NOTE_SUFFIX = {"guessed": " (guessed)", "spacing": " (from spacing)"}
@@ -45,7 +49,13 @@ def after_change(store, provider=None, project=None) -> None:
 
 
 def save_note(store, note: FieldNote) -> tuple[FieldNote, bool]:
-    """Save ``note`` kept within its profile; returns it and whether it was clamped."""
+    """Save ``note`` kept within its profile; returns it and whether it was clamped. A note
+    whose place is not changed (its text, category or shown switch edited) is saved where
+    it is, also when it lies beyond the profile after a line move."""
+    known = next((n for n in store.field_notes(note.profile_id) if n.id == note.id), None)
+    if known is not None and (known.s_from, known.s_to) == (note.s_from, note.s_to):
+        store.save_field_note(note)
+        return note, False
     length = store.profile(note.profile_id).chainage.length
     note, clamped = clamp_to_profile(note, length)
     store.save_field_note(note)
@@ -163,14 +173,22 @@ class FieldNotesDialog(QDialog):
     def refresh(self) -> None:
         self.table.blockSignals(True)
         self.table.setRowCount(0)
+        length = self.store.profile(self.profile_id).chainage.length
         for n in self.notes():
             r = self.table.rowCount()
             self.table.insertRow(r)
             lo, hi = note_range(n)
+            beyond = not on_profile([n], length)        # kept after a line move, not drawn
             values = (f"{fmt(lo, 1)}", "" if n.s_to is None else f"{fmt(hi, 1)}", n.stations,
-                      n.category, n.text.replace("\n", " / "))
+                      n.category, n.text.replace("\n", " / ")
+                      + (" " + BEYOND_TEXT if beyond else ""))
             for c, v in enumerate(values):
-                self.table.setItem(r, c, QTableWidgetItem(v))
+                item = QTableWidgetItem(v)
+                if beyond:
+                    item.setToolTip(BEYOND_TEXT.strip("()"))
+                    item.setForeground(self.palette().brush(QPalette.ColorGroup.Disabled,
+                                                            QPalette.ColorRole.Text))
+                self.table.setItem(r, c, item)
             shown = QTableWidgetItem()
             shown.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
             shown.setCheckState(Qt.CheckState.Checked if n.shown else Qt.CheckState.Unchecked)

@@ -294,3 +294,21 @@ def test_a_profile_with_an_elevation_model_has_heights_without_reading_it(tmp_pa
         raise AssertionError("model read")
     monkeypatch.setattr(provider, "_read", no_read)
     assert not provider.is_local(p.id)
+
+
+def _set(method, numbers=(1, 2, 3), z=(10.0, 11.0, 12.0)):
+    from groundwork_geophysics.core.model import StationSet
+    n = len(numbers)
+    s = np.arange(n, dtype=float) * 50.0
+    return StationSet(method, "p", method, method, np.array(numbers), np.c_[s, np.zeros(n), z],
+                      s, np.zeros(n), 0.0)
+
+
+def test_a_station_set_made_from_soundings_draws_no_marks_but_keeps_its_heights():
+    from groundwork_geophysics.section.topography import station_line, station_marks
+    for method in ("tem", "ves"):
+        sets = [_set(method)]
+        assert station_marks(sets) == ([], pytest.approx(np.empty(0)))
+        assert list(station_line(sets)[1]) == [10.0, 11.0, 12.0]   # the ground line stays
+    marks, heights = station_marks([_set("tem"), _set("ert", z=(1.0, 2.0, 3.0))])
+    assert [label for _s, label in marks] == ["1", "", ""] and list(heights) == [1, 2, 3]

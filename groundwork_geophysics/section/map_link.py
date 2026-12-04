@@ -72,6 +72,13 @@ class ProfilePickTool(QgsMapTool):
     def borehole_at(self, map_point) -> tuple[int, str] | None:
         """(entry, label) of a borehole of the open profile within ``BOREHOLE_PICK_PX`` of
         ``map_point`` (compared as chainage and offset), or ``None``."""
+        hit = self.column_at(map_point)
+        return None if hit is None or hit[0] != "borehole" else hit[1:]
+
+    def column_at(self, map_point) -> tuple[str, int, str] | None:
+        """(kind, entry, label) of the borehole or sounding of the open profile nearest to
+        ``map_point`` within ``BOREHOLE_PICK_PX`` (compared as chainage and offset), or
+        ``None``; ``entry`` indexes the boreholes or the soundings by ``kind``."""
         profile = self.dock.current_profile()
         if profile is None or self.dock.provider is None:
             return None
@@ -85,12 +92,12 @@ class ProfilePickTool(QgsMapTool):
             return None
         best = None
         for p in (items.points if items is not None else []):
-            if p.kind != "borehole":
+            if p.kind not in ("borehole", "sounding"):
                 continue
             dist = math.hypot(float(s[0]) - p.s, float(offset[0]) - p.offset)
             if dist <= tol and (best is None or dist < best[0]):
                 best = (dist, p)
-        return None if best is None else (best[1].entry, best[1].label)
+        return None if best is None else (best[1].kind, best[1].entry, best[1].label)
 
     def chainage_at(self, map_point) -> float | None:
         """Chainage on the open profile within ``HOVER_PX`` of ``map_point``, or ``None``."""
@@ -106,9 +113,9 @@ class ProfilePickTool(QgsMapTool):
     def canvasReleaseEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton:
             return
-        hit = self.borehole_at(event.mapPoint())
+        hit = self.column_at(event.mapPoint())
         if hit is not None:
-            self.dock.borehole_clicked.emit(*hit)
+            self.dock.column_clicked(*hit)
             return
         profile = self.profile_at(event.mapPoint())
         if profile is not None:

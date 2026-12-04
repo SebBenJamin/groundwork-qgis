@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import astuple, dataclass, fields
 from pathlib import Path
 from typing import Callable
 
@@ -24,12 +26,13 @@ from ..core.lithology import label_colour
 from ..core.context import (BandSegment, ContextItems, Crossing, Curve, LogInterval,
                             ProjectedPoint, collar_height, line_crossings, polygon_intervals,
                             project_points)
-from ..core.context_settings import curve_key
+from ..core.context_settings import SoundingSetting, curve_key, sounding_curve_key
+from ..core.soundings import Sounding, draw_bottom, problem, step_curve
 from ..core.model import Profile
 from ..ids import NAME
 from ..ui.context_dialog import read_settings
 from .crossing_lines import active_line_settings, line_colour
-from .dem_sampling import sample_point, sample_profile
+from .dem_sampling import sample_point, sample_points, sample_profile
 
 LOG_TAG = NAME
 DEBOUNCE_MS = 300
@@ -41,6 +44,11 @@ _SIGNALS = ("featureAdded", "featureDeleted", "geometryChanged", "attributeValue
             "dataChanged")
 _STYLE_SIGNALS = ["rendererChanged", "styleChanged"]
 _ALL_SIGNALS = _SIGNALS + ("selectionChanged",) + tuple(_STYLE_SIGNALS)
+#: a sounding layer's soundings are gathered again on these (fields and filter as well)
+_SOUNDING_SIGNALS = _SIGNALS + ("updatedFields", "subsetStringChanged")
+#: more ids than this near a line: the whole layer table is read (a long IN list is
+#: evaluated row by row)
+MAX_FILTER_IDS = 300
 
 
 def voltage_label(value: str, field: str) -> str:
@@ -186,26 +194,48 @@ def _id_text(value) -> str:
     return str(value).strip()
 
 
-def _id_filter(field: str, bid: str, remote: bool = False, numeric: bool = False) -> str:
-    """Rows whose id may equal ``bid``; the caller re-checks every row with ``_id_text``.
-    Local tables: compared as stripped text, whatever the field's type. Remote (WFS/OAPIF)
-    tables: a plain equality the server can run (trim/to_string would make QGIS download
-    the whole table)."""
+def _id_literal(bid: str, numeric: bool) -> str:
+    """``bid`` as an expression literal: a number with every digit kept when ``numeric``
+    and it reads as one, else quoted text."""
+    if numeric:
+        try:
+            value = float(bid)
+        except ValueError:
+            value = math.nan
+        if math.isfinite(value):
+            return str(int(value)) if value.is_integer() else repr(value)
+    return QgsExpression.quotedString(bid)
+
+
+def _ids_filter(field: str, ids, remote: bool = False, numeric: bool = False) -> str:
+    """Rows whose id may be one of ``ids``; the caller re-checks every row with
+    ``_id_text``. Local tables: compared as stripped text, whatever the field's type. Remote
+    (WFS/OAPIF) tables: a plain equality (or IN) the server can run (trim/to_string would
+    make QGIS download the whole table)."""
     column = QgsExpression.quotedColumnRef(field)
     if remote:
-        if numeric:
-            try:
-                return f"{column} = {float(bid):g}"
-            except ValueError:
-                pass
-        return f"{column} = {QgsExpression.quotedString(bid)}"
-    return f"trim(to_string({column})) = {QgsExpression.quotedString(bid)}"
+        lhs, literals = column, [_id_literal(i, numeric) for i in ids]
+    else:
+        lhs, literals = f"trim(to_string({column}))", [QgsExpression.quotedString(i)
+                                                       for i in ids]
+    if len(literals) == 1:
+        return f"{lhs} = {literals[0]}"
+    return f"{lhs} IN ({', '.join(literals)})"
+
+
+def _id_filter(field: str, bid: str, remote: bool = False, numeric: bool = False) -> str:
+    """``_ids_filter`` for one id."""
+    return _ids_filter(field, [bid], remote, numeric)
+
+
+def _ids_request_filter(layer, field: str, ids) -> str:
+    idx = layer.fields().indexOf(field)
+    numeric = idx >= 0 and layer.fields().at(idx).isNumeric()
+    return _ids_filter(field, sorted(ids), layer.providerType() in REMOTE_PROVIDERS, numeric)
 
 
 def _id_request_filter(layer, field: str, bid: str) -> str:
-    idx = layer.fields().indexOf(field)
-    numeric = idx >= 0 and layer.fields().at(idx).isNumeric()
-    return _id_filter(field, bid, layer.providerType() in REMOTE_PROVIDERS, numeric)
+    return _ids_request_filter(layer, field, [bid])
 
 
 class _Skip(Exception):
@@ -230,9 +260,15 @@ class ContextGatherer:
         self._crs_authid = crs_authid
         self._on_change = on_change
         self._logged: set[tuple[str, str]] = set()
+        #: ids of the layers the last gather skipped (warned in the message log)
+        self.skipped: set[str] = set()
+        self._recording = False             # True while items_for gathers
         self._watched: dict[str, QgsMapLayer] = {}
         self._drop_slots: dict[str, Callable[[], None]] = {}
         self._watch_key: tuple = ()
+        #: sounding entries already gathered: key -> points; a layer's change drops its own
+        self._soundings_kept: dict[tuple, list[ProjectedPoint]] = {}
+        self._bump_slots: dict[str, Callable[[], None]] = {}
         self._last_settings = None
         self._last_active: frozenset[str] | None = None
         self._root = project.layerTreeRoot()
@@ -247,10 +283,20 @@ class ContextGatherer:
 
     # -- public ---------------------------------------------------------------------------
     def items_for(self, profile: Profile) -> ContextItems:
+        """The profile's gathered context; ``skipped`` then names the layers this gather
+        skipped (the light paths ``borehole_keys``/``sounding_keys`` never add to it)."""
+        self._recording = True
+        try:
+            return self._items_for(profile)
+        finally:
+            self._recording = False
+
+    def _items_for(self, profile: Profile) -> ContextItems:
         settings = read_settings(self._project)
         active = active_line_settings(self._project, settings, self._exclude())
         self._last_settings = settings
         self._last_active = frozenset(layer.id() for layer, _s in active)
+        self.skipped = set()
         self._watch(settings, active)
         chain = profile.chainage
         xy = chain.xy
@@ -277,6 +323,12 @@ class ContextGatherer:
         for index, b in enumerate(settings.boreholes):
             items.points += self._try(b.layer_id, "borehole layer", lambda: self._boreholes(
                 b, xy, box, settings.buffer, dem_layer, index, settings.dem_tolerance)) or []
+        items.sounding_views = dict(enumerate(settings.soundings))
+        items.sounding_styles = {i: self._sounding_style(sd)
+                                 for i, sd in enumerate(settings.soundings)}
+        for index, sd in enumerate(settings.soundings):
+            items.points += self._try(sd.layer_id, "sounding layer", lambda: self._soundings(
+                sd, xy, index, dem_layer, settings.dem_tolerance)) or []
         for strip, b in enumerate(settings.shown_bands()):
             items.band += self._try(b.layer_id, "strip layer", lambda: self._band(
                 b, xy, box, strip)) or []
@@ -308,9 +360,55 @@ class ContextGatherer:
                               for (f, _xy), _so in _project(p.chainage.xy, found, pad)]
         return out
 
+    def height_layer_ids(self) -> list[str]:
+        """The ids of the layers a profile may take its heights from: the elevation model,
+        and the soundings with an elevation field with their layer tables."""
+        settings = read_settings(self._project)
+        ids = [settings.dem_layer_id]
+        for sd in settings.soundings:
+            if sd.elevation_field:
+                ids += [sd.layer_id, sd.log_layer_id]
+        return [i for i in ids if i]
+
+    def sounding_keys(self, profiles: list[Profile], elevated: bool = False
+                      ) -> dict[str, list]:
+        """Per profile id: ``borehole_key`` of each sounding within its entry's search
+        distance of the line (None for one without an id), read from the point layers alone
+        (no layer tables, DEM, strips or crossing lines), one request per entry for all
+        ``profiles``: the light path ``borehole_keys`` is for boreholes. ``elevated``: only
+        the soundings with an elevation of their own (the entry's elevation field), those a
+        profile without other heights takes its ground line from."""
+        out: dict[str, list] = {p.id: [] for p in profiles}
+        if not profiles:
+            return out
+        xy_all = np.vstack([p.chainage.xy for p in profiles])
+        for sd in read_settings(self._project).soundings:
+            if elevated and (not sd.elevation_field or not sd.log_layer_id
+                             or self._project.mapLayer(sd.log_layer_id) is None):
+                continue                        # no layers: these soundings give no ground
+            wanted = (sd.id_field, sd.elevation_field) if elevated else (sd.id_field,)
+
+            def found_near(sd=sd, wanted=wanted):
+                layer = self._vector(sd.layer_id, "point", wanted)
+                pad = sd.distance
+                box = QgsRectangle(xy_all[:, 0].min() - pad, xy_all[:, 1].min() - pad,
+                                   xy_all[:, 0].max() + pad, xy_all[:, 1].max() + pad)
+                found = self._point_features(layer, box, wanted)
+                if elevated:
+                    found = [(f, xy) for f, xy in found
+                             if _height(f[sd.elevation_field]) is not None]
+                return found
+            found = self._try(sd.layer_id, "sounding layer", found_near) or []
+            for p in profiles:
+                out[p.id] += [(sd.layer_id, _id_text(f[sd.id_field]))
+                              if sd.id_field and _id_text(f[sd.id_field]) else None
+                              for (f, _xy), _so in _project(p.chainage.xy, found, sd.distance)]
+        return out
+
     def close(self) -> None:
         self._closed = True
         self._timer.stop()
+        self._soundings_kept.clear()
         for task in list(self._fetching.values()):
             try:
                 task.cancel()
@@ -342,7 +440,10 @@ class ContextGatherer:
             layer = self._project.mapLayer(layer_id)
             if layer is not None:
                 wanted[layer_id] = layer
-        key = (frozenset(line_ids), frozenset(selected))
+        sounding_ids = {i for sd in settings.soundings for i in (sd.layer_id, sd.log_layer_id)
+                        if i}
+        sounding_tables = {sd.log_layer_id for sd in settings.soundings if sd.log_layer_id}
+        key = (frozenset(line_ids), frozenset(selected), frozenset(sounding_ids))
         if (key == self._watch_key and set(wanted) == set(self._watched)
                 and all(wanted[k] is self._watched[k] for k in wanted)):
             return
@@ -353,7 +454,8 @@ class ContextGatherer:
             self._drop_slots[layer.id()] = slot
             names = list(_SIGNALS)
             band_ids = {b.layer_id for b in settings.shown_bands()}
-            if layer.id() in line_ids or layer.id() in band_ids:     # colours come from styles
+            if layer.id() in line_ids or layer.id() in band_ids \
+                    or layer.id() in sounding_tables:           # colours come from styles
                 names += _STYLE_SIGNALS
             if layer.id() in selected:
                 names.append("selectionChanged")
@@ -361,17 +463,28 @@ class ContextGatherer:
                 signal = getattr(layer, name, None)
                 if signal is not None:
                     signal.connect(self._kick)
+            if layer.id() in sounding_ids:              # its soundings are gathered again
+                bump = self._bump_slot(layer.id())
+                for name in _SOUNDING_SIGNALS:
+                    getattr(layer, name).connect(bump)
+                self._bump_slots[layer.id()] = bump
+        for k in [k for k in self._soundings_kept     # changes there were not followed
+                  if k[0] not in self._bump_slots or k[1] not in self._bump_slots]:
+            del self._soundings_kept[k]
         self._watched = wanted
         self._watch_key = key
 
     def _unwatch(self) -> None:
         watched, self._watched = self._watched, {}
         slots, self._drop_slots = self._drop_slots, {}
+        bumps, self._bump_slots = self._bump_slots, {}
         for layer in watched.values():
             if sip.isdeleted(layer):
                 continue
+            bump = bumps.get(layer.id())
             for name, slot in [(n, self._kick) for n in _ALL_SIGNALS] + [
-                    ("willBeDeleted", slots.get(layer.id()))]:
+                    ("willBeDeleted", slots.get(layer.id()))] + [
+                    (n, bump) for n in (_SOUNDING_SIGNALS if bump is not None else ())]:
                 try:
                     getattr(layer, name).disconnect(slot)
                 except (TypeError, RuntimeError, AttributeError):   # never connected
@@ -384,8 +497,21 @@ class ContextGatherer:
             """The layer is going away: forget it (its signals die with it) and refresh."""
             self._watched.pop(layer_id, None)
             self._drop_slots.pop(layer_id, None)
+            self._bump_slots.pop(layer_id, None)
+            self._forget_soundings(layer_id)
             self._kick()
         return drop
+
+    def _bump_slot(self, layer_id: str):
+        def bump(*_args):
+            """A sounding layer changed: its soundings are gathered again, and redrawn."""
+            self._forget_soundings(layer_id)
+            self._kick()
+        return bump
+
+    def _forget_soundings(self, layer_id: str) -> None:
+        for key in [k for k in self._soundings_kept if layer_id in k[:2]]:
+            del self._soundings_kept[key]
 
     def _active_set_maybe_changed(self, *_args) -> None:
         """A layer was added or a visibility toggled: redraw only if that changes which
@@ -415,10 +541,12 @@ class ContextGatherer:
             self._warn("on_change", f"refresh failed: {type(exc).__name__}: {exc}")
 
     # -- logging / layer access -----------------------------------------------------------
-    def _warn(self, key: str, message: str) -> None:
-        if (key, message) in self._logged:
+    def _warn(self, key: str, message: str, once: str | None = None) -> None:
+        """Log ``message`` once per ``key`` and ``once`` (default: the message itself)."""
+        mark = (key, message if once is None else once)
+        if mark in self._logged:
             return
-        self._logged.add((key, message))
+        self._logged.add(mark)
         QgsMessageLog.logMessage(f"Context: {message}", LOG_TAG, Qgis.MessageLevel.Warning)
 
     def _try(self, layer_id: str, what: str, fn):
@@ -428,6 +556,8 @@ class ContextGatherer:
             self._warn(layer_id, f"{what} skipped: {exc}")
         except Exception as exc:
             self._warn(layer_id, f"{what} skipped: {type(exc).__name__}: {exc}")
+        if self._recording:
+            self.skipped.add(layer_id)
         return None
 
     def _vector(self, layer_id: str, geometry: str | None, fields: tuple = ()):
@@ -638,6 +768,165 @@ class ContextGatherer:
             return []
         return sorted(rows, key=lambda r: (r.top, r.bottom))
 
+    def _soundings(self, setting: SoundingSetting, xy, entry: int, dem_layer,
+                   tolerance: float) -> list[ProjectedPoint]:
+        """The entry's soundings within its own ``distance`` of the line, with their layers:
+        one request on the point layer, one on the layer table for all the ids found, the
+        DEM in one pass. Kept until either layer changes or the entry's data settings do."""
+        key = (setting.layer_id, setting.log_layer_id, entry, _sounding_data(setting),
+               np.asarray(xy, dtype=float).tobytes(), dem_layer.id() if dem_layer else "",
+               tolerance)
+        kept = self._soundings_kept.get(key)
+        if kept is not None:
+            return list(kept)
+        if not setting.id_field:
+            raise _Skip("no id field is chosen")
+        names = (setting.id_field, setting.name_field, setting.elevation_field,
+                 setting.doi_field, setting.residual_field)
+        layer = self._vector(setting.layer_id, "point", names)
+        if not (setting.log_layer_id and setting.log_id_field and setting.top_field
+                and setting.value_field):
+            raise _Skip(f"no layer table is chosen for '{layer.name()}'")
+        try:
+            table = self._vector(setting.log_layer_id, None, (
+                setting.log_id_field, setting.top_field, setting.value_field))
+        except _Skip as exc:
+            raise _Skip(f"the layer table of '{layer.name()}': {exc}") from None
+        found = self._sounding_points(layer, xy, setting.distance, names)
+        count = layer.featureCount()
+        whole = len(found) > MAX_FILTER_IDS or (count > 0 and len(found) > count / 2)
+        rows = self._sounding_rows(table, setting, {f[0] for f in found if f[0]}, whole)
+        out = self._sounding_columns(setting, entry, found, rows, dem_layer, tolerance,
+                                     layer, table)
+        if len(self._soundings_kept) >= 64:
+            del self._soundings_kept[next(iter(self._soundings_kept))]
+        self._soundings_kept[key] = out
+        return list(out)
+
+    def _sounding_style(self, setting: SoundingSetting):
+        """The entry's layer table style as plain colours: the one saved for the table
+        (Soundings Style), else the table layer's own QGIS renderer."""
+        from .borehole_style import load_renderer
+        from .sounding_draw import RendererColours, renderer_colours
+        if not setting.log_layer_id:
+            return RendererColours()
+        try:
+            renderer = load_renderer(self._project, setting.log_layer_id)
+            if renderer is None:
+                layer = self._project.mapLayer(setting.log_layer_id)
+                renderer = layer.renderer() if hasattr(layer, "renderer") else None
+            return renderer_colours(renderer, setting.value_field)
+        except Exception as exc:                    # a broken style: the default colours
+            self._warn(setting.log_layer_id, f"sounding style skipped: "
+                                             f"{type(exc).__name__}: {exc}")
+            return RendererColours()
+
+    def _sounding_points(self, layer, xy, distance: float, names) -> list[tuple]:
+        """(id, name, elevation, DOI, residual, x, y, s, offset) of the points within
+        ``distance`` of the line, from one request on the box around it."""
+        pad = distance
+        box = QgsRectangle(xy[:, 0].min() - pad, xy[:, 1].min() - pad,
+                           xy[:, 0].max() + pad, xy[:, 1].max() + pad)
+        ct = self._to_store(layer)
+        rect = box if ct is None else ct.transformBoundingBox(
+            box, Qgis.TransformDirection.Reverse)
+        index = [layer.fields().indexOf(n) if n else -1 for n in names]
+        request = QgsFeatureRequest().setFilterRect(rect)
+        request.setSubsetOfAttributes([i for i in index if i >= 0])
+        values, where = [], []
+        for feature in layer.getFeatures(request):
+            geom = feature.geometry()
+            if geom.isNull():
+                continue
+            try:
+                p = geom.asMultiPoint()[0] if geom.isMultipart() else geom.asPoint()
+            except (IndexError, TypeError, ValueError):   # empty geometry: skip the feature
+                continue
+            if ct is not None:
+                p = ct.transform(p)
+            attrs = feature.attributes()
+            values.append([attrs[i] if i >= 0 else None for i in index])
+            where.append((p.x(), p.y()))
+        if not where:
+            return []
+        out = []
+        for i, s, off in project_points(xy, np.array(where), distance):
+            sid, name, z, doi, residual = values[i]
+            out.append((_id_text(sid), _text(name) if name is not None else "",
+                        _height(z), _height(doi), _height(residual), *where[i], s, off))
+        return out
+
+    def _sounding_rows(self, table, setting, ids: set[str], whole: bool) -> dict:
+        """id -> [(top, resistivity)] of the layer table's rows for ``ids``: one request,
+        filtered on the ids unless ``whole`` (many ids, or most of the table, are wanted).
+        A row without a usable top has the top nan (its sounding is then left out)."""
+        out: dict[str, list] = {}
+        if not ids:
+            return out
+        wanted = (setting.log_id_field, setting.top_field, setting.value_field)
+        i_id, i_top, i_value = (table.fields().indexOf(f) for f in wanted)
+        request = QgsFeatureRequest().setFlags(QgsFeatureRequest.Flag.NoGeometry)
+        request.setSubsetOfAttributes([i_id, i_top, i_value])
+        if not whole:
+            request.setFilterExpression(_ids_request_filter(table, setting.log_id_field, ids))
+        for feature in table.getFeatures(request):
+            attrs = feature.attributes()
+            sid = attrs[i_id]
+            sid = sid if type(sid) is str and sid in ids else _id_text(sid)
+            if sid not in ids:
+                continue
+            top, value = _height(attrs[i_top]), _height(attrs[i_value])
+            out.setdefault(sid, []).append((math.nan if top is None else top,
+                                            math.nan if value is None else value))
+        return out
+
+    def _sounding_columns(self, setting, entry, found, rows, dem_layer, tolerance, layer,
+                          table) -> list[ProjectedPoint]:
+        dem = np.full(len(found), np.nan)
+        if dem_layer is not None and found:
+            try:
+                dem = sample_points(dem_layer, [(f[5], f[6]) for f in found],
+                                    self._crs_authid, self._project)
+            except Exception as exc:
+                self._warn(setting.layer_id, f"DEM sample at soundings failed: "
+                                             f"{type(exc).__name__}: {exc}")
+        key = sounding_curve_key(setting)
+        reasons: Counter = Counter()
+        out = []
+        for (sid, name, field_z, doi, residual, x, y, s, off), dem_z in zip(found, dem):
+            layers = rows.get(sid) if sid else None
+            if not layers:
+                reasons[f"no layers in '{table.name()}'" if sid else "no id"] += 1
+                continue
+            if any(math.isnan(r[0]) for r in layers):
+                reasons["a layer without a top"] += 1
+                continue
+            layers.sort(key=lambda r: r[0])
+            tops = np.array([r[0] for r in layers], float)
+            values = np.array([r[1] for r in layers], float)
+            why = problem(Sounding(sid, tops, values))
+            if why is not None:
+                reasons[why] += 1
+                continue
+            dem_z = float(dem_z) if np.isfinite(dem_z) else None
+            z_top, source = collar_height(field_z, dem_z, None)
+            bottom = draw_bottom(tops, doi, setting.draw_to, setting.draw_depth)
+            depth, steps = step_curve(tops, values, bottom)
+            flagged = source == "field" and dem_z is not None and abs(z_top - dem_z) > tolerance
+            out.append(ProjectedPoint(
+                s, off, name or sid, "sounding", z_top, entry=entry, z_source=source,
+                z_dem=dem_z, total_depth=bottom, flagged=flagged,
+                curves=[Curve(key, "Resistivity", "Ω·m", depth, steps)], bid=sid,
+                layer_id=setting.layer_id, x=float(x), y=float(y), tops=tops, values=values,
+                bottom=bottom, doi=doi, residual=residual, method=setting.method))
+        if reasons:
+            why = "; ".join(f"{text}: {n}" for text, n in sorted(reasons.items()))
+            self._warn(setting.layer_id, f"sounding layer '{layer.name()}': "
+                                         f"{sum(reasons.values())} of {len(found)} soundings "
+                                         f"left out ({why})",
+                       once=f"soundings left out: {sorted(reasons)}")
+        return out
+
     def _band(self, setting, xy, box, strip: int = 0) -> list[BandSegment]:
         """Units along the profile. Colours come from the band layer's own style, so the band
         matches the map; a single-symbol style says nothing about units, so each label then
@@ -781,7 +1070,8 @@ class _StripTask(QgsTask):
 def borehole_views(settings) -> dict:
     """How the section draws each borehole entry (from its settings, set in the viewer)."""
     from ..core.context import BoreholeView
-    return {i: BoreholeView(b.column_px, b.opacity, b.layer_text, tuple(b.section_curves))
+    return {i: BoreholeView(b.column_px, b.opacity, b.layer_text, tuple(b.section_curves),
+                            tuple(b.labels), b.track_px)
             for i, b in enumerate(settings.boreholes)}
 
 
@@ -793,10 +1083,28 @@ def _project(xy, found, buffer):
     return [(found[i], (s, off)) for i, s, off in hits]
 
 
+#: what only changes how soundings are drawn, not what is gathered
+_SOUNDING_LOOK = ("column_px", "opacity", "layer_text", "colour", "curve", "labels",
+                  "track_px", "scale")
+
+
+def _sounding_data(setting: SoundingSetting) -> tuple:
+    return tuple(v for f, v in zip(fields(setting), astuple(setting))
+                 if f.name not in _SOUNDING_LOOK)
+
+
+def _height(value) -> float | None:
+    """A finite number (an elevation, depth, DOI), else ``None`` (NULL, text)."""
+    if type(value) is float:                        # the usual case, fast
+        return value if math.isfinite(value) else None
+    return None if QgsVariantUtils.isNull(value) else _number(value)
+
+
 def _layer_ids(settings, line_ids=()) -> list[str]:
     ids = list(line_ids) + [s.layer_id for s in settings.point_layers]
     for b in settings.boreholes:
         ids += [b.layer_id, b.log_layer_id] + [c.layer_id for c in b.curve_tables]
+    ids += [i for sd in settings.soundings for i in (sd.layer_id, sd.log_layer_id)]
     ids += [b.layer_id for b in settings.shown_bands()]
     ids.append(settings.dem_layer_id)
     return [i for i in ids if i]

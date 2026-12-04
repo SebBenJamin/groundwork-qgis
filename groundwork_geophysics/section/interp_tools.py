@@ -341,6 +341,13 @@ class EditTool(QgsPlotTool):
         if self.selected is None or hit.piece.id != self.selected.id:
             self.select(hit.piece)
             return
+        if why := self.ctl.edit_refusal(hit.piece):     # stored at elevations, no heights
+            self.ctl.notify(why)
+            return
+        if self.ctl.decide_ground() != "unchanged":     # the ground line changed: asked
+            fresh = next((p for p in self.ctl.current_pieces() if p.id == hit.piece.id), None)
+            self.select(fresh)                  # first; the drag starts with the next press
+            return
         shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
         if hit.vertex is not None:
             self.vertex = hit.vertex

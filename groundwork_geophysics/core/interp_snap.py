@@ -16,12 +16,20 @@ class SnapTargets:
     boundaries: list[tuple[float, float]] = field(default_factory=list)  # borehole layers
     ground: tuple[np.ndarray, np.ndarray] | None = None                  # (s asc, z)
     lines: list[np.ndarray] = field(default_factory=list)   # (k, 2) polylines, e.g. coverage edge
+    #: the point lists as (n, 2) arrays, made once (snapping runs on every mouse move)
+    _arrays: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+
+    def array(self, name: str) -> np.ndarray:
+        """``vertices`` or ``boundaries`` as an (n, 2) array, made on first use."""
+        a = self._arrays.get(name)
+        if a is None:
+            a = self._arrays[name] = np.asarray(getattr(self, name), float).reshape(-1, 2)
+        return a
 
 
-def _nearest(points, s, z, tol_s, tol_z):
-    if not points:
+def _nearest(a, s, z, tol_s, tol_z):
+    if not len(a):
         return None
-    a = np.asarray(points, float)
     d = np.hypot((a[:, 0] - s) / tol_s, (a[:, 1] - z) / tol_z)
     i = int(np.argmin(d))
     return (float(a[i, 0]), float(a[i, 1])) if d[i] <= 1.0 else None
@@ -52,8 +60,8 @@ def snap(s: float, z: float, targets: SnapTargets, tol_s: float,
          tol_z: float) -> tuple[float, float] | None:
     """The snapped (s, z), or None when nothing is near. A vertex wins over a borehole
     boundary, over a line (e.g. the coverage edge), over the ground line (same s)."""
-    for pts in (targets.vertices, targets.boundaries):
-        hit = _nearest(pts, s, z, tol_s, tol_z)
+    for name in ("vertices", "boundaries"):
+        hit = _nearest(targets.array(name), s, z, tol_s, tol_z)
         if hit is not None:
             return hit
     hit = _on_lines(targets.lines, s, z, tol_s, tol_z)

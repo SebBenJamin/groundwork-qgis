@@ -54,8 +54,8 @@ def test_source_registers_and_renders(qgis_app, store_with_model, tmp_path):
     from qgis.PyQt.QtGui import QColor
 
     from groundwork_geophysics.section.data import SectionDataProvider
-    from groundwork_geophysics.section.profile_source import (SOURCE_ID, register_source,
-                                                             unregister_source)
+    from groundwork_geophysics.section.profile_source import (SOURCE_ID, clear_sources,
+                                                             register_source, unregister_source)
 
     st, p, _ = store_with_model
     source = register_source(SectionDataProvider(st))
@@ -123,7 +123,7 @@ def test_source_registers_and_renders(qgis_app, store_with_model, tmp_path):
         blank = [tuple(c) for c in centroids if pixel(*c).name() == "#ffffff"]
         assert not blank, (blank, out)
     finally:
-        canvas.setSources([])
+        clear_sources(canvas)
         canvas.hide()
         canvas.deleteLater()
         unregister_source(source)

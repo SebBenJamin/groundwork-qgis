@@ -7,7 +7,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..core.dataset_info import dataset_info
-from ..core.dataset_types import is_trace_kind, method_label, method_of, station_words
+from ..core.dataset_types import (FILL_KIND, is_fill_kind, is_trace_kind, method_label,
+                                  method_of, station_words)
 
 #: the logo picture's source: @wb_logo made absolute (relative to the project folder), or ''
 #: when it is unset or the file is missing, so the cell stays empty instead of a broken image
@@ -32,9 +33,11 @@ def _distinct(values) -> list[str]:
 
 
 def _method(d) -> str:
+    """The method typed in Dataset Info, else the kind's; "" for a soundings fill (its
+    soundings' method is named instead, ``stamp_texts``)."""
     info = dataset_info(d)
     typed = " · ".join(x for x in (info.get("method", ""), info.get("array", "")) if x)
-    return typed or method_label(d.kind)
+    return typed or ("" if is_fill_kind(d.kind) else method_label(d.kind))
 
 
 def _rms(d) -> str:
@@ -79,15 +82,21 @@ def _survey(datasets: list, fits: list, crs_authid: str, crs_description: str) -
 
 
 def stamp_texts(plate, profile_names: list[str], datasets: list, fits: list[tuple[int, float]],
-                crs_authid: str, crs_description: str) -> dict[str, str]:
+                crs_authid: str, crs_description: str,
+                sounding_methods: list[str] = ()) -> dict[str, str]:
     """The texts of the plate-filled cells. ``profile_names``: the plate's existing profiles in
     plate order; ``datasets``: the visible models of all frames; ``fits``: (scale, VE) per
-    frame with an existing profile. Method and survey details come from the models when the
-    plate shows any (a misfit or measured data beside its model is not another survey)."""
+    frame with an existing profile; ``sounding_methods``: the methods of the soundings the
+    plate shows ("TEM", "VES"), named after the models'. Method and survey details come from
+    the models when the plate shows any (a misfit or measured data beside its model is not
+    another survey); a soundings fill is named by its soundings' method."""
     surveys = [d for d in datasets
                if d.kind.endswith("_model") or is_trace_kind(d.kind)] or datasets
+    methods = _distinct([_method(d) for d in surveys] + list(sounding_methods))
+    if not methods and any(is_fill_kind(d.kind) for d in surveys):
+        methods = [method_label(FILL_KIND)]             # soundings of no known method
     return {"profile": ", ".join(_distinct(profile_names)),
-            "method": ", ".join(_distinct(_method(d) for d in surveys)),
+            "method": ", ".join(methods),
             "survey": _survey(surveys, fits, crs_authid, crs_description),
             "title": plate.title,
             "plate": f"Plate {plate.number}"}

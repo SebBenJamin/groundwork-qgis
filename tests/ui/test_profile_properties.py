@@ -305,3 +305,37 @@ def test_the_fit_line_follows_the_spacing_and_positions(qgis_app, make_dialog, d
     dlg.spacing_edit.setText("5")
     assert dlg.fit_label.styleSheet() == WARNING_STYLE
     assert "electrode_spacing" not in st2.profile(p2.id).metadata
+
+
+def test_a_shorter_line_says_what_it_cuts_and_cancel_keeps_it(qgis_app, make_dialog, drawn,
+                                                             monkeypatch, warnings_shown):
+    from groundwork_geophysics.core.interpretation import InterpFeature, InterpPiece, new_id
+    from groundwork_geophysics.ui import profile_actions
+    st, p = drawn                                       # 115 m; the points end at about 95 m
+    st.ensure_interpretation()
+    v = st.current_version().id
+    for name, verts in (("inside", [(10.0, -2.0), (20.0, -2.0)]),
+                        ("over", [(90.0, -2.0), (105.0, -2.0)]),
+                        ("beyond", [(100.0, -2.0), (110.0, -2.0)])):
+        f = InterpFeature(new_id(), v, type="clay", name=name)
+        st.save_feature(f)
+        st.save_piece(InterpPiece(new_id(), v, f.id, p.id, "line", verts))
+    before = sorted(q.vertices for q in st.pieces(v, p.id))
+    asked, answer = [], [False]
+    monkeypatch.setattr(profile_actions, "confirm_move",
+                        lambda parent, name, counts: asked.append(counts) or answer[0])
+    dlg = make_dialog(st, p.id)
+    dlg.set_positions.setChecked(True)
+    dlg.placement.set_positions_file(POSITIONS)
+    dlg.move_line.setChecked(True)
+    dlg.accept()
+    assert asked[-1]["removed"] == 1 and asked[-1]["cut"] == 1
+    assert dlg.result() == 0 and sorted(q.vertices for q in st.pieces(v, p.id)) == before
+    answer[0] = True
+    dlg.accept()
+    assert dlg.result() == 1, warnings_shown
+    names = {f.id: f.name for f in st.features(v)}
+    after = {names[q.feature_id]: q.vertices for q in st.pieces(v, p.id)}
+    assert set(after) == {"inside", "over"}
+    end = st.profile(p.id).chainage.length
+    assert max(s for s, _z in after["over"]) == pytest.approx(end, abs=0.01)

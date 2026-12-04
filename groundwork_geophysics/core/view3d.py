@@ -309,3 +309,27 @@ def borehole_intervals(point, surface_z: float | None, colour_of) -> list[Boreho
     return [BoreholeInterval(float(x), float(y), collar - top, collar - bottom, top, bottom,
                              text, tuple(rgb))
             for top, bottom, text, rgb in rows if bottom > top]
+
+
+def sounding_intervals(point, surface_z: float | None, colour_of,
+                       text_of=str) -> list[BoreholeInterval]:
+    """A gathered sounding's layers as vertical segments at its map position, one per layer
+    from its top (else ``surface_z``) down, the open last layer to ``point.bottom``.
+    ``colour_of(resistivity)`` gives a layer's (r, g, b), or None for a layer the section
+    leaves clear (left out here too); ``text_of(resistivity)`` its text. Nothing without a
+    map position, a height or layers."""
+    x, y = getattr(point, "x", None), getattr(point, "y", None)
+    collar = point.z_top if point.z_top is not None else surface_z
+    if x is None or y is None or collar is None or not math.isfinite(collar) \
+            or point.tops is None or point.values is None or point.bottom is None:
+        return []
+    tops = [float(t) for t in point.tops]
+    bottom = float(point.bottom)
+    out = []
+    for i, (top, value) in enumerate(zip(tops, point.values)):
+        below = min(tops[i + 1] if i + 1 < len(tops) else bottom, bottom)
+        rgb = colour_of(float(value)) if below > top else None
+        if rgb is not None:
+            out.append(BoreholeInterval(float(x), float(y), collar - top, collar - below, top,
+                                        below, text_of(float(value)), tuple(rgb)))
+    return out

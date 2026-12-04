@@ -7,11 +7,36 @@ RENAME_TEXT = "Profile Properties…"
 DELETE_TEXT = "Delete Profile…"
 
 
+def _many(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
 def move_message(name: str, counts: dict) -> str:
-    return (f"Move the line of profile “{name}” to the surveyed points? Moved with it: "
-            f"{counts.get('pieces', 0)} interpretation piece(s), "
-            f"{counts.get('notes', 0)} field note(s). "
-            "Delivered interpretation versions keep their old positions.")
+    """The move-line question: what moves with the line and, only when the new line does not
+    reach everything on it, what happens to what lies beyond (``ProjectStore.line_cut_counts``)."""
+    removed, cut = counts.get("removed", 0), counts.get("cut", 0)
+    beyond = counts.get("notes_beyond", 0)
+    text = (f"Move the line of profile “{name}” to the surveyed points? Moved with it: "
+            + _many(counts.get("pieces", 0) - removed, "interpretation piece",
+                    "interpretation pieces") + ", "
+            + _many(counts.get("notes", 0), "field note", "field notes") + ".")
+    said = []
+    if removed:
+        said.append(_many(removed, "interpretation piece does", "interpretation pieces do")
+                    + " not lie along the new line and will be deleted")
+    if cut:
+        said.append(_many(cut, "piece reaches", "pieces reach")
+                    + " past the new line and will be cut to it")
+    paragraphs = ["; ".join(said) + "."] if said else []
+    if beyond:
+        paragraphs.append(_many(beyond, "field note lies", "field notes lie")
+                          + " beyond the new line; "
+                          + ("it is" if beyond == 1 else "they are")
+                          + " kept and not shown on this profile.")
+    last = "Delivered interpretation versions keep their old positions."
+    if not paragraphs:
+        return text + " " + last
+    return "\n\n".join([text, *paragraphs, last])
 
 
 def confirm_move(parent, name: str, counts: dict) -> bool:

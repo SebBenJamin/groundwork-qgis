@@ -30,29 +30,113 @@ def context_lines(dock, s: float, z: float) -> list[str]:
                         right_extent_s=right_extents(ctx, per_px))
 
 
+#: (the context, its sounding spacing, each point's right extent in px) of the last context
+#: hovered: worked out once per gathered context, not on every mouse move
+_KEPT: list = []
+
+
+def _kept(ctx) -> tuple[dict, dict]:
+    """The bounds of the soundings' columns (``sounding_draw.bounds_m``) and a memo of right
+    extents of ``ctx``."""
+    if _KEPT and _KEPT[0][0] is ctx:
+        return _KEPT[0][1], _KEPT[0][2]
+    from .sounding_draw import bounds_m
+    bounds = bounds_m(ctx.points) if any(p.kind == "sounding" for p in ctx.points) else {}
+    _KEPT[:] = [(ctx, bounds, {})]
+    return bounds, _KEPT[0][2]
+
+
 def right_extents(ctx, per_px: float):
     """How far a borehole's curve tracks and layer text reach right of its column, in
     metres of chainage, per point (as drawn)."""
     from .context_render_points import right_extent_px
-    return lambda p: right_extent_px(ctx, p) * per_px
+    extents = _kept(ctx)[1]
+
+    def reach(p):
+        px = extents.get(id(p))
+        if px is None:
+            px = extents[id(p)] = right_extent_px(ctx, p)
+        return px * per_px
+    return reach
 
 
 def half_widths(ctx, per_px: float, per_mm: float):
-    """A borehole column's half-width in metres of chainage, per point (as drawn)."""
+    """A borehole column's half-width in metres of chainage, per point; a sounding's (left,
+    right) reach from its chainage, as drawn: on a dense line no farther than half-way to
+    its neighbours on each side (``sounding_draw.bounds_m``)."""
+    bounds = _kept(ctx)[0]
+
     def half(p):
+        if p.kind == "sounding":
+            setting = ctx.sounding_views.get(p.entry)
+            h = (setting.column_px if setting is not None
+                 else COLUMN_MM * per_mm / per_px) / 2 * per_px
+            # as drawn (``sounding_draw.column_span``): only a side facing a neighbour is
+            # limited; a line's free outer side reaches half the column width
+            lo, hi = bounds.get(id(p)) or (None, None)
+            return (h if lo is None else max(0.5 * per_px, min(h, p.s - lo)),
+                    h if hi is None else max(0.5 * per_px, min(h, hi - p.s)))
         view = ctx.borehole_views.get(p.entry)
         return view.column_px / 2 * per_px if view is not None else COLUMN_MM / 2 * per_mm
     return half
 
 
-def borehole_hit(dock, s: float, z: float):
-    """(entry, label) of the borehole column under (s, z) of the open profile, or ``None``."""
+UNDRAWN_NOTE = ("Zoomed out: {n} of {total} soundings share a pixel with a neighbour and are "
+                "not drawn; zoom in to see each.")
+
+
+STACKED_NOTE = ("{n} of {total} soundings stand at the same place as soundings on both sides "
+                "and are not drawn at any zoom.")
+
+#: (the context, the view) of the last note and the note: worked out once per context and
+#: view, not again for every redraw of an unchanged view
+_NOTE: list = []
+
+
+def undrawn_note(dock) -> str:
+    """The line saying how many soundings have no pixel of their own at the section's
+    current zoom (more soundings than pixels), and how many stand at the same place as their
+    neighbours on both sides (none of their own at any zoom); "" when every sounding is
+    drawn. Widths as painted (``context_render_points.column_px``)."""
+    from qgis.core import QgsRenderContext
+
+    from .context_render_points import column_px
+    from .sounding_draw import stacked, undrawn
+    rng, area = dock.canvas.visibleDistanceRange(), dock.canvas.plotArea()
+    if dock._profile is None or area.width() <= 0 or rng.upper() <= rng.lower():
+        return ""
+    context_lines(dock, rng.lower(), 0.0)            # fills the cached context
+    ctx = dock._ctx[0] if dock._ctx is not None else None
+    lo, hi, dpi = rng.lower(), rng.upper(), dock.logicalDpiX()
+    view = (lo, hi, area.width(), dpi)
+    if _NOTE and _NOTE[0][0] is ctx and _NOTE[0][1] == view:
+        return _NOTE[0][2]
+    points = [p for p in (ctx.points if ctx is not None else []) if p.kind == "sounding"]
+    note = ""
+    if points:
+        per_px = (hi - lo) / area.width()
+        rc = QgsRenderContext()
+        rc.setScaleFactor(dpi / 25.4)
+        n = undrawn(points, lambda s: (s - lo) / per_px, lambda p: column_px(rc, ctx, p),
+                    (lo, hi))
+        same = stacked(points, (lo, hi))
+        parts = ([UNDRAWN_NOTE.format(n=n - same, total=len(points))] if n > same else []) + \
+            ([STACKED_NOTE.format(n=same, total=len(points))] if same else [])
+        note = " · ".join(parts)
+    _NOTE[:] = [(ctx, view, note)]
+    return note
+
+
+def column_hit(dock, s: float, z: float):
+    """(kind, entry, label) of the borehole or sounding column under (s, z) of the open
+    profile, or ``None``; ``entry`` indexes the boreholes or the soundings by ``kind``."""
     p = borehole_point(dock, s, z)
-    return None if p is None else (p.entry, p.label)
+    return None if p is None else (p.kind, p.entry, p.label)
 
 
 def borehole_point(dock, s: float, z: float):
-    """The borehole (``ProjectedPoint``) whose column is under (s, z), or ``None``."""
+    """The borehole or sounding (``ProjectedPoint``) whose column is under (s, z), or
+    ``None``."""
     from .context_readout import borehole_at
     rng, area = dock.canvas.visibleDistanceRange(), dock.canvas.plotArea()
     if area.width() <= 0 or rng.upper() <= rng.lower():

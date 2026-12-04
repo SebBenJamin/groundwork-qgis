@@ -197,3 +197,11 @@ def test_valid_cell_clears_the_message(env):
     assert "not a usable number" in dlg.message.text()
     dlg.frames.item(0, 4).setText("1:2500")
     assert dlg.current_plate().frames[0].scale == 2500 and dlg.message.text() == ""
+
+
+def test_the_frame_summary_names_soundings_when_the_frame_shows_them(qgis_app):
+    from groundwork_geophysics.core.plates import FrameLook
+    from groundwork_geophysics.ui.plates_dialog import look_summary
+    look = FrameLook([], field_notes=False, context=False)
+    assert look_summary(look, {}).endswith("boreholes")
+    assert look_summary(look, {}, columns="soundings").endswith("soundings")

@@ -4,10 +4,11 @@ from __future__ import annotations
 import numpy as np
 
 from ..core.borehole_curves import value_at
-from ..core.context import ContextItems, collar_height
+from ..core.context import ContextItems, collar_height, is_column
+from ..core.soundings import layer_at, method_label
 from ..core.ties import strip_column
 from .readout import format_value, unit_label
-from ..core.numbers import fmt
+from ..core.numbers import fmt, fmt_digits, fmt_trim
 
 MINUS = "\u2212"
 
@@ -33,12 +34,48 @@ def _right_of(right_extent_s):
 
 
 def _beside(p, s: float, half, right) -> bool:
-    """``s`` is on the column or on its tracks and text (right of it)."""
-    return p.s - half(p) <= s <= p.s + half(p) + right(p)
+    """``s`` is on the column or on its tracks and text (right of it). ``half(p)`` is one
+    half-width, or a sounding's (left, right) reach."""
+    h = half(p)
+    left, right_h = h if isinstance(h, tuple) else (h, h)
+    return p.s - left <= s <= p.s + right_h + right(p)
 
 
 def _has_column(p) -> bool:
+    """A borehole drawn as a column (which a tie strip steps aside for). Soundings do not
+    count: the columns of a towed line would push the strip to the end of the line."""
     return p.kind == "borehole" and (bool(p.log) or bool(p.total_depth))
+
+
+def _bottom(p) -> float:
+    """How deep the drawn column of borehole or sounding ``p`` reaches."""
+    if p.kind == "sounding":
+        return float(p.bottom if p.bottom is not None else (p.total_depth or 0.0))
+    return max([iv.bottom for iv in p.log] + [p.total_depth or 0.0])
+
+
+def _depth_text(depth: float) -> str:
+    return fmt_trim(depth, 2)                        # never finer than 1 cm
+
+
+def sounding_line(p, depth: float) -> str | None:
+    """"S1 (TEM), 5–12.35 m: 120 Ω·m, DOI 30.5 m, residual 0.851": the layer of sounding
+    ``p`` at ``depth`` ("below 12.35 m" for the open last layer); None off the column."""
+    if p.tops is None or p.values is None:
+        return None
+    tops = p.tops
+    i = layer_at(tops, _bottom(p), depth)
+    if i is None:
+        return None
+    where = (f"below {_depth_text(tops[i])} m" if i == len(tops) - 1
+             else f"{_depth_text(tops[i])}\u2013{_depth_text(tops[i + 1])} m")
+    parts = [f"{p.label} ({method_label(p.method)}), {where}: "
+             f"{fmt_digits(float(p.values[i]))} \u03a9\u00b7m"]
+    if p.doi is not None and np.isfinite(p.doi):
+        parts.append(f"DOI {_depth_text(p.doi)} m")
+    if p.residual is not None and np.isfinite(p.residual):
+        parts.append(f"residual {fmt_digits(p.residual)}")
+    return ", ".join(parts)
 
 
 def _collar(p, surface) -> tuple[float | None, str]:
@@ -109,9 +146,10 @@ def context_hits(items: ContextItems, s: float, z: float, tol_s: float,
                  column_half_width_s, strip_width_s: float | None = None,
                  surface=None, stations=None, right_extent_s=None) -> list[str]:
     """Readout lines for the context at the cursor (s, z), in the order band, crossing,
-    borehole, tie, DEM. ``tol_s`` and the widths are metres of chainage (the dock converts
-    its pixel and millimetre sizes); ``surface`` is the drawn topography, which a borehole
-    without its own top elevation hangs from; ``stations`` is the station line."""
+    borehole or sounding, tie, DEM. ``tol_s`` and the widths are metres of chainage (the
+    dock converts its pixel and millimetre sizes); ``surface`` is the drawn topography,
+    which a borehole or sounding without its own top elevation hangs from; ``stations`` is
+    the station line."""
     half, right = _half_of(column_half_width_s), _right_of(right_extent_s)
     if strip_width_s is None:
         strip_width_s = 2.0 * (column_half_width_s if not callable(column_half_width_s)
@@ -128,12 +166,17 @@ def context_hits(items: ContextItems, s: float, z: float, tol_s: float,
             source = f" \u00b7 {c.layer}" if c.layer and c.layer != c.label else ""
             lines.append(f"Crossing: {c.label}{source}, {fmt(c.angle_deg, 0)}\u00b0")
     for p in items.points:
-        if p.kind != "borehole" or not _beside(p, s, half, right):
+        if not is_column(p) or not _beside(p, s, half, right):
             continue
         z_top = _collar(p, surface)[0]
         if z_top is None:
             continue
         depth = z_top - z
+        if p.kind == "sounding":
+            line = sounding_line(p, depth)
+            if line is not None:
+                lines.append(line)
+            continue
         for iv in p.log:
             if iv.top <= depth <= iv.bottom:
                 lines.append(f"Borehole {p.label} ({fmt(p.offset, 0, sign=True)} m): "
@@ -162,15 +205,15 @@ def context_hits(items: ContextItems, s: float, z: float, tol_s: float,
 
 def borehole_at(items: ContextItems, s: float, z: float, column_half_width_s,
                 surface=None, right_extent_s=None):
-    """The borehole whose drawn column is under (s, z), or ``None``."""
+    """The borehole or sounding whose drawn column is under (s, z), or ``None``."""
     half, right = _half_of(column_half_width_s), _right_of(right_extent_s)
     for p in items.points:
-        if p.kind != "borehole" or not _beside(p, s, half, right):
+        if not is_column(p) or not _beside(p, s, half, right):
             continue
         z_top = _collar(p, surface)[0]
         if z_top is None:
             continue
-        bottom = max([iv.bottom for iv in p.log] + [p.total_depth or 0.0])
+        bottom = _bottom(p)
         if z_top - bottom - 0.2 <= z <= z_top + 0.2:
             return p
     return None
@@ -181,18 +224,21 @@ def borehole_details(items: ContextItems, s: float, z: float, column_half_width_
     """Full description of the borehole column under (s, z): name, offset, top with the
     source of its height (and the DEM when they disagree), the depth, every logged layer
     (the one at the cursor marked) and the curve values at the cursor depth. Empty when no
-    column is hit."""
+    column is hit. A sounding column: its layer at the cursor, as the readout says."""
     half, right = _half_of(column_half_width_s), _right_of(right_extent_s)
     for p in items.points:
-        if p.kind != "borehole" or not _beside(p, s, half, right):
+        if not is_column(p) or not _beside(p, s, half, right):
             continue
         z_top, source = _collar(p, surface)
         if z_top is None:
             continue
-        bottom = max([iv.bottom for iv in p.log] + [p.total_depth or 0.0])
+        bottom = _bottom(p)
         if not z_top - bottom - 0.2 <= z <= z_top + 0.2:
             continue
         depth = z_top - z
+        if p.kind == "sounding":
+            line = sounding_line(p, min(max(depth, 0.0), bottom))
+            return [line] if line is not None else []
         top = f"Top {fmt(z_top, 2)} m ({source}"
         if p.flagged and p.z_dem is not None:
             top += f"; DEM {fmt(p.z_dem, 2)} m, differs by {fmt(abs(z_top - p.z_dem), 2)} m"

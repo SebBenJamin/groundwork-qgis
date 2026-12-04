@@ -20,6 +20,7 @@ from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox
                                  QScrollArea, QVBoxLayout, QWidget)
 
 from .help import add_help_button
+from ..core.dataset_types import is_fill_kind
 from ..core.model import Profile, attach_positions, profile_from_positions
 from ..core.numbers import fmt_trim, parse
 from ..core.placement import fit_report
@@ -210,7 +211,7 @@ class ProfilePropertiesDialog(QDialog):
         layout = self.provider.layout(self.profile_id)
         layout.spacing = spacing
         for d in self.store.datasets(self.profile_id):
-            if is_map_dataset(d):
+            if is_map_dataset(d) or is_fill_kind(d.kind):     # a fill is no file to fit
                 continue
             try:
                 r = resolve(profile, sets, d, layout)
@@ -315,6 +316,7 @@ class ProfilePropertiesDialog(QDialog):
             made = self._new_set(target, positions)
             if move:
                 counts = self.store.profile_contents(old.id)
+                counts.update(self.store.line_cut_counts(old.id, line))
                 if not profile_actions.confirm_move(self, old.name, counts):
                     return False
             elif made.warnings and not profile_actions.confirm_off_line(self, made.warnings):
@@ -325,7 +327,8 @@ class ProfilePropertiesDialog(QDialog):
         else:
             metadata["electrode_spacing"] = float(spacing)
         if move:
-            self.store.move_profile_line(self.profile_id, line, made, metadata, name)
+            self.store.move_profile_line(self.profile_id, line, made, metadata, name,
+                                         local_line=self.provider.unshifted_local_line)
         elif made is not None or metadata != old.metadata or name != old.name:
             kept = self.store.profile(self.profile_id)
             kept.name, kept.metadata = name, metadata

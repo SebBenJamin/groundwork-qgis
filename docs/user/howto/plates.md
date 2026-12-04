@@ -70,7 +70,7 @@ If a plate's profile was removed from the project, its frame says "Profile not f
   - title and unit;
   - QGIS's own colour-ramp legend settings: orientation, which end the minimum is at, number format, prefix/suffix and fonts.
 - **Interpretation legend**: a normal QGIS legend of the interpretation layers. It lists only the entities on this plate's profiles, with their QGIS styles.
-- **Borehole legend**: the classes of each borehole style that occur on the plate (colour, pattern, label), plus the log curves shown (name, unit, line). Select it to change its font.
+- **Borehole legend**: the classes of each borehole style that occur on the plate (colour, pattern, label), plus the log curves shown (name, unit, line), and the soundings shown, named by their method (see [Soundings](soundings.md#in-the-3d-view-and-on-plates)). A plate without boreholes or soundings has none. Select it to change its font.
 - **Field-notes list**: the shown notes of the plate's profiles, in chainage order.
 - **Mini-map**: the plate's profiles are highlighted, with a dot at the start and an arrow at the end; other profiles are faint. It has a north arrow (grid north), a bar scale and the coordinate system. It shows the project's visible map layers.
 - **Title block**: see [below](#the-title-block).

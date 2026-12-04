@@ -48,6 +48,13 @@ BACKGROUND_METRES_TIP = ("How much of the line around each trace makes its backg
 FROM_SCALE_TEXT = "From the colour scale"
 PICKED_COLOUR_TEXT = "One colour"
 LINE_COLOUR_TIP = "The colour of every contour line of this model"
+GAP_LABEL = "Fill gaps up to"
+GAP_TIP = ("Neighbouring soundings up to this far apart are joined; farther ones each keep a "
+           "short stretch. Auto: three times the usual distance between the soundings")
+FILL_FADE_TEXT = "Fade below the depth of investigation"
+FILL_NO_DOI_TIP = "These soundings have no depth of investigation (DOI)"
+FILL_CELLS_TEXT = "Cells"
+FILL_LINEAR_TEXT = "Linear"
 LINE_WIDTH_TIP = ("Width of the labelled (major) lines; minor levels are drawn thinner by "
                   "the same ratio as before")
 
@@ -263,10 +270,15 @@ class DisplayDialog(ColorScaleDialog):
         if readings is None:
             form.setRowVisible(self.shown_combo, False)
         self.mode_combo = QComboBox()
+        from ..core.dataset_types import is_fill_kind
+        self._fill = is_fill_kind(layer.dataset.kind)
         for mode in (READINGS_MODES if readings is not None else DISPLAY_MODES):
-            self.mode_combo.addItem(MODE_TEXT[mode], mode)
+            # a fill was never inverted: its blocks are plain cells
+            text = FILL_CELLS_TEXT if self._fill and mode == "cells" else MODE_TEXT[mode]
+            self.mode_combo.addItem(text, mode)
         self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(style.mode)))
         form.addRow("Draw as", self.mode_combo)
+        self._build_gap(form, style)
         self.auto_cell = QCheckBox("Automatic")
         self.cell_spin = QDoubleSpinBox()
         self.cell_spin.setRange(0.01, 1000.0)
@@ -360,11 +372,18 @@ class DisplayDialog(ColorScaleDialog):
         form.addRow(self.fade_check)
         form.addRow("Below", self.threshold_spin)
         form.addRow(row)
+        if self._fill:                          # its coverage is the DOI: above or below
+            self.coverage_group.setTitle("Depth of Investigation")
+            self.fade_check.setText(FILL_FADE_TEXT)
+            form.setRowVisible(self.threshold_spin, False)
         if coverage is None:
             self.coverage_group.setEnabled(False)
-            self.coverage_group.setToolTip("This model file has no coverage or sensitivity")
+            self.coverage_group.setToolTip(FILL_NO_DOI_TIP if self._fill else
+                                           "This model file has no coverage or sensitivity")
 
-        boxes = [display, contours, self.coverage_group]
+        # a fill's DOI switch is what is looked for first: above the contours
+        boxes = [display, self.coverage_group, contours] if self._fill else \
+            [display, contours, self.coverage_group]
         #: a trace layer's own controls (None for a model)
         self.amplitudes_group = self.clip_check = self.clip_spin = self.show_muted_check = None
         self._traces = getattr(layer, "traces", None)
@@ -396,6 +415,39 @@ class DisplayDialog(ColorScaleDialog):
         layout.insertWidget(0, self._scroll, 1)
         self._rest = layout.sizeHint().height() - self._scroll.sizeHint().height()
         self._fit_height()
+
+    def _build_gap(self, form, style) -> None:
+        """"Fill gaps up to" (a soundings fill only): metres, cleared or 0 = Auto."""
+        from qgis.gui import QgsDoubleSpinBox
+
+        class AutoSpin(QgsDoubleSpinBox):
+            def clear(self):
+                """The clear button: Auto, and say so at once (QGIS shows the special text
+                only once the box loses the focus)."""
+                super().clear()
+                if self.value() == self.minimum():
+                    self.lineEdit().setText(self.specialValueText())
+
+        self.gap_spin = AutoSpin()
+        self.gap_spin.setObjectName("gap_spin")
+        self.gap_spin.setRange(0.0, 1e6)
+        self.gap_spin.setDecimals(2)                # never finer than a centimetre
+        self.gap_spin.setSuffix(" m")
+        self.gap_spin.setSpecialValueText("Auto")
+        self.gap_spin.setClearValue(0.0)
+        self.gap_spin.setShowClearButton(True)
+        self.gap_spin.setToolTip(GAP_TIP)
+        gap = getattr(style, "fill_gap", None)
+        self.gap_spin.setValue(gap if gap is not None else 0.0)
+        form.addRow(GAP_LABEL, self.gap_spin)
+        form.setRowVisible(self.gap_spin, self._fill)
+
+    def _gap(self) -> float | None:
+        """The typed gap in metres; None for Auto (and for a layer that is no fill)."""
+        if not self._fill:
+            return getattr(self._style, "fill_gap", None)
+        value = round(self.gap_spin.value(), 2)
+        return value if value >= 0.01 else None
 
     def _build_line_look(self, form, style) -> None:
         """"Line colour" (from the colour scale, or one the user picks) and "Line width (mm)"
@@ -990,7 +1042,10 @@ class DisplayDialog(ColorScaleDialog):
         self.method_combo = QComboBox()
         self.method_combo.setObjectName("method_combo")
         for m in METHODS:
-            self.method_combo.addItem(METHOD_NAMES[m], m)
+            # a fill has no inversion mesh: its linear interpolation is plain "Linear"
+            name = FILL_LINEAR_TEXT if m == "linear" and getattr(self, "_fill", False) \
+                else METHOD_NAMES[m]
+            self.method_combo.addItem(name, m)
         self.method_combo.setCurrentIndex(max(0, self.method_combo.findData(interp.method)))
         form.addRow("Interpolation", self.method_combo)
 
@@ -1226,7 +1281,8 @@ class DisplayDialog(ColorScaleDialog):
             fade_coverage=self.fade_check.isChecked() and self.coverage_group.isEnabled(),
             coverage_threshold=(self.threshold_spin.value() if self.coverage_group.isEnabled()
                                 else self._style.coverage_threshold),
-            fade_mode="blank" if self.blank_radio.isChecked() else "fade")
+            fade_mode="blank" if self.blank_radio.isChecked() else "fade",
+            fill_gap=self._gap())
 
     def apply(self) -> bool:
         try:

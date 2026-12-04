@@ -25,10 +25,13 @@ TYPES: dict[str, DatasetType] = {t.code: t for t in (
     DatasetType("srt_model", "Seismic refraction", "Vp model", "p_velocity", "m/s", False),
     DatasetType("refl_section", "Seismic reflection", "section", "amplitude", "", False),
     DatasetType("gpr_section", "GPR", "radargram", "amplitude", "", False),
+    DatasetType("sounding_fill", "Soundings", "fill", "resistivity", "ohm.m", True),
 )}
 
 #: kinds of readings files (measured data, misfit): never a model, always ERT so far
 READINGS_KINDS = ("ert_measured", "ert_misfit")
+#: the fill between a sounding entry's columns, made from the soundings (no file)
+FILL_KIND = "sounding_fill"
 #: kinds read as a trace section (traces x samples), not as a cell model
 TRACE_KINDS = ("refl_section", "gpr_section")
 #: trace kinds that are radargrams: times in nanoseconds, hung with a time zero
@@ -73,7 +76,7 @@ def method_of(kinds, station_methods=()) -> str:
     for m in station_methods:
         if m:
             return m
-    kinds = list(kinds)
+    kinds = [k for k in kinds if not is_fill_kind(k)]     # a soundings fill has no stations
     for code in ("srt", "refl", "gpr"):
         if kinds and all(k.startswith(code + "_") for k in kinds):
             return code
@@ -85,11 +88,20 @@ def is_trace_kind(kind: str) -> bool:
     return kind in TRACE_KINDS
 
 
+def is_fill_kind(kind: str) -> bool:
+    """True for the fill between a sounding entry's columns: built from the soundings the
+    profile pulls in, never read from a file."""
+    return kind == FILL_KIND
+
+
 def is_radar_kind(kind: str) -> bool:
     """True for a radargram (ground-penetrating radar): times in ns, hung with a time zero."""
     return kind in RADAR_KINDS
 
 
 def station_words(method: str) -> tuple[str, str]:
-    """(singular, plural) of what a method's stations are called."""
+    """(singular, plural) of what a method's stations are called; a profile made from TEM or
+    VES soundings (``core.soundings.METHODS``, not offered here) has soundings."""
+    if method in ("tem", "ves"):
+        return ("sounding", "soundings")
     return ("geophone", "geophones") if method in ("srt", "refl") else ("electrode", "electrodes")

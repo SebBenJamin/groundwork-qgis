@@ -243,3 +243,41 @@ def test_reflection_pictures_credit_swisstopo():
     for name in ("reflection-section.jpg", "reflection-add-data.png", "reflection-horizon.jpg"):
         after = text[text.index(f"](../../images/howto/{name})"):].split("\n## ")[0]
         assert "Data: Federal Office of Topography swisstopo." in after, name
+
+
+SOUNDINGS_PAGE = REPO / "docs" / "user" / "howto" / "soundings.md"
+SOUNDINGS_CREDIT = "https://doi.org/10.5066/P9ZGZTA4, public domain"
+
+
+def _sounding_pictures():
+    import render_sounding_pictures as r
+    return (("soundings-fill.jpg", ()), ("soundings-import.png", ()),
+            ("context-layers-soundings.png", r.ENTRY_PARTS), ("soundings-section.jpg", ()),
+            ("soundings-ground.jpg", ()), ("soundings-viewer.png", ()))
+
+
+def test_sounding_pictures_are_shown_with_their_legends():
+    """The pictures of scripts/render_sounding_pictures.py: each is on the soundings page,
+    small, and the numbered one is followed by a legend row per marker, and no more."""
+    text = SOUNDINGS_PAGE.read_text(encoding="utf-8")
+    marks = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫"
+    for name, parts in _sounding_pictures():
+        link = f"](../../images/howto/{name})"
+        assert link in text, name
+        picture = REPO / "docs" / "images" / "howto" / name
+        assert picture.is_file() and picture.stat().st_size < 400_000, name
+        after = text[text.index(link):].split("\n## ")[0]
+        for mark in marks[:len(parts)]:
+            assert f"\n| {mark} " in after, (name, mark)
+        assert f"\n| {marks[len(parts)]} " not in after, name
+
+
+def test_sounding_pictures_credit_the_data():
+    """Each picture of the Edwards soundings has the data release's credit right after it
+    (its legend table may come between); the script says the data must be downloaded."""
+    text = SOUNDINGS_PAGE.read_text(encoding="utf-8")
+    for name, _parts in _sounding_pictures():
+        after = text[text.index(f"](../../images/howto/{name})"):].split("\n## ")[0]
+        assert SOUNDINGS_CREDIT in after, name
+    script = (REPO / "scripts" / "render_sounding_pictures.py").read_text(encoding="utf-8")
+    assert "10.5066/P9ZGZTA4" in script and "downloaded" in script

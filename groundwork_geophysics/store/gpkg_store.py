@@ -8,17 +8,20 @@ and closes it again, so no file lock outlives a call.  GDAL exceptions are enabl
 """
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
 import threading
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 from osgeo import gdal, ogr, osr
 
 from ..core.chainage import remap
+from ..core.interpretation import INTERP_GROUND, LOCAL_PIECE_IDS
 from ..core.model import Dataset, Profile, StationSet
 from .hidden_store import HiddenBoreholesMixin
 from .interp_store import InterpStoreMixin
@@ -196,6 +199,246 @@ def _migrate_3_to_4(path: Path) -> None:
                 lyr = ds = None
     except RuntimeError as exc:
         raise ValueError(f"{message} ({exc})") from None
+
+
+#: metres: where the old line is sampled to find what lands on an end of the new line (the
+#: exact points where the old line passes an end are added, so on a straight new line no
+#: excursion is missed; on a bent one an excursion shorter than this may be)
+_STEP = 0.05
+#: metres: a piece (or part) that the move would shrink to under this along the line (a
+#: line) or to about no area (a polygon) cannot be placed on the new line; and an old run
+#: shorter than this that lands on an end of the new line is that same end (the project
+#: keeps nothing finer than a centimetre): what lies on it is placed at the end, silently
+COLLAPSED = 0.01
+
+
+@dataclass
+class LineMap:
+    """How a profile's old line maps onto a new one (``chainage.remap``, the mapping
+    everything on the line is moved with). ``beyond``: the runs of old chainage (lo, hi,
+    end) whose map points land on an end (0 or the new length) of the new line, i.e. lie
+    past it or off it there; a run at an old end goes on past that end. ``ends`` maps a new
+    end to the old chainage where the old line first reaches it from what is kept."""
+    old_ch: object
+    new_ch: object
+    beyond: list
+    ends: dict
+
+    @property
+    def cuts(self) -> bool:
+        return bool(self.beyond)
+
+    def run_of(self, s: float):
+        """The run beyond the new line that old chainage ``s`` lies in, or None."""
+        return next((r for r in self.beyond if r[0] <= s <= r[1]), None)
+
+    def kept(self) -> list:
+        """The old chainage stretches that are kept (between the runs beyond)."""
+        out, lo = [], -math.inf
+        for a, b, _end in sorted(self.beyond):
+            if a > lo:
+                out.append((lo, a))
+            lo = max(lo, b)
+        if lo < math.inf:
+            out.append((lo, math.inf))
+        return out
+
+    def land(self, s: float) -> float:
+        """Where old chainage ``s`` goes on the new line: the end it lands on when it lies
+        beyond the new line, else ``remap``."""
+        run = self.run_of(float(s))
+        return float(run[2]) if run is not None else float(
+            remap(self.old_ch, self.new_ch, np.array([float(s)]))[0])
+
+    def carry(self, s: float) -> float:
+        """Where old chainage ``s`` goes, keeping its real place: beyond the new line it
+        lies as far past the end it lies beyond as its map point lies past that end along
+        the end segment's outward direction, so before 0 or past the new length; else
+        ``remap``. Always finite. A field note is moved with this: nothing of it is
+        clamped, and on a line along the same direction a later move back finds it where
+        it was (on a turned or bent line it is measured along the new end's direction: a
+        stated limit)."""
+        s = float(s)
+        run = self.run_of(s)
+        if run is None:
+            return float(remap(self.old_ch, self.new_ch, np.array([s]))[0])
+        nxy = np.asarray(self.new_ch.xy, float)
+        length = float(self.new_ch.length)
+        point = np.asarray(self.old_ch.to_xy(np.array([s])), float).reshape(-1)[:2]
+        # the end it lands on first, then the other one: past either, it keeps that distance
+        ends = [(0.0, nxy[0], nxy[1]), (length, nxy[-1], nxy[-2])]
+        if float(run[2]) != 0.0:
+            ends.reverse()
+        for end, tip, back in ends:
+            out = (tip - back) / float(np.hypot(*(tip - back)))
+            past = float(np.dot(point - tip, out))
+            if past > 0.0:
+                return end - past if end == 0.0 else end + past
+        # its map point lies along the new line
+        return float(np.asarray(self.new_ch.project(point[None, :])[0]).reshape(-1)[0])
+
+
+def line_map(old_ch, new_ch) -> LineMap:
+    """Which runs of the old line lie beyond the new one (``LineMap``): the old line is
+    sampled every 5 cm, with every old vertex and every point where an old segment passes
+    the extension of a new end's segment added; between samples where the landing changes
+    (inside / on the start / on the end) the change is found by bisection to below 0.1 mm.
+    A run of under 1 cm is the same end. A stretch of the old line in the middle that the
+    new line does not run along (a step across it) is not a run: it is mapped as always
+    (squeezed), and only a piece the move would shrink below 1 cm is deleted
+    (``line_cut_plan``)."""
+    length_old, length_new = float(old_ch.length), float(new_ch.length)
+    oxy, nxy = np.asarray(old_ch.xy, float), np.asarray(new_ch.xy, float)
+    knots = np.r_[0.0, np.cumsum(np.hypot(*np.diff(oxy, axis=0).T))]
+    samples = [np.arange(a, b, _STEP) for a, b in zip(knots[:-1], knots[1:])] + [knots]
+    for e, d in ((nxy[0], nxy[0] - nxy[1]), (nxy[-1], nxy[-1] - nxy[-2])):
+        for (a, b), k0, k1 in zip(zip(oxy[:-1], oxy[1:]), knots[:-1], knots[1:]):
+            den = float(np.dot(b - a, d))
+            if abs(den) > 1e-12:
+                t = float(np.dot(e - a, d)) / den
+                if 0.0 < t < 1.0:
+                    samples.append(np.array([k0 + t * (k1 - k0)]))
+    grid = np.unique(np.clip(np.concatenate(samples), 0.0, length_old))
+
+    def state(s):
+        f = remap(old_ch, new_ch, np.asarray(s, dtype=float))
+        return np.where(f <= 1e-7, 0, np.where(f >= length_new - 1e-7, 2, 1))
+
+    st = state(grid)
+
+    def edge(a, b):
+        """The change of landing between a (state sa) and b (state sb): the old point that
+        lands exactly on a new end, where projecting that end back onto the old line finds
+        one between a and b (a straight stretch); else by bisection to 0.1 mm."""
+        sa = int(state([a])[0])
+        for end in (0.0, length_new):
+            back = float(remap(new_ch, old_ch, np.array([end]))[0])
+            if a - 1e-9 <= back <= b + 1e-9 and abs(float(remap(
+                    old_ch, new_ch, np.array([back]))[0]) - end) < 1e-6:
+                return back
+        for _ in range(50):
+            if b - a < 1e-7:
+                break
+            m = 0.5 * (a + b)
+            if int(state([m])[0]) == sa:
+                a = m
+            else:
+                b = m
+        return 0.5 * (a + b)
+
+    runs = []
+    bounds = [0.0]
+    for i in range(1, len(grid)):
+        if st[i] != st[i - 1]:
+            bounds.append(edge(grid[i - 1], grid[i]))
+    bounds.append(length_old)
+    states = [int(st[0])]
+    for i in range(1, len(grid)):
+        if st[i] != st[i - 1]:
+            states.append(int(st[i]))
+    ends = {}
+    for k, code in enumerate(states):
+        a, b = bounds[k], bounds[k + 1]
+        if code == 1 or b - a < COLLAPSED:      # within a centimetre: the same end
+            continue
+        end = 0.0 if code == 0 else length_new
+        lo = -math.inf if a <= 0.0 else a
+        hi = math.inf if b >= length_old else b
+        runs.append((lo, hi, end))
+        for edge_s, neighbour in ((a, k - 1), (b, k + 1)):
+            if 0 <= neighbour < len(states) and states[neighbour] == 1:
+                ends.setdefault(end, edge_s)
+    return LineMap(old_ch, new_ch, runs, ends)
+
+
+def _remapped_ground(record: dict, old_ch, new_ch, lmap: LineMap | None = None) -> dict:
+    """A remembered ground line (``{"s", "z"}``) on the new line: its points that lie on
+    what is kept remapped as the pieces' are (those landing strictly inside the new line);
+    each new end takes the old line's value at the old distance where the old line reaches
+    it (``line_map``; else where the end lies on the old line), so a shorter line is cut,
+    not squeezed; in order, to the centimetre, one point per distance."""
+    lmap = lmap or line_map(old_ch, new_ch)
+    old_s = np.asarray(record["s"], dtype=float)
+    old_z = np.asarray(record["z"], dtype=float)
+    length = float(new_ch.length)
+    s = np.round(remap(old_ch, new_ch, old_s), 2)
+    inside = (s > 0.0) & (s < length) & np.array([lmap.run_of(v) is None for v in old_s])
+    back = remap(new_ch, old_ch, np.array([0.0, length]))
+    at = [lmap.ends.get(0.0, float(back[0])), lmap.ends.get(length, float(back[1]))]
+    ends = np.interp(at, old_s, old_z)
+    s = np.r_[0.0, s[inside], round(length, 2)]
+    z = np.r_[ends[0], old_z[inside], ends[1]]
+    order = np.argsort(s, kind="stable")
+    s, z = s[order], np.round(z[order], 2)
+    keep = np.r_[True, np.diff(s) > 0]
+    return {"s": [float(v) for v in s[keep]], "z": [float(v) for v in z[keep]]}
+
+
+def _collapsed(kind: str, before, after, cut: bool) -> bool:
+    """Whether a piece (part) ``before`` on the old line comes out as ``after`` on the new
+    one with nothing to show: a line shorter than ``COLLAPSED`` along the line that was not
+    (or any cut part that short), a polygon of about no area."""
+    if kind == "point":
+        return False
+    if kind == "polygon":
+        return abs(_ring_area(after)) < 1e-4
+    span_after = max(s for s, _z in after) - min(s for s, _z in after)
+    span_before = max(s for s, _z in before) - min(s for s, _z in before)
+    return span_after < COLLAPSED and (cut or span_before >= COLLAPSED)
+
+
+def _ring_area(ring) -> float:
+    return 0.5 * sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:]))
+
+
+def _lands_from_off(lmap: "LineMap", s_old: float, s_new: float) -> bool:
+    """Whether old chainage ``s_old`` lands on an end of the new line (``s_new``) from a
+    place off it there (more than 1 cm from that end): the move moves it."""
+    length = float(lmap.new_ch.length)
+    if min(abs(s_new), abs(s_new - length)) > 1e-6:
+        return False
+    old_xy = np.asarray(lmap.old_ch.to_xy(np.clip([s_old], 0.0, lmap.old_ch.length)))
+    end_xy = np.asarray(lmap.new_ch.to_xy(np.array([s_new])))
+    return float(np.hypot(*(old_xy - end_xy).ravel()[:2])) > 0.01
+
+
+def clip_polygon(ring, lo: float, hi: float) -> list:
+    """A section polygon (a closed ring of (s, z)) clipped to chainage lo..hi: its parts,
+    each a closed counter-clockwise ring; none of zero area."""
+    pts = [(float(a), float(b)) for a, b in ring]
+    ss, zz = [p[0] for p in pts], [p[1] for p in pts]
+    a = max(lo, min(ss) - 1.0)
+    b = min(hi, max(ss) + 1.0)
+    if b <= a:
+        return []
+    z0, z1 = min(zz) - 1.0, max(zz) + 1.0
+
+    def poly(coords):
+        r = ogr.Geometry(ogr.wkbLinearRing)
+        for x, y in coords:
+            r.AddPoint_2D(x, y)
+        g = ogr.Geometry(ogr.wkbPolygon)
+        g.AddGeometry(r)
+        return g
+    with _exceptions():
+        shape = poly(pts + ([pts[0]] if pts[0] != pts[-1] else []))
+        if not shape.IsValid():
+            shape = shape.Buffer(0)
+        cut = shape.Intersection(poly([(a, z0), (b, z0), (b, z1), (a, z1), (a, z0)]))
+        if cut is None or cut.IsEmpty():
+            return []
+        single = ogr.GT_Flatten(cut.GetGeometryType()) == ogr.wkbPolygon
+        geoms = [cut] if single else [cut.GetGeometryRef(k)
+                                      for k in range(cut.GetGeometryCount())]
+        out = []
+        for g in geoms:
+            if ogr.GT_Flatten(g.GetGeometryType()) != ogr.wkbPolygon or g.GetArea() < 1e-6:
+                continue
+            r = g.GetGeometryRef(0)
+            coords = [(r.GetX(i), r.GetY(i)) for i in range(r.GetPointCount())]
+            area = sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(coords, coords[1:]))
+            out.append(coords if area > 0 else coords[::-1])
+        return out
 
 
 class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
@@ -500,68 +743,198 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
     def move_profile_line(self, profile_id: str, xy: np.ndarray,
                           station_set: StationSet | None = None,
                           metadata: dict | None = None,
-                          name: str | None = None) -> dict[str, int]:
+                          name: str | None = None, local_line=None) -> dict[str, int]:
         """Replace the profile's line by ``xy`` and carry everything that sits on it along,
         in one transaction (a failure changes nothing): field notes, the current
-        interpretation version's piece vertices and the reference height are remapped
-        with ``chainage.remap`` (what lies past the old ends goes along 1:1); every
-        station set is projected onto the new line again.
+        interpretation version's piece vertices, the ground line they hang on
+        (``interp_ground``) and the reference height are remapped with ``chainage.remap``
+        (what lies past the old ends goes along 1:1); every station set is projected onto
+        the new line again.
         ``station_set`` (made on the new line) is saved with them, ``metadata`` replaces
         the profile's and ``name`` renames it (checked before anything is written). A
-        dataset's ``placement.zero`` (a chainage) is remapped too. Frozen versions are not touched.
-        Returns the counts ``stations`` (re-projected), ``pieces``, ``notes``."""
+        dataset's ``placement.zero`` (a chainage) is remapped too. Frozen versions are not
+        touched.
+        Whatever the move would put onto an end of the new line from beyond it
+        (``line_map``: a shorter, turned or bent line) is not squeezed there: the current
+        version's pieces are cut where they leave the new line, a piece of which nothing is
+        left, or that the move would shrink to under 1 cm (a line) or no area (a polygon),
+        is deleted (its feature with its last piece); the list of pieces drawn without
+        heights follows (``line_cut_plan``). A reference height that lands on an end from
+        off it goes to that end, its height set so that the local surface keeps its shift
+        (``local_line(profile, sets, datasets)`` gives the surface without heights before
+        its shift; it is required then). A field note keeps its real place
+        (``LineMap.carry``): beyond the new line it keeps its distance past the end and is
+        simply not shown.
+        Returns the counts ``stations`` (re-projected), ``pieces``, ``notes`` and, when a
+        piece was deleted or cut, ``removed`` and ``cut``."""
+        from .interp_store import now
         old = self.profile(profile_id)
         name = old.name if name is None else self.checked_name(profile_id, name)
         new = Profile(old.id, name, np.asarray(xy, dtype=float), old.crs_authid,
                       dict(old.metadata if metadata is None else metadata))
         old_ch, new_ch = old.chainage, new.chainage
-        ref = new.metadata.get("reference_height")
-        if ref:
-            new.metadata["reference_height"] = {
-                "s": float(remap(old_ch, new_ch, ref["s"])), "z": ref["z"]}
+        lmap = line_map(old_ch, new_ch)
+        ground = new.metadata.get(INTERP_GROUND)
+        if isinstance(ground, dict) and ground.get("s"):
+            # the ground the current interpretation hangs on goes with its pieces
+            new.metadata[INTERP_GROUND] = _remapped_ground(ground, old_ch, new_ch, lmap)
         counts = {"stations": 0, "pieces": 0, "notes": 0}
+        plan = self.line_cut_plan(old, lmap)
+        if plan:
+            listed = list(new.metadata.get(LOCAL_PIECE_IDS) or [])
+            for piece_id, (status, parts) in plan.items():
+                if status == "gone" and piece_id in listed:
+                    listed.remove(piece_id)
+                elif status == "cut" and piece_id in listed:
+                    listed += [part_id for part_id, _v in parts[1:]]
+            if listed:
+                new.metadata[LOCAL_PIECE_IDS] = listed
+            else:
+                new.metadata.pop(LOCAL_PIECE_IDS, None)
         sets = [s for s in self.station_sets(profile_id)
                 if station_set is None or s.id != station_set.id]
         notes = self.field_notes(profile_id)
         datasets = self.datasets(profile_id)    # read before the write transaction opens
         version = self.current_version().id if self.has_interpretation() else None
+        old_sets, old_datasets = copy.deepcopy(sets), copy.deepcopy(datasets)
+        for st in sets:
+            st.chainage, st.offset = new_ch.project(np.asarray(st.xyz, float)[:, :2])
+            if len(st.numbers):
+                st.metre0 = float(st.chainage[np.argmin(st.numbers)])
+            st.warnings = [f"station {n}: {o:.1f} m off line"
+                           for n, o in zip(st.numbers, st.offset) if abs(o) > 5.0]
+        moved_datasets = []
+        for d in datasets:
+            zero = (d.reader_options.get("placement") or {}).get("zero")
+            if zero is not None:
+                placement = d.reader_options["placement"]
+                placement["zero"] = float(remap(old_ch, new_ch, zero))
+                if isinstance(placement.get("pins"), list):    # a file fitted to the line
+                    placement["pins"] = [[p[0], float(remap(old_ch, new_ch, p[1]))]
+                                         for p in placement["pins"]]
+                moved_datasets.append(d)
+        ref = new.metadata.get("reference_height")
+        if ref:
+            s_ref = lmap.land(float(ref["s"]))
+            z_ref = float(ref["z"])
+            if _lands_from_off(lmap, float(ref["s"]), s_ref):
+                # moved onto an end: at the height that keeps the shift
+                if local_line is None:
+                    raise ValueError("the reference height moves to the end of the new "
+                                     "line: the surface without heights is needed to keep "
+                                     "the interpretation where it is")
+                before = local_line(old, old_sets + ([station_set] if station_set else []),
+                                    old_datasets)
+                shift = z_ref - float(np.interp(float(ref["s"]), *before))
+                after = local_line(new, sets + ([station_set] if station_set else []),
+                                   datasets)
+                z_ref = shift + float(np.interp(s_ref, *after))
+            new.metadata["reference_height"] = {"s": s_ref, "z": z_ref}
+        for note in notes:                      # each keeps its real place
+            note.s_from = lmap.carry(note.s_from)
+            if note.s_to is not None:
+                note.s_to = lmap.carry(note.s_to)
+            if not all(np.isfinite(v) for v in (note.s_from, note.s_to) if v is not None):
+                raise ValueError(f"field note {note.id} would get no place on the new line")
         with self._tx() as ds:
             self._write_profile(ds, new)
-            for s in sets:
-                s.chainage, s.offset = new_ch.project(np.asarray(s.xyz, float)[:, :2])
-                if len(s.numbers):
-                    s.metre0 = float(s.chainage[np.argmin(s.numbers)])
-                s.warnings = [f"station {n}: {o:.1f} m off line"
-                              for n, o in zip(s.numbers, s.offset) if abs(o) > 5.0]
-                self._write_station_set(ds, s)
-                counts["stations"] += len(s.numbers)
-            for note in notes:
-                note.s_from = float(remap(old_ch, new_ch, note.s_from))
-                if note.s_to is not None:
-                    note.s_to = float(remap(old_ch, new_ch, note.s_to))
+            for st in sets:
+                self._write_station_set(ds, st)
+                counts["stations"] += len(st.numbers)
+            for note in notes:                  # each keeps its real place
                 self._write_note(ds.GetLayerByName("field_notes"), note)
                 counts["notes"] += 1
             if version is not None:
                 lyr = ds.GetLayerByName("interp_pieces")
-                for f in self._select(lyr, f"version_id = {_q(version)} AND "
-                                           f"profile_id = {_q(profile_id)}"):
-                    piece = self._piece_from(f)
-                    piece.vertices = [(float(remap(old_ch, new_ch, s)), float(z))
-                                      for s, z in piece.vertices]
-                    self._write_piece(lyr, piece)
+                pieces = [self._piece_from(f) for f in self._select(
+                    lyr, f"version_id = {_q(version)} AND profile_id = {_q(profile_id)}")]
+                for piece in pieces:
+                    status, parts = plan.get(piece.id, ("kept", None))
+                    if status == "gone":
+                        self._delete_where(lyr, f"id = {_q(piece.id)}")
+                        counts["removed"] = counts.get("removed", 0) + 1
+                        continue
+                    if status == "kept":
+                        parts = [(piece.id, [(float(remap(old_ch, new_ch, s)), float(z))
+                                             for s, z in piece.vertices])]
+                    else:
+                        counts["cut"] = counts.get("cut", 0) + 1
+                    for part_id, vertices in parts:     # on the new line already
+                        part = replace(piece, id=part_id, vertices=vertices)
+                        if status == "cut":             # changed as an edit changes it
+                            part.modified = now()
+                        self._write_piece(lyr, part)
                     counts["pieces"] += 1
-            for d in datasets:
-                zero = (d.reader_options.get("placement") or {}).get("zero")
-                if zero is not None:
-                    placement = d.reader_options["placement"]
-                    placement["zero"] = float(remap(old_ch, new_ch, zero))
-                    if isinstance(placement.get("pins"), list):    # a file fitted to the line
-                        placement["pins"] = [[p[0], float(remap(old_ch, new_ch, p[1]))]
-                                             for p in placement["pins"]]
-                    self._write_dataset(ds, d)
+                fl = ds.GetLayerByName("interp_features")
+                for fid in {p.feature_id for p in pieces
+                            if plan.get(p.id, ("kept",))[0] == "gone"}:
+                    if not self._select(lyr, f"feature_id = {_q(fid)}"):
+                        self._delete_where(fl, f"id = {_q(fid)}")
+            for d in moved_datasets:
+                self._write_dataset(ds, d)
             if station_set is not None:
                 self._write_station_set(ds, station_set)
         return counts
+
+    def line_cut_plan(self, old: Profile, lmap: "LineMap") -> dict:
+        """Piece id -> ("cut", [(id, vertices on the new line), ...]) or ("gone", []) for the
+        current version's pieces on ``old`` that the move cannot carry whole
+        (``line_map``): a piece is cut to the old line's runs that stay on the new line
+        (``core.interp_cut``; a polygon by ``clip_polygon``) and its parts are mapped; a
+        part the move would shrink to under 1 cm along the line (or no area) is dropped, so
+        a bent or folded old line never leaves a collapsed piece either; nothing left:
+        "gone". The first part keeps the piece's id. Pieces carried whole are not listed.
+        The confirmation's counts and the move come from this one plan."""
+        from ..core.interp_cut import cut_piece
+        from ..core.interpretation import new_id
+        if not self.has_interpretation():
+            return {}
+        length = float(lmap.new_ch.length)
+        kept = lmap.kept()
+        plan = {}
+        for piece in self.pieces(self.current_version().id, old.id):
+            status, parts = (cut_piece(piece.kind, piece.vertices, kept, clip_polygon)
+                             if lmap.cuts else ("kept", [list(piece.vertices)]))
+            placed = []
+            for part in parts:
+                moved = [(float(remap(lmap.old_ch, lmap.new_ch, s)), float(z))
+                         for s, z in part]
+                if status == "cut":             # its cut ends exactly on the new line
+                    moved = [(min(max(s, 0.0), length), z) for s, z in moved]
+                if _collapsed(piece.kind, part, moved, status == "cut"):
+                    continue
+                placed.append(moved)
+            if status == "kept" and len(placed) == 1:
+                continue                        # carried whole, as always
+            if not placed:
+                plan[piece.id] = ("gone", [])
+            else:
+                plan[piece.id] = ("cut", [(piece.id if i == 0 else new_id(), v)
+                                          for i, v in enumerate(placed)])
+        return plan
+
+    def line_cut_counts(self, profile_id: str, xy: np.ndarray) -> dict[str, int]:
+        """What a line ``xy`` would do to what does not lie along it, for the confirmation
+        before the move (the same plan the move carries out): pieces of the current version
+        deleted (``removed``) and cut (``cut``); field notes shown on the profile now that
+        will lie wholly beyond the new line, kept there and not shown (``notes_beyond``)."""
+        old = self.profile(profile_id)
+        new = Profile(old.id, old.name, np.asarray(xy, dtype=float), old.crs_authid, {})
+        lmap = line_map(old.chainage, new.chainage)
+        statuses = [status for status, _parts in self.line_cut_plan(old, lmap).values()]
+        beyond = 0
+        if self.has_field_notes():
+            from ..core.field_notes import on_profile
+            length_old, length_new = float(old.chainage.length), float(new.chainage.length)
+            for note in self.field_notes(profile_id):
+                if not note.shown or not on_profile([note], length_old):
+                    continue                    # not shown on the profile now either
+                moved = replace(note, s_from=lmap.carry(note.s_from),
+                                s_to=None if note.s_to is None else lmap.carry(note.s_to))
+                if not on_profile([moved], length_new):
+                    beyond += 1                 # kept, not shown after the move
+        return {"removed": statuses.count("gone"), "cut": statuses.count("cut"),
+                "notes_beyond": beyond}
 
     def profile_contents(self, profile_id: str) -> dict[str, int]:
         """What deleting the profile removes from the workbench: stations, dataset links,
@@ -588,6 +961,9 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
             for table in ("stations", "station_sets", "datasets"):
                 self._delete_where(ds.GetLayerByName(table), where)
             self._delete_where(ds.GetLayerByName("profiles"), f"id = {_q(profile_id)}")
+            grounds = ds.GetLayerByName("interp_grounds")
+            if grounds is not None:             # what the frozen pieces hung on there
+                self._delete_where(grounds, where)
             self._drop_hidden(ds, profile_id)
         return counts
 

@@ -165,3 +165,64 @@ def test_details_popup_goes_away(qgis_app, dock):
     assert dock.details_popup.isVisible()
     dock._close_profile()
     assert not dock.details_popup.isVisible()
+
+
+def _sounding(s=5.0, offset=1.0, label="T1", entry=0):
+    import numpy as np
+
+    from groundwork_geophysics.core.context import ProjectedPoint
+    return ProjectedPoint(s, offset, label, "sounding", 0.0, entry=entry, total_depth=3.0,
+                          bid=label, layer_id="pts", tops=np.array([0.0, 1.0]),
+                          values=np.array([50.0, 5.0]), bottom=3.0)
+
+
+def test_pan_click_on_a_sounding_column_goes_out_as_a_sounding(qgis_app, dock):
+    from groundwork_geophysics.core.context import ContextItems
+    _visible(qgis_app, dock)
+    dock._ctx = (ContextItems(points=[_sounding(), _bh(15.0, label="RK1", entry=0)]), None)
+    boreholes, soundings = [], []
+    dock.borehole_clicked.connect(lambda e, label: boreholes.append((e, label)))
+    dock.sounding_clicked.connect(lambda e, label: soundings.append((e, label)))
+    dock.handle_click(5.0, -2.0, None)                  # the sounding: entry 0 of soundings
+    assert soundings == [(0, "T1")] and boreholes == []
+    dock.handle_click(15.0, -2.0, None)                 # the borehole: entry 0 of boreholes
+    assert boreholes == [(0, "RK1")] and soundings == [(0, "T1")]
+
+
+def test_map_click_on_a_sounding_opens_the_viewer_on_it(qgis_app, flushed, store_with_model,
+                                                        make_dock_and_link):
+    from groundwork_geophysics.core.context import ContextItems
+    st, p, _ = store_with_model
+    dock, link = make_dock_and_link(st)
+    dock.open_profile(p.id)
+    dock.provider.context_source = lambda profile: ContextItems(
+        points=[_sounding(25.0, 0.0, "T7", 2), _bh(40.0, 0.0, "B7", 2)])
+    boreholes, soundings = [], []
+    dock.borehole_clicked.connect(lambda e, label: boreholes.append((e, label)))
+    dock.sounding_clicked.connect(lambda e, label: soundings.append((e, label)))
+    release = _release()
+    link.tool.canvasReleaseEvent(_map_event(link.map_canvas, release, (25, 0), dy_px=3))
+    assert soundings == [(2, "T7")] and boreholes == []
+    link.tool.canvasReleaseEvent(_map_event(link.map_canvas, release, (40, 0), dy_px=3))
+    assert boreholes == [(2, "B7")] and soundings == [(2, "T7")]
+
+
+def test_plugin_frames_a_clicked_sounding_apart_from_a_borehole(qgis_app, flushed, fake_iface,
+                                                               store_with_model):
+    from groundwork_geophysics import classFactory
+    st, p, _ = store_with_model
+    plugin = classFactory(fake_iface)
+    plugin.initGui()
+    try:
+        plugin.set_store(st)
+        plugin.dock.open_profile(p.id)
+        plugin.dock.sounding_clicked.emit(0, "T1")
+        viewer = plugin.borehole_viewer
+        assert viewer.highlight == (0, "T1") and viewer.highlight_kind == "sounding"
+        plugin.dock.borehole_clicked.emit(0, "T1")
+        assert viewer.highlight == (0, "T1") and viewer.highlight_kind == "borehole"
+    finally:
+        plugin.unload()
+        from qgis.PyQt.QtCore import QCoreApplication, QEvent
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+        qgis_app.processEvents()

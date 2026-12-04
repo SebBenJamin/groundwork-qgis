@@ -118,3 +118,73 @@ def test_stretches_get_their_own_lanes():
     lanes = stretch_lanes([a, b, c, d])
     assert lanes == {"a": 0, "b": 1, "c": 0}
     assert stretch_lanes([d]) == {}
+
+
+def test_notes_kept_beyond_the_ends_are_not_drawn(store_with_model, qgis_app, make_dock):
+    """After a line move a note may lie beyond the profile (it keeps its real place): the
+    section and plates draw only the part on the profile, nothing raises, and the note is
+    still listed in Field Notes… (and on the map), where it can be edited or deleted."""
+    from groundwork_geophysics.core.context import ContextItems
+    from groundwork_geophysics.core.field_notes import FieldNote
+    st, p, _ = store_with_model                         # 50 m
+    for note in (FieldNote("past", p.id, 80.0, None, "well"),
+                 FieldNote("before", p.id, -20.0, -5.0, "track"),
+                 FieldNote("over", p.id, 40.0, 70.0, "fence"),
+                 FieldNote("inside", p.id, 10.0, None, "gate")):
+        st.save_field_note(note)
+    dock = make_dock(st)
+    dock.provider.context_source = lambda profile: ContextItems()
+    dock.open_profile(p.id)
+    shown = {n.id: (n.s_from, n.s_to) for n in dock.provider.context(p.id).field_notes}
+    assert shown == {"over": (40.0, 50.0), "inside": (10.0, None)}
+    dock.canvas.refresh()
+    qgis_app.processEvents()
+    assert not dock.canvas.grab().isNull()             # drawn without raising
+    stored = {n.id: (n.s_from, n.s_to) for n in st.field_notes(p.id)}
+    assert stored["past"] == (80.0, None) and stored["over"] == (40.0, 70.0)
+    assert len(stored) == 4                             # all listed in Field Notes…
+
+
+def test_editing_a_note_beyond_the_profile_keeps_its_place(store_with_model, qgis_app):
+    from dataclasses import replace
+
+    from groundwork_geophysics.core.field_notes import FieldNote
+    from groundwork_geophysics.ui.field_notes_dialog import save_note
+    st, p, _ = store_with_model
+    st.save_field_note(FieldNote("past", p.id, 80.0, None, "well"))
+    [note] = st.field_notes(p.id)
+    save_note(st, replace(note, text="well, filled"))
+    [note] = st.field_notes(p.id)
+    assert (note.s_from, note.text) == (80.0, "well, filled")
+
+
+def test_the_plate_notes_leave_out_notes_beyond_the_profile(store_with_model):
+    from types import SimpleNamespace
+
+    from groundwork_geophysics.core.field_notes import FieldNote
+    from groundwork_geophysics.plates.build import field_notes_text
+    st, p, _ = store_with_model
+    st.save_field_note(FieldNote("past", p.id, 80.0, None, "well"))
+    st.save_field_note(FieldNote("over", p.id, 40.0, 70.0, "fence"))
+    frame = SimpleNamespace(profile_id=p.id, look=SimpleNamespace(field_notes=True))
+    text = field_notes_text(st, SimpleNamespace(frames=[frame]), {p.id: "P1"})
+    assert "fence" in text and "well" not in text
+    assert "40–50 m" in text                           # the part on the profile, as drawn
+
+
+def test_the_note_list_says_which_notes_lie_beyond_the_line(store_with_model, qgis_app):
+    from groundwork_geophysics.core.field_notes import FieldNote
+    from groundwork_geophysics.ui.field_notes_dialog import BEYOND_TEXT, FieldNotesDialog
+    st, p, _ = store_with_model                         # 50 m
+    st.save_field_note(FieldNote("past", p.id, 80.0, None, "well"))
+    st.save_field_note(FieldNote("over", p.id, 40.0, 70.0, "fence"))
+    dlg = FieldNotesDialog(st, p.id, lambda: None)
+    try:
+        rows = {dlg.table.item(r, 4).text(): r for r in range(dlg.table.rowCount())}
+        past = next(t for t in rows if t.startswith("well"))
+        assert past == "well " + BEYOND_TEXT
+        assert dlg.table.item(rows[past], 0).toolTip() == BEYOND_TEXT.strip("()")
+        assert "fence" in rows and BEYOND_TEXT not in [t for t in rows if "fence" in t][0]
+    finally:
+        dlg.deleteLater()
+

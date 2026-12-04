@@ -1,0 +1,26 @@
+{
+ "line": "L5NS0604",
+ "n_readings": 1191,
+ "n_after_outliers": 1186,
+ "n_kept": 1186,
+ "first_pass_relrms_percent": 3.12,
+ "relrms_percent": 3.12,
+ "chi2": 0.46,
+ "n_cells": 4401,
+ "n_cells_written": 2686,
+ "reach_m": 93.9,
+ "rho_min": 3.43,
+ "rho_max": 26.33,
+ "geometric_factor_agreement": 0.9976,
+ "pygimli": "1.6.1",
+ "error": 0.03,
+ "invert": {
+  "lam": 20.0,
+  "zWeight": 0.5
+ },
+ "mesh": {
+  "paraDepth": 120.0,
+  "paraMaxCellSize": 60.0,
+  "quality": 33.5
+ }
+}

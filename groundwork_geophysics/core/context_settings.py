@@ -10,7 +10,7 @@ import math
 import re
 from dataclasses import asdict, dataclass, field, fields
 
-VERSION = 4
+VERSION = 5
 MAX_DISTANCE = 1e6                                     # metres; the dialog's spin boxes allow the same
 
 
@@ -53,6 +53,13 @@ def curve_key(layer_id: str, field_name: str) -> str:
 #: allowed ranges of the section options; values outside fall back to the default
 COLUMN_PX_RANGE = (6, 80)
 OPACITY_RANGE = (0.1, 1.0)
+TRACK_PX_RANGE = (20, 200)              # a curve track beside a column on the section
+#: what a column's label can say, in this order; an entry's ``labels`` holds the chosen ones
+LABEL_PARTS = ("name", "elevation", "distance")
+
+
+def _name_only() -> list:
+    return ["name"]
 
 
 @dataclass
@@ -72,6 +79,8 @@ class BoreholeSetting:
     opacity: float = 1.0
     layer_text: bool = False
     section_curves: list = field(default_factory=list)  # [curve_key]
+    labels: list = field(default_factory=_name_only)    # of LABEL_PARTS; [] = no label
+    track_px: int = 30
 
 
 @dataclass
@@ -84,6 +93,58 @@ class BandSetting:
 
 
 @dataclass
+class SoundingSetting:
+    """A point layer of soundings (TEM, VES) and its table of layers, linked by id."""
+    layer_id: str
+    id_field: str = ""
+    name_field: str = ""
+    elevation_field: str = ""
+    doi_field: str = ""
+    residual_field: str = ""
+    log_layer_id: str = ""
+    log_id_field: str = ""
+    top_field: str = ""
+    bottom_field: str = ""
+    value_field: str = ""
+    method: str = ""                  # "tem", "ves" or typed text
+    distance: float = 25.0            # search distance from the line, metres
+    column_px: int = 16
+    opacity: float = 1.0
+    layer_text: bool = False
+    colour: str = "section"           # "section", "style" or "own"
+    draw_to: str = "doi"              # "doi", "auto" or "depth"
+    draw_depth: float = 0.0           # metres, for draw_to == "depth"
+    curve: bool = False               # the resistivity step curve drawn on the section
+    labels: list = field(default_factory=_name_only)    # of LABEL_PARTS; [] = no label
+    track_px: int = 30
+    #: colour == "own": the columns' own colour scale (a ``ColorScale`` as a dict); None
+    #: until the user sets one (the default resistivity scale over the values draws)
+    scale: dict | None = None
+
+
+def own_scale(setting):
+    """The entry's own ``ColorScale``, or None (none set, or the stored one is unusable)."""
+    from .colors import ColorScale
+    data = getattr(setting, "scale", None)
+    if not isinstance(data, dict):
+        return None
+    try:
+        return ColorScale(**data)
+    except (TypeError, ValueError):
+        return None
+
+
+def sounding_curve_key(setting: SoundingSetting) -> str:
+    """The key of a sounding entry's resistivity curve in styles and section options."""
+    return curve_key(setting.log_layer_id, setting.value_field)
+
+
+#: the allowed values of a sounding entry's choice fields; another value falls back
+_SOUNDING_CHOICES = {"colour": ("section", "style", "own"), "draw_to": ("doi", "auto", "depth")}
+_SOUNDING_RANGES = {"distance": (0.0, MAX_DISTANCE), "draw_depth": (0.0, math.inf)}
+
+
+@dataclass
 class ContextSettings:
     line_layers: list = field(default_factory=list)
     point_layers: list = field(default_factory=list)
@@ -93,6 +154,7 @@ class ContextSettings:
     buffer: float = 25.0
     near_miss: float = 10.0
     dem_tolerance: float = 1.0
+    soundings: list = field(default_factory=list)      # [SoundingSetting]
 
     def shown_bands(self) -> list:
         return [b for b in self.bands if b.shown]
@@ -131,6 +193,7 @@ class ContextSettings:
         else:                                           # v3: one band
             legacy_band = _item(data.get("band"), BandSetting)
             out.bands = [legacy_band] if legacy_band is not None else []
+        out.soundings = _items(data.get("soundings"), SoundingSetting)   # none before v5
         dem = data.get("dem_layer_id")
         out.dem_layer_id = dem if isinstance(dem, str) else ""
         for name in ("buffer", "near_miss", "dem_tolerance"):
@@ -153,6 +216,14 @@ def _item(data, kind):
             if value is None or isinstance(value, bool):
                 kwargs[f.name] = value
             continue
+        if kind is SoundingSetting and f.name in _SOUNDING_CHOICES:
+            if value in _SOUNDING_CHOICES[f.name]:
+                kwargs[f.name] = value
+            continue
+        if kind is SoundingSetting and f.name in _SOUNDING_RANGES:
+            if _number_in(value, _SOUNDING_RANGES[f.name]):
+                kwargs[f.name] = float(value)
+            continue
         if f.name == "colour":
             if isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value):
                 kwargs[f.name] = value
@@ -160,6 +231,18 @@ def _item(data, kind):
         if f.name == "column_px":
             if _number_in(value, COLUMN_PX_RANGE):
                 kwargs[f.name] = int(value)
+            continue
+        if f.name == "track_px":
+            if _number_in(value, TRACK_PX_RANGE):
+                kwargs[f.name] = int(value)
+            continue
+        if f.name == "labels":                          # absent (older project): the name
+            if isinstance(value, list):
+                kwargs[f.name] = [k for k in LABEL_PARTS if k in value]
+            continue
+        if f.name == "scale":
+            if isinstance(value, dict):
+                kwargs[f.name] = value                  # checked when used (``own_scale``)
             continue
         if f.name == "opacity":
             if _number_in(value, OPACITY_RANGE):

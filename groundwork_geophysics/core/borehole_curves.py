@@ -23,6 +23,7 @@ class CurveStyle:
     log: bool = False
     vmin: float | None = None     # None: the data range of the boreholes in view
     vmax: float | None = None
+    caption: bool = True          # the curve's name and unit above its track
 
 
 def _usable(values: np.ndarray, log: bool) -> np.ndarray:

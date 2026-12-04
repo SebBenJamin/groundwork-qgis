@@ -79,3 +79,30 @@ def test_radargram_type():
     assert method_of(["gpr_section"]) == "gpr" and method_of(["gpr_section", "refl_section"]) == "ert"
     with pytest.raises(ValueError):
         model_kind("magnetics")
+
+
+def test_sounding_fill_type():
+    from groundwork_geophysics.core.dataset_types import FILL_KIND, is_fill_kind, is_trace_kind
+    t = TYPES[FILL_KIND]
+    assert FILL_KIND == "sounding_fill"
+    assert (t.method, t.shows, t.quantity, t.unit, t.log) == ("Soundings", "fill", "resistivity",
+                                                              "ohm.m", True)
+    assert type_label(FILL_KIND) == "Soundings fill"
+    assert is_fill_kind(FILL_KIND) and not is_fill_kind("ert_model")
+    assert not is_trace_kind(FILL_KIND)
+    from groundwork_geophysics.core.dataset_types import method_of
+    for kind, method in (("srt_model", "srt"), ("refl_section", "refl"), ("gpr_section", "gpr")):
+        assert method_of([kind, FILL_KIND]) == method      # a fill keeps the method's words
+    assert method_of([FILL_KIND]) == "ert"
+
+
+def test_soundings_methods_on_a_station_set():
+    """A profile made from soundings carries "tem" / "ves" on its station set: its stations
+    are soundings, and the profile's method is the set's (not offered in New Profile)."""
+    from groundwork_geophysics.core.dataset_types import METHODS, method_of
+    from groundwork_geophysics.core.layout import kind_text
+    for code in ("tem", "ves"):
+        assert station_words(code) == ("sounding", "soundings")
+        assert method_of([], [code]) == code and method_of(["ert_model"], [code]) == code
+        assert kind_text("spacing", code, "5") == "soundings from a spacing of 5 m"
+        assert code not in {c for _label, c in METHODS}

@@ -689,3 +689,88 @@ def test_grid_cell_note_says_when_a_coarser_cell_is_used(qgis_app, store_with_mo
     assert not dlg.cell_note.isHidden()
     dlg.auto_cell.setChecked(True)                  # the automatic cell: no note
     assert dlg.cell_note.isHidden()
+
+
+def _fill_display_layer(fill=True, coverage=True):
+    from groundwork_geophysics.core.dataset_types import FILL_KIND
+    from groundwork_geophysics.core.model import Dataset
+    from groundwork_geophysics.core.soundings import FillColumn, fill_mesh
+    from groundwork_geophysics.section.data import LayerStyle, SectionLayer
+    cols = [FillColumn(s, 0.0, 100.0, np.array([0.0, 4.0]), np.array([10.0, 100.0]), 10.0,
+                       6.0 if coverage else None) for s in (0.0, 10.0, 20.0)]
+    kind = FILL_KIND if fill else "ert_model"
+    d = Dataset("f1", "p1", "", kind, "", 0.0, "", "soundings_fill", {"layer_id": "pts"}, {},
+                name="TEM soundings, filled")
+    return SectionLayer(d, fill_mesh(cols, None), LayerStyle(), None)
+
+
+def test_a_fill_has_its_gap_row_with_auto_as_the_empty_state(qgis_app, store_with_model):
+    from groundwork_geophysics.section.scale_dialog import DisplayDialog
+    dlg = DisplayDialog(None, _fill_display_layer())
+    dlg.show()
+    try:
+        spin = dlg.gap_spin
+        assert spin.isVisibleTo(dlg) and spin.suffix() == " m"
+        assert spin.text() == "Auto" and spin.specialValueText() == "Auto"
+        assert "three times the usual distance between the soundings" in spin.toolTip()
+        assert dlg.style().fill_gap is None
+        spin.setValue(12.5)
+        assert dlg.style().fill_gap == 12.5
+        spin.setValue(0.004)                    # never below a centimetre: a gap of 0 is Auto
+        assert dlg.style().fill_gap is None
+        spin.setValue(12.5)
+        spin.clear()                            # the clear button: back to Auto
+        assert spin.value() == spin.clearValue() == 0.0 and dlg.style().fill_gap is None
+        assert spin.text() == "Auto"
+        cells = dlg.mode_combo.itemText(dlg.mode_combo.findData("cells"))
+        assert cells == "Cells"
+        assert dlg.fade_check.text() == "Fade below the depth of investigation"
+        assert dlg.coverage_group.isEnabled() and not dlg.threshold_spin.isVisibleTo(dlg)
+    finally:
+        dlg.close()
+    _prov, layer = _layer(store_with_model)
+    model = DisplayDialog(None, layer)
+    model.show()
+    try:
+        assert not model.gap_spin.isVisibleTo(model)
+        assert model.fade_check.text() == "Fade where coverage is low"
+        cells = model.mode_combo.itemText(model.mode_combo.findData("cells"))
+        assert cells == "Cells (as inverted)"
+        assert model.style().fill_gap is None
+    finally:
+        model.close()
+
+
+def test_a_fill_without_a_doi_says_why_it_cannot_fade(qgis_app):
+    from groundwork_geophysics.section.scale_dialog import DisplayDialog
+    dlg = DisplayDialog(None, _fill_display_layer(coverage=False))
+    assert not dlg.coverage_group.isEnabled()
+    assert dlg.coverage_group.toolTip() == ("These soundings have no depth of investigation "
+                                            "(DOI)")
+
+
+def test_a_fill_dialog_fits_a_laptop_screen(qgis_app):
+    from groundwork_geophysics.section.scale_dialog import DisplayDialog
+    dlg = DisplayDialog(None, _fill_display_layer())
+    dlg.show()
+    qgis_app.processEvents()
+    assert dlg.height() <= 580
+    dlg.close()
+
+
+def test_a_fill_reads_linear_and_shows_its_doi_switch_before_the_contours(qgis_app):
+    from groundwork_geophysics.section.scale_dialog import DisplayDialog
+    dlg = DisplayDialog(None, _fill_display_layer())
+    try:
+        assert dlg.method_combo.itemText(dlg.method_combo.findData("linear")) == "Linear"
+        column = dlg._page.layout()
+        order = [column.itemAt(i).widget() for i in range(column.count())]
+        assert order.index(dlg.coverage_group) < order.index(dlg.contours_group)
+    finally:
+        dlg.close()
+    model = DisplayDialog(None, _fill_display_layer(fill=False))
+    try:
+        assert model.method_combo.itemText(model.method_combo.findData("linear")) == \
+            "Linear (mesh)"
+    finally:
+        model.close()

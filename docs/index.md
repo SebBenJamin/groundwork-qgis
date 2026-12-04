@@ -13,9 +13,10 @@ sections and ground-penetrating radar (GPR).
 
 ## Get started
 
-1. **Install** QGIS 4.2 or newer.
+1. **Install** QGIS 4.2 or newer (QGIS 3 is not supported).
 2. **Download** `groundwork_geophysics-<version>.zip` from the
-   [latest release](https://github.com/SebBenJamin/groundwork-qgis/releases/latest).
+   [latest release](https://github.com/SebBenJamin/groundwork-qgis/releases/latest), under
+   **Assets** (not “Source code (zip)”).
 3. In QGIS choose **Plugins → Manage and Install Plugins… → Install from ZIP**, pick the zip
    and click **Install Plugin**. A **Groundwork** menu appears.
    (German QGIS: **Erweiterungen → Erweiterungen verwalten und installieren… → Aus ZIP
@@ -30,6 +31,7 @@ sections and ground-penetrating radar (GPR).
 | Erfurt | Real: seven ERT lines and 56 cores from Erfurt (Thuringia) | `erfurt_project.qgz` |
 | Calhoun | Real: four crossing seismic refraction lines (Vp) from the Calhoun Critical Zone Observatory (South Carolina, USA) | `calhoun_project.qgz` |
 | Vaud | Real: two crossing seismic reflection lines (stacks) from swisstopo, canton of Vaud (Switzerland) | `vaud_project.qgz` |
+| Edwards | Real: 23 TEM soundings and four ERT lines of the U.S. Geological Survey at Edwards Air Force Research Laboratory (California, USA) | `edwards_project.qgz` |
 | Synthetic | Made up: three ERT formats, boreholes and geology | `demo_project.qgz` |
 
 The background maps and the Gülpe geology maps load from the internet. Opening a demo writes

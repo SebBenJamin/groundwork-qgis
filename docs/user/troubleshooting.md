@@ -2,6 +2,12 @@
 
 What to do when something doesn't look right.
 
+## When the plugin does not load
+
+| What you see | Usual cause | Fix |
+|---|---|---|
+| "Couldn't load plugin 'groundwork-qgis-…'" with "No module named 'groundwork-qgis-0'" | The release's “Source code (zip)” was installed, not the plugin zip; or QGIS is older than 4.2 | Uninstall that entry (or delete the `groundwork-qgis-…` folder in your QGIS profile's `python/plugins`), then install `groundwork_geophysics-<version>.zip` from the release's **Assets**. Groundwork needs QGIS 4.2 or newer |
+
 ## When the section panel is empty
 
 | What you see | Usual cause | Fix |
@@ -85,9 +91,9 @@ so is everything above the ground line in a section corrected to the ground. To 
 
 ## Local sections (no heights)
 
-A profile without any heights (no station heights, no DEM, a depth model) is drawn as a local
-section, in depth below its surface. Until it has a [reference height](howto/reference-height.md),
-it has no DEM line, no boreholes, no ties with other profiles, no interpretation export and no
+A profile without any heights (no station heights, no DEM, a depth model, no soundings with
+elevations near it) is drawn as a local section, in depth below its surface. Until it has a [reference height](howto/reference-height.md),
+it has no DEM line, no boreholes (soundings do show: they hang from the flat line), no ties with other profiles, no interpretation export and no
 3D view. **Reference Height…** next to **Topography** lifts it to real heights with one height
 at one place.
 
@@ -104,6 +110,29 @@ at one place.
 | Red triangle at the top | Elevation column and DEM disagree by more than the tolerance | Check which one is right; hover the top to see both numbers |
 | "No height" in the viewer | No elevation, no DEM, no surface line at that point | Fill in the elevation, or choose a DEM in **Context Layers…** |
 | No curves in the viewer | No curve table set up, or its IDs don't match | **Context Layers… → Add Curve Table**; compare IDs |
+
+## When soundings don't show
+
+| What you see | Usual cause | Fix |
+|---|---|---|
+| No sounding column on any section | The project has no profile near the soundings (the import's result says so) | Make one with **New Profile…**, or tick **Make a profile for each line in the files** at import |
+| No sounding columns on the section | The soundings lie farther from the line than the entry's **Search distance for these soundings** | Raise it in **Context Layers… → Soundings** |
+| No sounding columns on the section | The positions were read in the wrong coordinate system (the chooser under **Positions** shows only when the files name none): the points lie far away on the map | Remove the entry (**Remove**) and its two layers, then import again and choose the right coordinate system. Importing again without removing makes a second set |
+| Fewer soundings than files | Soundings without a position, with a problem in their layers, without a matching point or with more than one, or left out as repeats, were left out | Read the import's result in the message bar; give them a point in your point layer, check the file, or untick the repeats box and import them |
+| *No point: left out* in Import Soundings | The point layer has no point with that name | Correct the name in the point layer, or choose the point in the **Point** column |
+| *Several points fit: choose one* in Import Soundings | Two points of the layer have that name | Choose the right one in the **Point** column; each is listed with its coordinates |
+| A sounding on the map, but no column | Its layer table has no rows for its id, or the entry's layer fields point at the wrong fields | Check the fields under **Layer table** in the entry |
+| One sounding missing on one profile | Hidden in this section | Right-click the section → **Show Hidden Soundings (n)** |
+| Columns as thin as lines, or a band without outlines | Many soundings close together: each column reaches at most half-way to its neighbours | Zoom in; the mouse names each sounding. The line under the section counts the soundings that have no pixel of their own |
+| Two narrow columns in one frame | Two soundings a few centimetres apart (a repeat, or two soundings at one place): each is its own half column | As intended; zoom in to see each, or hide one with **Hide in Section** |
+| No **Fill Between Soundings** button, and the column menu entry greyed | Fewer than two soundings of the set are shown on this profile | Raise the search distance, or show hidden soundings |
+| **Fill Between Soundings** is ticked in the column menu | The fill is shown; the entry hides and shows it | Untick it to hide the fill; remove it with **Remove from profile…** in the **Layers** list |
+| The fill says it is empty | Fewer than two soundings of the set are on this profile, or its soundings could not be read (a renamed field, a layer that will not open: see the message log) | Raise the search distance, show hidden soundings, or check the entry's fields |
+| Columns look like the fill around them | With **Scale of the section** a column takes the fill's colours, and the fill is made from it | Choose **QGIS style** under **Colours** in the entry |
+| Columns pale and all alike | No resistivity model or fill shown, so the layer table's style is used, and its classes do not suit the values | **Soundings Style…**: set the classes over the range you want; or add a model or **Fill Between Soundings**, whose colour scale the columns then take |
+| Real heights without a DEM | The soundings near the profile carry elevations; the line under the section says how many give the ground line | Add stations with heights or a DEM, or empty the entry's **Ground elevation field** |
+| The section went back to depth below a flat line | The soundings with elevations were removed, moved out of the search distance, or their elevation field emptied | Put them back, or give the profile a [reference height](howto/reference-height.md) |
+| *The ground line changed since this interpretation was drawn* | The ground under the interpretation changed (a corrected elevation, a new import, another DEM) | Choose **Follow the New Ground Line** or **Keep Elevations** in the **Interpretation** menu ([how](howto/interpretation.md#when-the-ground-line-changes)) |
 
 ## In the 3D view
 

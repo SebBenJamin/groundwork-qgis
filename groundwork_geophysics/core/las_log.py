@@ -9,6 +9,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .names import longest_prefix, name_index, plain_name
+
 #: depth index mnemonics, and metres per unit
 DEPTH_MNEMONICS = ("DEPT", "DEPTH", "DEP", "MD", "TVD")
 _TO_METRES = {"": 1.0, "M": 1.0, "METRE": 1.0, "METRES": 1.0, "METER": 1.0, "METERS": 1.0,
@@ -136,25 +138,15 @@ def read_las_log(path) -> LasLog:
                   path=str(path))
 
 
-def _norm(text: str) -> str:
-    return re.sub(r"[^0-9A-Z]", "", str(text).upper())
-
-
 def guess_borehole(log: LasLog, stem: str, ids) -> str | None:
     """The borehole id ``log`` belongs to: its well name or UWI equal to an id (ignoring
     case, spaces and punctuation), else the id the file name starts with (the longest); only
     a unique hit counts."""
-    by_norm: dict[str, list[str]] = {}
-    for i in ids:
-        by_norm.setdefault(_norm(i), []).append(str(i))
+    ids = [str(i) for i in ids]
+    index = name_index(ids)
     for name in (log.well, log.uwi):
-        hits = by_norm.get(_norm(name)) if _norm(name) else None
+        hits = index.get(plain_name(name)) if plain_name(name) else None
         if hits and len(hits) == 1:
-            return hits[0]
-    s = _norm(stem)
-    prefixes = [k for k in by_norm if k and s.startswith(k)]
-    if not prefixes:
-        return None
-    longest = max(len(k) for k in prefixes)
-    best = [i for k in prefixes if len(k) == longest for i in by_norm[k]]
-    return best[0] if len(best) == 1 else None
+            return ids[hits[0]]
+    best = longest_prefix(stem, index)
+    return ids[best[0]] if len(best) == 1 else None

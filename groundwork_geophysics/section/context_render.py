@@ -93,11 +93,16 @@ def band_offsets(rc, level: int = 0) -> tuple[float, float]:
     return band_offsets_px(mm(rc, 1.0), level)
 
 
-def band_offsets_px(px_per_mm: float, level: int = 0) -> tuple[float, float]:
-    """``band_offsets`` for ``px_per_mm`` device pixels per millimetre."""
+def station_marks_px(px_per_mm: float) -> float:
+    """Device pixels above the surface the station triangles and their numbers take."""
     half = max(3.0, px_per_mm)
     number = max(10, round(px_per_mm * 3.0))
-    near = 2 * half + 1.6 * number + px_per_mm * BAND_GAP + level * px_per_mm * (
+    return 2 * half + 1.6 * number
+
+
+def band_offsets_px(px_per_mm: float, level: int = 0) -> tuple[float, float]:
+    """``band_offsets`` for ``px_per_mm`` device pixels per millimetre."""
+    near = station_marks_px(px_per_mm) + px_per_mm * BAND_GAP + level * px_per_mm * (
         BAND_THICKNESS + STRIP_GAP)
     return near, near + px_per_mm * BAND_THICKNESS
 
@@ -230,7 +235,13 @@ class Label:
 def plan_labels(painter, rc, wt, items, surface) -> dict:
     """Place every crossing, tie, borehole and point label in rows above the band, centred
     on its chainage; a label that would overlap one in its row goes one row higher (up to
-    ``LABEL_ROWS``). Keyed by ``id()`` of the item."""
+    ``LABEL_ROWS``). Keyed by ``id()`` of the item. Every sounding has its own name; a
+    name that, centred on its column, would reach over a neighbouring sounding's column is
+    left out (a towed line: the readout names them). With the painter clipped to the plot,
+    a label whose row would reach over the top is left out; a sounding's name is drawn
+    only inside the frame: one that would reach over a side is left out, one whose first
+    row would reach over the top comes down under the frame while it stays clear of the
+    station marks (no band or note lanes). Other labels are planned as before."""
     if surface is None or len(surface[0]) < 1:
         return {}
     set_label_font(painter, rc)
@@ -242,9 +253,16 @@ def plan_labels(painter, rc, wt, items, surface) -> dict:
         if c.kind != "profile":                        # drawn as a tie
             specs.append((c, c.s, c.label, c.rgb))
     specs += [(t, t.s, tie_label(t), TIE_COLOUR) for t in items.ties]
+    gaps = _sounding_gaps_px(wt, items)
+    from .context_render_points import column_px
     for p in items.points:
-        text = (f"{p.label} {offset_text(p.offset)}".strip()
-                if p.kind == "borehole" and p.log else p.label)
+        text = point_label(items, p, surface)
+        gap = gaps.get(id(p)) if p.kind == "sounding" else None
+        # centred on its column, half the name must stay off the nearest neighbour's
+        # column, which reaches at most half-way to it
+        if gap is not None and (fm.horizontalAdvance(text) + 4) / 2 + 2 > \
+                gap - min(column_px(rc, items, p) / 2, gap / 2):
+            continue                    # columns denser than their labels: the names go
         specs.append((p, p.s, text, (0, 0, 0)))
     from ..core.field_notes import note_range
     from .field_notes_render import DEFAULT_LOOK, label_text
@@ -266,7 +284,12 @@ def plan_labels(painter, rc, wt, items, surface) -> dict:
     out = {}
     # the visible plot's top (the panel and plates clip to it): a label above it is left
     # out rather than cut off
-    top = painter.clipBoundingRect().top() if painter.hasClipping() else None
+    clip = painter.clipBoundingRect() if painter.hasClipping() else None
+    top = clip.top() if clip is not None else None
+    # a sounding's name, without a band or note lanes, may come down to the station marks
+    # when its first row would reach over the top of the frame
+    marks = station_marks_px(mm(rc, 1.0)) + 1.0
+    from ..core.context import ProjectedPoint
     # rows follow the ground under each label, so over a dip two different rows can meet:
     # every candidate row is checked against the rectangles already placed
     placed: list[tuple[float, float, float, float]] = []
@@ -274,21 +297,68 @@ def plan_labels(painter, rc, wt, items, surface) -> dict:
     for i in order:
         item, s, text, rgb = specs[i]
         x0, x1 = spans[i][0], spans[i][1]
-        base = surface_y(wt, surface, s) - far - mm(rc, 1.0) - lanes
+        sounding = isinstance(item, ProjectedPoint) and item.kind == "sounding"
+        if sounding and clip is not None:
+            half = (fm.horizontalAdvance(text) + 4) / 2   # the drawn backing (draw_label)
+            if xs[i] - half < clip.left() or xs[i] + half > clip.right():
+                continue                                # a sounding's name is never cut
+        ground = surface_y(wt, surface, s)
+        base = ground - far - mm(rc, 1.0) - lanes
         for row in range(LABEL_ROWS):
             y = base - row * h
+            last = False
             if top is not None and y - h < top:
-                break                                   # higher rows are further out of view
+                if not sounding:
+                    break                               # higher rows are further out of view
+                # a sounding's name comes down under the frame, clear of the station marks
+                y, last = top + h, True
+                if y > (base if items.band or lanes else ground - marks):
+                    break
             if all(x1 <= a0 or x0 >= a1 or y <= b0 or y - h >= b1
                    for a0, b0, a1, b1 in placed):
                 placed.append((x0, y - h, x1, y))
                 out[id(item)] = Label(xs[i], y, text, rgb)
                 break                                   # no room in any row: left out
+            if last:
+                break
     return out
 
 
+LABEL_JOIN = " · "
+
+
+def point_label(items, p, surface) -> str:
+    """The one-line label of a point on the section: the parts its entry chose (the
+    viewer's Labels box: name, elevation of its top, distance and offset), joined by
+    ``LABEL_JOIN``. With the name alone a borehole with a log also says its offset, as
+    before; "" when nothing is chosen."""
+    from ..core.context import collar_height, label_lines
+    from .context_render_points import point_labels
+    parts = point_labels(items, p)
+    if p.kind not in ("borehole", "sounding") or tuple(parts) == ("name",):
+        return (f"{p.label} {offset_text(p.offset)}".strip()
+                if p.kind == "borehole" and p.log else p.label)
+    z = None
+    if "elevation" in parts:
+        known = surface is not None and len(surface[0])
+        ground = float(np.interp(p.s, *surface)) if known else None
+        z = collar_height(p.z_top, None, ground)[0]
+    return LABEL_JOIN.join(label_lines(p, parts, z))
+
+
+def _sounding_gaps_px(wt, items) -> dict:
+    """``id(sounding)`` -> pixels to the nearest other sounding of its entry (or None)."""
+    if not any(p.kind == "sounding" for p in items.points):
+        return {}
+    from .sounding_draw import spacing_m
+    px_per_m = abs(wt.map(QPointF(1.0, 0.0)).x() - wt.map(QPointF(0.0, 0.0)).x()) or 1.0
+    return {k: None if v is None else v * px_per_m
+            for k, v in spacing_m(items.points).items()}
+
+
 def _label_priority(item) -> int:
-    """Which labels get a row first: field notes, ties, crossings, boreholes, points."""
+    """Which labels get a row first: field notes, ties, crossings, boreholes, points;
+    soundings last (a dense line's labels are the first left out)."""
     from ..core.context import Crossing, ProjectedPoint
     from ..core.field_notes import FieldNote
     from ..core.ties import Tie
@@ -299,8 +369,8 @@ def _label_priority(item) -> int:
     if isinstance(item, Crossing):
         return 2
     if isinstance(item, ProjectedPoint):
-        return 3 if item.kind == "borehole" else 4
-    return 5
+        return {"borehole": 3, "sounding": 5}.get(item.kind, 4)
+    return 6
 
 
 def place_labels(spans, rows: int) -> list:
@@ -410,16 +480,16 @@ def draw_ties(painter, rc, wt, items, z_range, plan=None, host_layers=()) -> Non
 
 
 def context_z_values(items, topo) -> list[float]:
-    """Elevations the context ``items`` need on the z axis: borehole log bottoms and the
-    drawn tie columns; ``topo`` is the surface a borehole without its own top hangs from.
-    Used by the generator's ``zRange`` and the section panel's "Zoom Full"."""
+    """Elevations the context ``items`` need on the z axis: borehole log and sounding
+    bottoms and the drawn tie columns; ``topo`` is the surface a column without its own
+    top hangs from. Used by the generator's ``zRange`` and the section panel's "Zoom Full"."""
     if items is None:
         return []
     out: list[float] = []
-    from ..core.context import collar_height
+    from ..core.context import collar_height, is_column
     from .borehole_draw import column_depth
     for p in items.points:
-        depth = column_depth(p) if p.kind == "borehole" else 0.0
+        depth = column_depth(p) if is_column(p) else 0.0
         if depth <= 0:
             continue
         surface = float(np.interp(p.s, *topo)) if topo is not None and len(topo[0]) else None
@@ -443,15 +513,15 @@ def draw_labels(painter, rc, items, plan: dict) -> None:
 
 def draw_over_stations(painter, rc, wt, items, stations, heights, surface, z_range,
                        host_layers=()) -> None:
-    """Everything drawn after the stations: DEM, crossings, boreholes, ties, then labels.
-    ``heights`` are the measured station heights; ``host_layers`` the viewed profile's
-    snapshot layers (tie strips use their scale)."""
+    """Everything drawn after the stations: DEM, crossings, boreholes and soundings, ties,
+    then labels. ``heights`` are the measured station heights; ``host_layers`` the viewed
+    profile's snapshot layers (tie strips and sounding columns use their scale)."""
     from .context_render_points import draw_points
 
     plan = plan_labels(painter, rc, wt, items, surface)
     draw_dem(painter, rc, wt, items, stations, heights)
     draw_crossings(painter, rc, wt, items, z_range, plan)
-    draw_points(painter, rc, wt, items, surface)
+    draw_points(painter, rc, wt, items, surface, host_layers)
     draw_ties(painter, rc, wt, items, z_range, plan, host_layers)
     from .field_notes_render import draw_field_notes
     draw_field_notes(painter, rc, wt, items, surface, plan)

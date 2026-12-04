@@ -166,8 +166,55 @@ def test_piece_saves_on_a_local_section_place_nothing(qgis_app, store_with_model
     real = dock.provider._placed
     monkeypatch.setattr(dock.provider, "_placed",
                         lambda *args: calls.append(1) or real(*args))
-    dock.interp._mark_local(p.id)                 # the surface worked out for drawing
-    assert st.profile(p.id).metadata.get("local_pieces") is True and calls == []
-    monkeypatch.setattr(dock.provider, "surface",
-                        lambda pid: pytest.fail("surface asked again"))
-    dock.interp._mark_local(p.id)                 # already marked: returns at once
+    # round 3 (R1): each piece drawn without heights is listed, from the surface worked out
+    # for drawing (no placement per save)
+    ctl = dock.interp
+    ctl.form_factory = lambda f, s, names: f
+    ctl._finished("line", [(5.0, -3.0), (10.0, -3.0)])
+    [piece] = st.pieces(st.current_version().id, p.id)
+    assert st.profile(p.id).metadata.get("local_piece_ids") == [piece.id] and calls == []
+    # each save asks the provider's surface whether it is drawn without heights (R1: the
+    # piece itself is listed, so "already marked" no longer ends it early); the surface
+    # worked out once is reused, so a second save places nothing either
+    ctl._finished("line", [(15.0, -3.0), (20.0, -3.0)])
+    assert len(st.profile(p.id).metadata["local_piece_ids"]) == 2 and calls == []
+
+
+def _soundings_and_a_borehole():
+    """Six soundings (no heights of their own) and a borehole, on a DEM of one sample."""
+    soundings = [ProjectedPoint(5.0 + 6 * i, 1.0, f"S{i + 1}", "sounding", None, entry=0,
+                                bid=f"S{i + 1}", layer_id="L1", tops=np.array([0.0, 2.0]),
+                                values=np.array([10.0, 20.0]), bottom=2.5) for i in range(6)]
+    items = _items()
+    return replace(items, points=sorted([_borehole(), *soundings], key=lambda p: p.s))
+
+
+@pytest.fixture
+def provider_local(store_with_model):
+    st, p, _ = store_with_model
+    _local(st, p)
+    provider = SectionDataProvider(st)
+    provider.context_source = lambda profile: _soundings_and_a_borehole()
+    assert provider.is_local(p.id)
+    return provider, p.id
+
+
+def test_a_section_without_heights_keeps_its_soundings(provider_local):
+    from groundwork_geophysics.section.data import LOCAL_REASON
+    provider_local, pid = provider_local
+    items = provider_local.drawn_context(pid)
+    assert [p.kind for p in items.points] == ["sounding"] * 6      # the borehole is left out
+    assert items.dem is None
+    snap = provider_local.snapshot(pid)
+    assert [p.kind for p in snap.context.points] == ["sounding"] * 6
+    assert snap.local_reason == LOCAL_REASON                       # the borehole and DEM
+    assert provider_local.profiles_showing_soundings([pid]) == {pid}
+    assert provider_local.profiles_showing_boreholes([pid]) == set()
+
+
+def test_soundings_alone_leave_nothing_out_of_a_local_section():
+    from groundwork_geophysics.section.data import without_heights
+    items = _soundings_and_a_borehole()
+    kept, left_out = without_heights(replace(items, dem=None, points=[
+        p for p in items.points if p.kind == "sounding"]))
+    assert len(kept.points) == 6 and not left_out

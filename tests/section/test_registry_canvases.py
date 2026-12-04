@@ -23,7 +23,8 @@ def test_foreign_profile_canvas_follows_registry(qgis_app, store_with_model):
     from qgis.PyQt import sip
 
     from groundwork_geophysics.section.data import SectionDataProvider
-    from groundwork_geophysics.section.profile_source import register_source, unregister_source
+    from groundwork_geophysics.section.profile_source import (clear_sources, register_source,
+                                                              unregister_source)
 
     st, p, _ = store_with_model
     foreign = QgsElevationProfileCanvas()            # stands in for QGIS's Elevation Profile
@@ -52,7 +53,7 @@ def test_foreign_profile_canvas_follows_registry(qgis_app, store_with_model):
         unregister_source(again)
         assert np.isin(addresses(), [addr, addr2]).sum() == 0
     finally:
-        foreign.setSources([])
+        clear_sources(foreign)
         foreign.close()
         foreign.deleteLater()
         qgis_app.processEvents()

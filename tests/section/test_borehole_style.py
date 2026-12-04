@@ -242,3 +242,29 @@ def test_the_curve_style_dialog_starts_from_the_curves_own_colours(project):
     shown = {k: row.style().colour for k, row in dlg.rows.items()}
     assert shown == {k: s.colour for k, s in curve_styles(project, _two_curves()).items()}
     dlg.deleteLater()
+
+
+def test_curve_caption_is_kept_and_a_wrong_value_gives_the_default(project):
+    import json
+
+    from groundwork_geophysics.core.borehole_curves import CurveStyle
+    from groundwork_geophysics.section.borehole_style import (CURVE_STYLES_KEY, STYLE_SCOPE,
+                                                               curve_styles, save_curve_styles)
+    save_curve_styles(project, {"t:gr": CurveStyle(caption=False)})
+    assert curve_styles(project)["t:gr"].caption is False
+    project.writeEntry(STYLE_SCOPE, CURVE_STYLES_KEY,
+                       json.dumps({"t:gr": {"caption": "no"}, "t:old": {"colour": "#112233"}}))
+    styles = curve_styles(project)
+    assert styles["t:gr"].caption is True          # not a yes/no value: the default
+    assert styles["t:old"].caption is True         # saved before the option existed
+
+
+def test_curve_style_dialog_saves_the_name_switch(qgis_app, project):
+    from groundwork_geophysics.section.borehole_style import curve_styles
+    from groundwork_geophysics.ui.curve_style_dialog import CurveStyleDialog
+    dlg = CurveStyleDialog(project, {"t:gr": "gr API"}, lambda: None)
+    row = dlg.rows["t:gr"]
+    assert row.caption.isChecked() and row.caption.toolTip()
+    row.caption.setChecked(False)
+    dlg.accept()
+    assert curve_styles(project)["t:gr"].caption is False

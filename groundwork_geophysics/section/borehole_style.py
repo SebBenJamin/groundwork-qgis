@@ -56,13 +56,17 @@ def _curve_colours(project, n: int) -> list[str]:
 
 def default_curve_styles(settings, project) -> dict:
     """A style per curve of the Context layers ``settings`` (in their order), each in its own
-    colour, its fill the same colour see-through."""
+    colour, its fill the same colour see-through; a sounding entry's resistivity curve
+    after the boreholes' curves, on a logarithmic scale."""
     from ..core.borehole_curves import CurveStyle
-    from ..core.context_settings import curve_key
+    from ..core.context_settings import curve_key, sounding_curve_key
     keys = list(dict.fromkeys(curve_key(t.layer_id, c.field) for b in settings.boreholes
                               for t in b.curve_tables for c in t.curves))
-    return {k: CurveStyle(colour=c, fill_colour=c + FILL_ALPHA_HEX)
-            for k, c in zip(keys, _curve_colours(project, len(keys)))}
+    logs = [k for k in dict.fromkeys(sounding_curve_key(s)
+                                     for s in getattr(settings, "soundings", ()))
+            if k not in keys]
+    return {k: CurveStyle(colour=c, fill_colour=c + FILL_ALPHA_HEX, log=k in logs)
+            for k, c in zip(keys + logs, _curve_colours(project, len(keys) + len(logs)))}
 
 
 def _saved_curve_styles(project) -> dict:
@@ -107,7 +111,8 @@ def _checked_style(data: dict):
         fill=data.get("fill") if data.get("fill") in FILLS else d.fill,
         fill_colour=colour(data.get("fill_colour"), d.fill_colour),
         log=data.get("log") if isinstance(data.get("log"), bool) else d.log,
-        vmin=number(data.get("vmin"), None), vmax=number(data.get("vmax"), None))
+        vmin=number(data.get("vmin"), None), vmax=number(data.get("vmax"), None),
+        caption=data.get("caption") if isinstance(data.get("caption"), bool) else d.caption)
 
 
 def save_curve_styles(project, styles: dict) -> None:

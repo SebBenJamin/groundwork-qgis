@@ -20,10 +20,17 @@ from .view3d_layers import (Choice, auto_borehole_width, auto_station_size, in_3
 
 TITLE = "Show in 3D"
 INTRO = ("Tick what to show in the 3D view and choose how each model stands there: models "
-         "as curtains under their profile, boreholes as columns at their position.")
+         "as curtains under their profile, boreholes and soundings as columns at their "
+         "position.")
 HEADERS = ("Show", "Show As")
 BOREHOLES = "Boreholes"
 BOREHOLES_TIP = "The boreholes this profile's section shows, at their map position"
+SOUNDINGS = "Soundings"
+SOUNDINGS_TIP = ("The soundings this profile's section shows, as resistivity columns at "
+                 "their map position")
+BOTH = "Boreholes and Soundings"
+BOTH_TIP = ("The boreholes and soundings this profile's section shows, at their map "
+            "position")
 LOCAL_TIP = ("This profile has no real heights, so it has no place in 3D. Give it a "
              "reference height in the section panel first.")
 #: (representation, combo text, tooltip)
@@ -75,13 +82,15 @@ class View3dDialog(QDialog):
     """The store's profiles with their models and boreholes; ``choice()`` gives the ticks,
     representations and options. Profiles in ``local`` (no real heights) are listed greyed
     out, saying why; a profile not in ``with_boreholes`` (None: every profile may have
-    some) has no Boreholes entry. ``applied`` is emitted by Apply and by OK (before the
+    some) nor in ``with_soundings`` has no Boreholes entry; one in ``with_soundings`` names
+    its soundings there (one tick for both). ``applied`` is emitted by Apply and by OK (before the
     dialog closes); ``restyle_requested`` by the restyle button."""
 
     applied = pyqtSignal()
     restyle_requested = pyqtSignal()
 
-    def __init__(self, store, choice: Choice, local=(), parent=None, with_boreholes=None):
+    def __init__(self, store, choice: Choice, local=(), parent=None, with_boreholes=None,
+                 with_soundings=()):
         super().__init__(parent)
         self.setWindowTitle(TITLE)
         intro = QLabel(INTRO)
@@ -114,10 +123,13 @@ class View3dDialog(QDialog):
                     self._look_items[d.id] = item
             # a section without boreholes has no entry for them (a greyed one would leave the
             # profile's own tick half-set for good)
-            if with_boreholes is None or profile.id in with_boreholes:
-                child = self._child(top, BOREHOLES, "boreholes", profile.id,
+            boreholes = with_boreholes is None or profile.id in with_boreholes
+            if boreholes or profile.id in with_soundings:
+                text, tip = ((BOREHOLES, BOREHOLES_TIP) if profile.id not in with_soundings
+                             else (BOTH, BOTH_TIP) if boreholes else (SOUNDINGS, SOUNDINGS_TIP))
+                child = self._child(top, text, "boreholes", profile.id,
                                     profile.id in choice.boreholes)
-                child.setToolTip(0, BOREHOLES_TIP)
+                child.setToolTip(0, tip)
             top.setExpanded(True)
             if profile.id in local:
                 top.setDisabled(True)

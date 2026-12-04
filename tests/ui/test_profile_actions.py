@@ -68,7 +68,7 @@ def test_move_message_lists_what_moves():
     from groundwork_geophysics.ui.profile_actions import move_message
     text = move_message("P1", {"stations": 5, "pieces": 3, "notes": 1})
     assert text == ("Move the line of profile “P1” to the surveyed points? Moved with it: "
-                    "3 interpretation piece(s), 1 field note(s). Delivered interpretation "
+                    "3 interpretation pieces, 1 field note. Delivered interpretation "
                     "versions keep their old positions.")
 
 
@@ -105,3 +105,22 @@ def test_plate_frame_of_deleted_profile(plugin, monkeypatch):
     assert layout.itemById("wb_frame_1").sources() == []
     create_or_update_plate(QgsProject.instance(), st, plug.provider, plate)
     assert "not found" in layout.itemById("wb_placeholder_1").text()
+
+
+def test_move_message_says_what_lies_beyond_the_new_line():
+    from groundwork_geophysics.ui.profile_actions import move_message
+    text = move_message("P1", {"pieces": 5, "notes": 4, "removed": 2, "cut": 1,
+                               "notes_beyond": 2})
+    assert text == ("Move the line of profile “P1” to the surveyed points? Moved with it: "
+                    "3 interpretation pieces, 4 field notes.\n\n"
+                    "2 interpretation pieces do not lie along the new line and will be "
+                    "deleted; 1 piece reaches past the new line and will be cut to it.\n\n"
+                    "2 field notes lie beyond the new line; they are kept and not shown on "
+                    "this profile.\n\nDelivered interpretation versions keep their old "
+                    "positions.")
+    one = move_message("P1", {"pieces": 1, "notes": 1, "notes_beyond": 1})
+    assert one == ("Move the line of profile “P1” to the surveyed points? Moved with it: "
+                   "1 interpretation piece, 1 field note.\n\n1 field note lies beyond the "
+                   "new line; it is kept and not shown on this profile.\n\nDelivered "
+                   "interpretation versions keep their old positions.")
+    assert "placed at" not in text + one and "shortened" not in text + one

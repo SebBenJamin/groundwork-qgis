@@ -4,7 +4,7 @@ provenance a plate prints. Only what is known is printed; nothing is invented.""
 from __future__ import annotations
 
 import math
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from .dataset_types import TYPES, is_radar_kind, is_trace_kind, type_label
 
@@ -134,6 +134,30 @@ def traces_text(d) -> str:
     if isinstance(step, (int, float)) and step > 0:
         text += f", {fmt_trim(step, 3)} m" if depth else f", {fmt_trim(step * 1000.0, 3)} ms"
     return text
+
+
+@dataclass(frozen=True)
+class FillFacts:
+    """What a soundings fill is made of on its profile (``SectionDataProvider.fill_facts``)."""
+    layer_id: str           # the soundings' point layer
+    method: str             # "TEM", "VES", the typed text, "Sounding"
+    count: int              # soundings on the profile, not hidden
+    gap: float | None       # metres: neighbours up to this far apart are joined; None:
+    #                         Auto with fewer than two soundings (no spacing to go by)
+    typed: bool             # the gap was typed (else Auto)
+
+
+def fill_lines(set_name: str, facts: FillFacts) -> list[str]:
+    """Dataset Info's lines of a fill: "Soundings · TEM", "12 soundings on this profile",
+    "Gaps filled up to 30 m (Auto)" (left out for Auto with fewer than two soundings)."""
+    from .numbers import fmt_trim
+    n = facts.count
+    lines = [f"{set_name} · {facts.method}" if set_name else facts.method,
+             f"{n} sounding{'' if n == 1 else 's'} on this profile"]
+    if facts.gap is not None:
+        lines.append(f"Gaps filled up to {fmt_trim(facts.gap, 2)} m "
+                     f"({'typed' if facts.typed else 'Auto'})")
+    return lines
 
 
 def provenance_line(profile_name: str, d) -> str:

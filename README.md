@@ -9,10 +9,11 @@ interpretation as ordinary QGIS layers, report plates in the QGIS layout, and al
 standing in QGIS's 3D view.
 
 Today it works with **resistivity (ERT)**, **seismic refraction** (P-wave velocity
-models), processed **seismic reflection sections** from SEG-Y and **ground-penetrating radar
-(GPR)** from GSSI and pulseEKKO files, on the same profiles, next to the same context.
+models), processed **seismic reflection sections** from SEG-Y, **ground-penetrating radar
+(GPR)** from GSSI and pulseEKKO files and **TEM and VES soundings** as resistivity columns,
+on the same profiles, next to the same context.
 
-[![Version 0.17.0](https://img.shields.io/badge/version-0.17.0-2b7bb9)](https://github.com/SebBenJamin/groundwork-qgis/releases/latest)
+[![Version 0.18.0](https://img.shields.io/badge/version-0.18.0-2b7bb9)](https://github.com/SebBenJamin/groundwork-qgis/releases/latest)
 [![QGIS 4.2+](https://img.shields.io/badge/QGIS-4.2%2B-589632?logo=qgis&logoColor=white)](https://qgis.org)
 [![Licence GPL-2.0-or-later](https://img.shields.io/badge/licence-GPL--2.0--or--later-lightgrey)](LICENSE)
 ![Status: experimental](https://img.shields.io/badge/status-experimental-orange)
@@ -30,6 +31,7 @@ included as a demo.*
 | 🗺️ **Map and section, linked** | A section panel under the map. Move the mouse over the section and a cursor follows on the map, and the other way round. |
 | 📥 **Your files as they are** | ERT models from R2/ResIPy, ZondRes2D, pyGIMLi/BERT and VTK, plus measured data and misfit; seismic refraction velocity models from Refrapy and pyGIMLi, faded where no ray reached; processed seismic reflection sections from SEG-Y, in depth; radargrams from GSSI and pulseEKKO files, hung from the ground line. Any other text table works too: say which column is what, as in QGIS's own text import. Files are read where they lie and never changed. |
 | 📍 **On the real electrodes** | Models are placed on the surveyed electrode positions, even when only some were measured, with a report of how well they fit. Sections in local heights get a reference height. |
+| 📶 **TEM and VES soundings** | Imported once from Aarhus Workbench / SPIA, IPI2Win, IX1D or any table, then shown as resistivity columns on every profile nearby, in the borehole viewer and in 3D. Their elevations give a profile its ground line when nothing else does. Fill between them on a profile when you ask. |
 | 🪨 **Context on the section** | Boreholes as lithology columns with log curves, one or more geology (or soil, land use) maps as strips above the ground, a terrain line from a DEM, crossing lines and ties to crossing profiles. All styled through QGIS. |
 | ✏️ **Interpretation as QGIS layers** | Draw lines, polygons and points on the section per profile, with type, name, confidence and note. Undo, frozen versions, 2D and 3D layers, DXF and CSV export. |
 | 📄 **Report plates** | A4 and A3 layouts with stacked sections, colour bars, legends, a mini-map and a title block, exported as vector PDF. Your text edits survive updates. |
@@ -44,9 +46,10 @@ columns. Aerial image: © GDI-Th, dl-de/by-2-0.*
 
 ## Get started
 
-1. **Install** QGIS 4.2 or newer.
-2. **Download** `groundwork_geophysics-0.17.0.zip` from the
-   [latest release](https://github.com/SebBenJamin/groundwork-qgis/releases/latest).
+1. **Install** QGIS 4.2 or newer (QGIS 3 is not supported).
+2. **Download** `groundwork_geophysics-0.18.0.zip` from the
+   [latest release](https://github.com/SebBenJamin/groundwork-qgis/releases/latest), under
+   **Assets** (not “Source code (zip)”).
 3. In QGIS choose **Plugins → Manage and Install Plugins… → Install from ZIP**, pick the zip
    and click **Install Plugin**. A **Groundwork** menu appears.
    (German QGIS: **Erweiterungen → Erweiterungen verwalten und installieren… → Aus ZIP
@@ -61,6 +64,7 @@ columns. Aerial image: © GDI-Th, dl-de/by-2-0.*
 | Erfurt | Real: seven ERT lines and 56 cores from Erfurt (Thuringia) | `erfurt_project.qgz` |
 | Calhoun | Real: four crossing seismic refraction lines (Vp) from the Calhoun Critical Zone Observatory (South Carolina, USA) | `calhoun_project.qgz` |
 | Vaud | Real: two crossing seismic reflection lines (stacks) from swisstopo, canton of Vaud (Switzerland) | `vaud_project.qgz` |
+| Edwards | Real: 23 TEM soundings and four ERT lines of the U.S. Geological Survey at Edwards Air Force Research Laboratory (California, USA) | `edwards_project.qgz` |
 | Synthetic | Made up: three ERT formats, boreholes and geology | `demo_project.qgz` |
 
 The background maps and the Gülpe geology maps load from the internet. Opening a demo writes
@@ -103,6 +107,7 @@ The same pages, in the repository:
   [Placement on the electrodes](docs/user/howto/placement.md) ·
   [Reference height](docs/user/howto/reference-height.md) ·
   [Boreholes and logs](docs/user/howto/boreholes.md) ·
+  [Soundings (TEM and VES)](docs/user/howto/soundings.md) ·
   [Geology, crossing lines and ties](docs/user/howto/context.md) ·
   [Interpretation](docs/user/howto/interpretation.md) ·
   [Field notes](docs/user/howto/field-notes.md) · [Dataset info](docs/user/howto/dataset-info.md) ·
@@ -111,7 +116,7 @@ The same pages, in the repository:
   [Borehole tables](docs/user/formats/borehole-tables.md) ·
   [Plate templates](docs/user/formats/plate-templates.md)
 - [Troubleshooting](docs/user/troubleshooting.md)
-- [What changed in each release](docs/releases/), latest: [0.17.0](docs/releases/0.17.0.md)
+- [What changed in each release](docs/releases/), latest: [0.18.0](docs/releases/0.18.0.md)
 
 Your work is kept in one GeoPackage next to the QGIS project (`<project>_groundwork.gpkg`).
 
@@ -137,7 +142,9 @@ If Groundwork saves you time, you can buy me a coffee:
   (needs the internet for the live layers). The reflection-section pictures of the how-to:
   `scripts/render_reflection_pictures.py`, from the Vaud demo (needs segyio in `.testlibs`).
   The GPR pictures: `scripts/render_gpr_pictures.py`, from a trial project built from the
-  open radar data below (not in the repository; the script says what it needs).
+  open radar data below (not in the repository; the script says what it needs). The soundings
+  pictures: `scripts/render_sounding_pictures.py`, from the USGS Edwards TEM files below
+  (likewise downloaded first).
 - **Working copy in QGIS**: `scripts/dev_install.ps1` links `groundwork_geophysics/` into the
   plugin folder of your QGIS 4 default profile.
 - The scripts expect QGIS 4.2.3 in its default install folder (`C:\Program Files\QGIS 4.2.3`).
@@ -193,6 +200,16 @@ details.
 - Terrain: swissALTI3D (resampled to 10 m and cut to 500 m each side of the lines). Source:
   Federal Office of Topography swisstopo.
 
+**Edwards demo** (`demo_edwards/`)
+- TEM soundings and ERT: Groover, K.D., Ely, C.P., Pappas, K.L., Johnson, C.D., White, E.A.,
+  Fenton, N.C., and Teague, N.F., 2020, Surface geophysics investigations at Edwards Air
+  Force Research Laboratory, Antelope Valley, California, 2018: U.S. Geological Survey data
+  release, https://doi.org/10.5066/P9ZGZTA4. Public domain. The TEM models and the
+  preliminary ERT models are unchanged. Lines 2 and 5 also carry an ERT model re-inverted
+  from the release's raw readings with pyGIMLi; these are not U.S. Geological Survey models.
+- Terrain: USGS 3D Elevation Program 1 m DEM (resampled to 5 m, cut to the survey area),
+  public domain.
+
 **Synthetic demo** (`demo/`)
 - Power line and pylons: © OpenStreetMap contributors, ODbL. Everything else (boreholes,
   geology, terrain, ERT models) is made up for the demo and does not describe the real ground.
@@ -208,6 +225,11 @@ from Grützner, C. et al. (2020): Geophysical survey (GPR, ERT, magnetic) on act
 Slovenia and Italy. PANGAEA, https://doi.org/10.1594/PANGAEA.922902. CC BY 4.0. The
 resistivity models were inverted with pyGIMLi from the authors' readings for these pictures.
 Terrain: lidar DMR1, ARSO (Slovenian Environment Agency).
+
+**Soundings pictures of the documentation** (`docs/images/howto/soundings-*`,
+`context-layers-soundings.png`): TEM soundings at Edwards Air Force Research Laboratory,
+California, U.S. Geological Survey data release, https://doi.org/10.5066/P9ZGZTA4. Public
+domain.
 
 Licences: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/ ·
 Datenlizenz Deutschland Namensnennung 2.0 (dl-de/by-2-0), https://www.govdata.de/dl-de/by-2-0 ·

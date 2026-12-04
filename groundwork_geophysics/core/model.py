@@ -209,6 +209,29 @@ def profile_from_positions(name: str, crs_authid: str, positions: Positions,
                                        names=names)
 
 
+def profile_along(name: str, crs_authid: str, xyz: np.ndarray, names: list[str],
+                  method: str, tolerance: float = 1.0) -> tuple[Profile, StationSet]:
+    """Profile along places measured on a line (soundings): in the order given (a towed
+    line's file follows its track, turns and loops too) unless ordering them along their
+    main direction makes the path shorter (one file per sounding, picked in any order); the
+    line through them simplified so that each lies within ``tolerance`` of it, and a
+    station set on them (numbered in that order) with their heights."""
+    xyz = _as_xyz(xyz)
+    given = np.arange(len(xyz))
+    axis = lines.along_main_direction(xyz[:, :2])
+    order = axis if _path_length(xyz[axis, :2]) < _path_length(xyz[:, :2]) - 1e-6 else given
+    xyz = xyz[order]
+    line = lines.simplified(lines.line_through(xyz[:, :2], rows=order + 1), tolerance)
+    profile = Profile(_new_id(), name, line, crs_authid)
+    return profile, attach_station_set(profile, name, method, xyz,
+                                       names=[names[i] for i in order])
+
+
+def _path_length(xy: np.ndarray) -> float:
+    xy = np.asarray(xy, float)
+    return float(np.hypot(*np.diff(xy, axis=0).T).sum()) if len(xy) > 1 else 0.0
+
+
 def attach_positions(profile: Profile, name: str, method: str, positions: Positions,
                      tolerance: float = 5.0) -> StationSet:
     """Station set from the positions, projected onto ``profile`` (whose line is kept), with

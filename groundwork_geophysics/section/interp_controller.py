@@ -27,6 +27,34 @@ TOOL_HINTS = {
     "note": "Note: click for a note at one place, drag for a stretch",
     "edit": "Edit: click a piece to select it, drag its points, right-click for more",
 }
+#: the ground line changed under the interpretation: the two commands and their words
+FOLLOW_TEXT = "Follow the New Ground Line"
+KEEP_TEXT = "Keep Elevations"
+FOLLOW_TIP = ("Every piece keeps its depth below the ground: the interpretation moves with "
+              "the new ground line")
+KEEP_TIP = "No piece moves: the new ground line becomes the one the interpretation hangs on"
+NO_GROUND_CHANGE_TIP = "The ground line has not changed since this interpretation was drawn"
+GROUND_QUESTION = ("The ground line of this profile changed since its interpretation was drawn "
+                   "(by up to {x} m). Should the interpretation follow the new ground line, or "
+                   "keep its elevations?")
+FOLLOWED = "{n} interpretation pieces moved with the ground line (by up to {x} m)."
+FOLLOWED_ONE = "1 interpretation piece moved with the ground line (by up to {x} m)."
+KEPT = "The interpretation keeps its elevations."
+GROUND_FAILED = "The interpretation could not be saved: {error}. Nothing was changed."
+LAYERS_NOT_REFRESHED = ("The interpretation was saved, but the interpretation layers on the "
+                        "map could not be refreshed: {error}.")
+#: a piece stored at elevations on a profile that lost its heights
+KEEPS_ELEVATIONS = ("This piece keeps the elevations it was drawn at. It can be edited again "
+                    "when the profile has heights.")
+TOOL_STOPPED = ("The ground line changed: choose Follow the New Ground Line or Keep Elevations "
+                "in the Interpretation menu before drawing on.")
+#: what a store that cannot be read or written raises
+STORE_ERRORS = (OSError, ValueError, RuntimeError)
+#: messages shown as warnings in the message bar (the others are confirmations)
+WARNING_STARTS = ("The interpretation could not be saved", "The version could not be",
+                  "The interpretation was saved, but", "Could not remember",
+                  "The current interpretation was frozen", "This piece keeps",
+                  "The ground line changed:", "The interpretation on ")
 TOOLS = (("pan", "Pan"), ("line", "Line"), ("polygon", "Polygon"), ("point", "Point"),
          ("edit", "Edit"), ("note", "Note"))
 #: QGIS theme icons of the row's buttons (the text is the fallback and the tooltip)
@@ -52,6 +80,9 @@ def _icon_button(icon_name: str, text: str) -> QToolButton:
 
 #: coverage-edge snap lines per (layer, settings): computing them grids the coverage
 _EDGE_CACHE: dict = {}
+#: soundings with at most this many layers give their layer tops as snap targets (a few-layer
+#: model's boundaries; a smooth model's tops are a grid, not boundaries)
+SNAP_LAYERS = 12
 
 
 def current_author() -> str:
@@ -153,8 +184,21 @@ class InterpController(QObject):
         self.menu.addAction(self.versions.restore_button)
         self.menu.addSeparator()
         self.menu.addMenu(self.versions.compare_menu)
+        self.menu.addSeparator()                # when the ground line changed under it
+        for key, text, slot in (("follow_ground", FOLLOW_TEXT, self.follow_ground),
+                                ("keep_elevations", KEEP_TEXT, self.keep_elevations)):
+            act = self.menu.addAction(text)
+            act.triggered.connect(lambda _=False, fn=slot: fn())
+            self.buttons[key] = act
+        self.menu.aboutToShow.connect(self.refresh_ground)
         self.bar.addWidget(self.versions.widget)
         self.buttons["pan"].setChecked(True)
+        #: asks whether the interpretation follows a changed ground line: "follow", "keep" or
+        #: None (cancel); tests replace it
+        self.ask_ground = self._ask_ground
+        #: a non-blocking message (the message bar); tests replace it
+        self.notify = self._notify
+        self.refresh_ground()
         #: asks the user to confirm a deletion; tests replace it
         self.confirm = lambda text: QMessageBox.question(
             self.dock, "Interpretation", text) == QMessageBox.StandardButton.Yes
@@ -184,8 +228,8 @@ class InterpController(QObject):
 
     def snap_targets(self, exclude: str | None = None):
         """Vertices of the open profile's current pieces (all features, but not the piece
-        ``exclude`` being edited), the layer boundaries of the boreholes drawn (none in a
-        local section), and the ground line."""
+        ``exclude`` being edited), the layer boundaries of the boreholes (none in a local
+        section) and soundings drawn, and the ground line."""
         from ..core.interp_snap import SnapTargets
         if self._targets is not None and self._targets[0] == exclude:
             return self._targets[1]
@@ -197,7 +241,7 @@ class InterpController(QObject):
             ctx = None
         surface = self.surface()
         for p in (ctx.points if ctx is not None else []):
-            if p.kind != "borehole":
+            if p.kind not in ("borehole", "sounding"):
                 continue
             top = p.z_top
             if top is None and surface is not None and len(surface[0]):
@@ -206,6 +250,10 @@ class InterpController(QObject):
                 continue
             for iv in p.log:
                 bounds += [(p.s, top - iv.top), (p.s, top - iv.bottom)]
+            # a sounding's layer tops (the drawn bottom is no boundary); a smooth model's many
+            # tops are no boundaries either (and 150,000 of them on a towed line)
+            if p.kind == "sounding" and p.tops is not None and len(p.tops) <= SNAP_LAYERS:
+                bounds += [(p.s, top - float(d)) for d in p.tops]
         targets = SnapTargets(verts, sorted(set(bounds)), surface,
                               lines=self._coverage_edges(surface))
         self._targets = (exclude, targets)
@@ -277,6 +325,9 @@ class InterpController(QObject):
         if (self.dock.provider is None or self.dock.current_profile_id() is None
                 or not self.writable()):
             self.stop()
+            return
+        if kind != "edit" and self.decide_ground() is None:
+            self.stop()                         # cancelled: no drawing starts
             return
         if kind == "edit":
             self.tool = EditTool(self.dock.canvas, self)
@@ -364,20 +415,39 @@ class InterpController(QObject):
         profile_id = self.dock.current_profile_id()
         if profile_id is None:
             return
-        store.ensure_interpretation()
-        version = store.current_version()
-        dataset, dversion = self._based_on(profile_id)
-        points = clamp_to_surface(points, self.surface())
-        piece = normalise(InterpPiece(new_id(), version.id, "", profile_id, kind, points,
-                                      based_on_dataset=dataset, based_on_version=dversion))
+        if self.decide_ground() is None:        # the ground changed under it: cancelled
+            return
+        try:                                    # a tool event never raises
+            store.ensure_interpretation()
+            version = store.current_version()
+            dataset, dversion = self._based_on(profile_id)
+            points = clamp_to_surface(points, self.surface())
+            piece = normalise(InterpPiece(new_id(), version.id, "", profile_id, kind, points,
+                                          based_on_dataset=dataset,
+                                          based_on_version=dversion))
+            names = self._names_on_profile(store, version.id, profile_id)
+            types = type_suggestions(store.used_types())
+        except (*STORE_ERRORS, KeyError) as exc:
+            self.notify(GROUND_FAILED.format(error=exc))
+            return
         feature = InterpFeature(new_id(), version.id, author=current_author())
-        names = self._names_on_profile(store, version.id, profile_id)
-        edited = self.form_factory(feature, type_suggestions(store.used_types()), names)
+        edited = self.form_factory(feature, types, names)
         if edited is None:
+            return
+        if self.decide_ground() is None:        # changed while the form was open
             return
         edited.author = edited.author or feature.author
         piece.feature_id = edited.id
-        self.undo.push("Add piece", (None, None), (edited, piece))     # saves it (redo)
+        # what is remembered goes with the step: whether the piece was drawn without heights,
+        # and the ground the pieces hang on (undo and redo put both back exactly)
+        try:
+            without = self._drawn_without_heights(profile_id)
+        except (*STORE_ERRORS, KeyError) as exc:
+            self.notify(GROUND_FAILED.format(error=exc))
+            return
+        states = self._states(profile_id, piece, without)
+        if states is not None:
+            self.undo.push("Add piece", (None, None, states[0]), (edited, piece, states[1]))
 
     def changed(self, _version_id: str | None = None) -> None:
         """Rebuild the derived layers from the current version (map and 3D never show a
@@ -398,17 +468,102 @@ class InterpController(QObject):
                      if f.id == piece.feature_id), None)
 
     def replace_piece(self, old, new):
-        """Save ``new`` in place of ``old`` (undoable); returns the saved piece."""
+        """Save ``new`` in place of ``old`` (undoable); returns the saved piece. While the
+        ground line changed under the interpretation the user decides first
+        (``decide_ground``): cancelled, or after the pieces followed the ground, nothing is
+        saved and the piece as it is now is returned."""
         import copy
+        why = self.edit_refusal(old)
+        if why:
+            self.notify(why)
+            return copy.deepcopy(old)
+        answer = self.decide_ground()
+        if answer is None or answer == "followed":
+            fresh = next((p for p in self.current_pieces() if p.id == old.id), None)
+            return copy.deepcopy(fresh if fresh is not None else old)
         new = copy.deepcopy(new)
         new.vertices = clamp_to_surface(new.vertices, self.surface())
         new = normalise(new)
-        self.undo.push("Edit piece", (None, old), (None, new))
+        states = self._states(old.profile_id, old, None)
+        if states is None:
+            return copy.deepcopy(old)
+        index = self.undo.stack.index()
+        self.undo.push("Edit piece", (None, old, states[0]), (None, new, states[1]))
+        if self.undo.stack.index() == index:
+            return copy.deepcopy(old)           # could not be saved: as it is stored
         return new
 
     def delete_piece(self, piece) -> None:
-        self.dock.provider.store._writable(piece.version_id)
-        self.undo.push("Delete piece", (self._feature(piece), piece), (None, None))
+        try:                                    # from a tool event: never raises
+            self.dock.provider.store._writable(piece.version_id)
+            feature = self._feature(piece)
+        except PermissionError:                 # a frozen version: never offered, refused
+            raise
+        except (*STORE_ERRORS, KeyError) as exc:
+            self.notify(GROUND_FAILED.format(error=exc))
+            return
+        states = self._states(piece.profile_id, piece, None, deleting=True)
+        if states is not None:
+            self.undo.push("Delete piece", (feature, piece, states[0]),
+                           (None, None, states[1]))
+
+    def edit_refusal(self, piece) -> str | None:
+        """Why ``piece`` cannot be edited now, or None: on a profile without heights a
+        piece stored at elevations would be pulled onto the flat line."""
+        from .topography import REAL_KINDS, marked_ids
+        prov = self.dock.provider
+        try:
+            surface = prov.surface(piece.profile_id)
+            marked = marked_ids(prov.interp_state(piece.profile_id))
+        except Exception:                       # cannot tell: the edit goes on as before
+            return None
+        if surface is None or surface.kind in REAL_KINDS or piece.id in marked:
+            return None
+        return KEEPS_ELEVATIONS
+
+    def _states(self, profile_id: str, piece, without_heights, deleting: bool = False):
+        """(before, after): what is remembered about how the profile's interpretation hangs
+        on the ground (``topography.ground_state``) before and after ``piece`` is saved
+        (drawn: ``without_heights`` says how; edited: None) or deleted. A piece drawn
+        without heights is listed; one deleted leaves the list; a piece saved on real
+        heights with nothing to decide agrees with the current ground only outside the
+        stretch the pieces already hung on it cover (inside it the remembered line stays,
+        so small changes add up until the note says so). None (with a message) when the
+        store cannot be read."""
+        import copy
+
+        from .topography import (INTERP_GROUND, LOCAL_PIECE_IDS, REAL_KINDS, agreed_ground,
+                                 hung_stretch, marked_ids)
+        prov = self.dock.provider
+        try:
+            before = prov.interp_state(profile_id)
+            after = copy.deepcopy(before)
+            marked = marked_ids(before)
+            if deleting:
+                marked.discard(piece.id)
+                after[LOCAL_PIECE_IDS] = sorted(marked) or None
+                return before, after
+            if without_heights:
+                after[LOCAL_PIECE_IDS] = sorted(marked | {piece.id})
+                return before, after
+            surface = prov.surface(profile_id)
+            if surface is None or surface.kind not in REAL_KINDS or piece.id in marked:
+                return before, after
+            store = prov.store
+            pieces = store.pieces(store.current_version().id, profile_id)
+            after[INTERP_GROUND] = agreed_ground(before[INTERP_GROUND], surface.line,
+                                                 hung_stretch(pieces, before))
+            return before, after
+        except (*STORE_ERRORS, KeyError) as exc:
+            self.notify(GROUND_FAILED.format(error=exc))
+            return None
+
+    def _drawn_without_heights(self, profile_id: str) -> bool:
+        """Whether a piece drawn now on ``profile_id`` is drawn without real heights (in
+        depth below a local or referenced local surface)."""
+        from .topography import LOCAL_KINDS
+        surface = self.dock.provider.surface(profile_id)
+        return surface is not None and surface.kind in LOCAL_KINDS
 
     @staticmethod
     def _names_on_profile(store, version_id: str, profile_id, exclude=None) -> set[str]:
@@ -433,38 +588,214 @@ class InterpController(QObject):
         edited.extra = edited.extra or feature.extra
         self.undo.push("Edit attributes", (feature, None), (edited, None))
 
-    def _apply(self, state: tuple, other: tuple) -> None:
+    def _apply(self, state: tuple, other: tuple) -> bool | None:
+        """One side of an Add / Edit / Delete / attributes step: its feature and piece, and
+        what is remembered about the profile's ground (``state[2]``, when the step carries
+        it), written in one transaction. False (the step is dropped, nothing changed, said
+        in the message bar) when the store cannot be written."""
         import copy
-        store = self.dock.provider.store
-        feat, piece = state
-        _ofeat, opiece = other
-        version = (piece or feat or opiece or _ofeat).version_id
-        if piece is None and opiece is not None:
-            store.delete_piece(opiece.id)
-        if feat is not None:
-            store.save_feature(copy.deepcopy(feat))
-        if piece is not None:
-            store.save_piece(copy.deepcopy(piece))
-            self._mark_local(piece.profile_id)
-        self.changed(version)
 
-    def _mark_local(self, profile_id: str) -> None:
-        """A piece saved on a profile without real heights (a local or referenced local
-        section) marks the profile, so the pieces are re-hung once real heights arrive
-        (``SectionDataProvider.settle_local_interpretation``). Written once, not per draw;
-        the provider's surface is the one worked out for drawing (no placement per save)."""
-        from .topography import LOCAL_KINDS
-        prov = self.dock.provider
+        from .topography import put_ground_state
+        store = self.dock.provider.store
+        feat, piece, *rest = state
+        ofeat, opiece, *_ = other
+        ground = rest[0] if rest else None
+        version = (piece or feat or opiece or ofeat).version_id
+        either = piece or opiece
         try:
-            profile = prov.store.profile(profile_id)
-        except KeyError:
+            profile = None
+            if ground is not None and either is not None:
+                profile = store.profile(either.profile_id)
+                put_ground_state(profile.metadata, ground)
+            store.write_interp(features=[copy.deepcopy(feat)] if feat is not None else [],
+                               pieces=[copy.deepcopy(piece)] if piece is not None else [],
+                               deleted=[opiece.id] if piece is None and opiece is not None
+                               else [], profile=profile)
+        except (*STORE_ERRORS, KeyError) as exc:   # a slot never raises: the step is dropped
+            self.notify(GROUND_FAILED.format(error=exc))
+            return False
+        try:
+            self.changed(version)
+        except STORE_ERRORS as exc:             # saved; only the map's layers lag behind
+            self.notify(LAYERS_NOT_REFRESHED.format(error=exc))
+
+    # -- the ground line changed under the interpretation -----------------------------------
+    def ground_change(self) -> float | None:
+        """``SectionDataProvider.ground_change`` of the open profile (None: nothing to
+        decide, also when it cannot be told just now)."""
+        dock = self.dock
+        try:
+            provider, pid = getattr(dock, "provider", None), dock.current_profile_id()
+            if provider is None or pid is None:
+                return None
+            return provider.ground_change(pid)
+        except Exception:                       # still being built, or a broken layer: it
+            return None                         # must not block drawing
+
+    def refresh_ground(self, change=False) -> None:
+        """The two ground commands are enabled only while there is something to decide
+        (``change``: ``ground_change`` as already worked out). A drawing or edit tool active
+        when the ground changes is stopped, with a message: nothing is drawn on a ground the
+        interpretation does not hang on until the user decided."""
+        if "follow_ground" not in self.buttons:
             return
-        if profile.metadata.get("local_pieces"):
-            return
-        surface = prov.surface(profile_id)
-        if surface is not None and surface.kind in LOCAL_KINDS:
-            profile.metadata["local_pieces"] = True
-            prov.store.save_profile(profile)
+        if change is False:
+            change = self.ground_change()
+        on = change is not None and self.writable()
+        if on and isinstance(self.tool, (DrawTool, EditTool)):
+            self.stop()
+            self.notify(TOOL_STOPPED)
+        for key, tip in (("follow_ground", FOLLOW_TIP), ("keep_elevations", KEEP_TIP)):
+            self.buttons[key].setEnabled(on)
+            self.buttons[key].setToolTip(tip if on else NO_GROUND_CHANGE_TIP)
+
+    def _ask_ground(self, change: float) -> str | None:
+        from ..core.numbers import fmt_trim
+        box = QMessageBox(QMessageBox.Icon.Question, "Interpretation",
+                          GROUND_QUESTION.format(x=fmt_trim(change, 2)),
+                          QMessageBox.StandardButton.NoButton, self.dock)
+        follow = box.addButton(FOLLOW_TEXT, QMessageBox.ButtonRole.AcceptRole)
+        keep = box.addButton(KEEP_TEXT, QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        box.deleteLater()
+        return "follow" if clicked is follow else "keep" if clicked is keep else None
+
+    def _notify(self, text: str) -> None:
+        dock = self.dock
+        if dock is not None:
+            dock.readout.setText(text)
+        try:
+            from qgis.utils import iface
+
+            from ..ids import NAME
+            if iface is not None:
+                bar = iface.messageBar()
+                # what could not be done, or must be decided first, is a warning
+                (bar.pushWarning if text.startswith(WARNING_STARTS) else bar.pushSuccess)(
+                    NAME, text)
+        except Exception:                       # no QGIS window (tests, a closed bar)
+            pass
+
+    def decide_ground(self) -> str | None:
+        """Before drawing or editing: when the ground line changed under the interpretation,
+        ask once whether it follows; "unchanged" when there was nothing to decide,
+        "followed" / "kept" after the answer, None when cancelled or when the answer could
+        not be saved (then nothing is drawn or saved either)."""
+        change = self.ground_change()
+        if change is None or not self.writable():
+            return "unchanged"
+        answer = self.ask_ground(change)
+        if answer == "follow":
+            return "followed" if self.follow_ground() is not None else None
+        if answer == "keep":
+            return "kept" if self.keep_elevations() else None
+        return None
+
+    def _ground_state(self, profile_id: str) -> tuple:
+        """(profile id, the editable version's pieces on it, what is remembered about how
+        they hang on the ground): what a ground command changes, for its undo step."""
+        import copy
+        return (profile_id, copy.deepcopy(self.current_pieces()),
+                self.dock.provider.interp_state(profile_id))
+
+    def follow_ground(self) -> int | None:
+        """Every piece of the open profile in the editable version hung on the remembered
+        ground keeps its depth below ground: re-hung from the remembered ground line onto
+        the current one, which becomes the remembered one (on a profile now without heights
+        the pieces are in depth again, listed as drawn without heights, and settle once
+        heights return). Pieces drawn without heights since stay as drawn. One undo step;
+        returns how many pieces moved, None when it could not be saved."""
+        import copy
+
+        from ..core.numbers import fmt_trim
+        from .topography import (INTERP_GROUND, KEPT_LOCAL, LOCAL_PIECE_IDS, REAL_KINDS,
+                                 ground_record, marked_ids, remembered_ground)
+        change = self.ground_change()
+        if change is None or not self.writable():
+            return 0
+        prov, pid = self.dock.provider, self.dock.current_profile_id()
+        try:
+            before = self._ground_state(pid)
+            surface = prov.surface(pid)
+        except (*STORE_ERRORS, KeyError) as exc:
+            self.notify(GROUND_FAILED.format(error=exc))
+            return None
+        old = remembered_ground(before[2])
+        waiting = marked_ids(before[2])
+        pieces = copy.deepcopy(before[1])
+        (os_, oz), (ns, nz) = old, surface.line
+        n = 0
+        for p in pieces:
+            if p.id in waiting:
+                continue
+            n += 1
+            p.vertices = [(float(s), float(np.interp(s, ns, nz) - (np.interp(s, os_, oz) - z)))
+                          for s, z in p.vertices]
+        after = copy.deepcopy(before[2])
+        if surface.kind in REAL_KINDS:
+            after[INTERP_GROUND], after[KEPT_LOCAL] = ground_record(surface.line), None
+        else:                                   # all in depth again: they settle later
+            after = {INTERP_GROUND: None, LOCAL_PIECE_IDS: sorted(p.id for p in pieces) or None,
+                     KEPT_LOCAL: None}
+        self.undo.push_with(self._apply_ground, FOLLOW_TEXT, before, (pid, pieces, after))
+        if getattr(self, "_ground_failed", False):
+            return None
+        x = fmt_trim(change, 2)
+        self.notify(FOLLOWED_ONE.format(x=x) if n == 1 else FOLLOWED.format(n=n, x=x))
+        return n
+
+    def keep_elevations(self) -> bool:
+        """No piece moves; the current ground line becomes the remembered one (on a
+        profile now without heights the remembered real ground stays, so that nothing can
+        be shifted twice, and the question rests until heights return). One undo step;
+        False when there was nothing to keep or it could not be saved."""
+        import copy
+
+        from .topography import INTERP_GROUND, KEPT_LOCAL, REAL_KINDS, ground_record
+        if self.ground_change() is None or not self.writable():
+            return False
+        prov, pid = self.dock.provider, self.dock.current_profile_id()
+        try:
+            before = self._ground_state(pid)
+            surface = prov.surface(pid)
+        except (*STORE_ERRORS, KeyError) as exc:
+            self.notify(GROUND_FAILED.format(error=exc))
+            return False
+        after = copy.deepcopy(before[2])
+        if surface.kind in REAL_KINDS:
+            after[INTERP_GROUND] = ground_record(surface.line)
+        else:
+            after[KEPT_LOCAL] = True
+        self.undo.push_with(self._apply_ground, KEEP_TEXT, before, (pid, before[1], after))
+        if getattr(self, "_ground_failed", False):
+            return False
+        self.notify(KEPT)
+        return True
+
+    def _apply_ground(self, state: tuple, _other: tuple) -> bool | None:
+        """One side of a ground command: the pieces as they were (or moved) and what is
+        remembered about how they hang on the ground, in one transaction."""
+        import copy
+
+        from .topography import put_ground_state
+        pid, pieces, ground = state
+        store = self.dock.provider.store
+        self._ground_failed = False
+        try:
+            profile = store.profile(pid)
+            put_ground_state(profile.metadata, ground)
+            store.save_pieces(copy.deepcopy(pieces), profile)     # all or nothing
+        except (*STORE_ERRORS, KeyError) as exc:   # a slot never raises: the step is
+            self._ground_failed = True             # dropped, nothing changed
+            self.notify(GROUND_FAILED.format(error=exc))
+            return False
+        try:
+            self.changed(store.current_version().id)
+        except STORE_ERRORS as exc:             # saved; only the map's layers lag behind
+            self.notify(LAYERS_NOT_REFRESHED.format(error=exc))
+        self.dock._update_info()
 
     def _start_note(self) -> None:
         from .interp_tools import NoteTool
@@ -564,17 +895,21 @@ class InterpController(QObject):
             # pieces drawn while a profile had no heights, which has them now, are re-hung
             # first (settling otherwise waits until that profile is opened in the panel);
             # when that cannot be written, nothing is exported
-            settled = []
+            settled, changed = [], False
             try:
+                from .topography import waits_to_settle
                 for p in prov.store.profiles():
-                    if p.metadata.get("local_pieces") and \
-                            prov.settle_local_interpretation(p.id):
+                    if not waits_to_settle(p.metadata):
+                        continue
+                    if prov.settle_local_interpretation(p.id):
                         settled.append(p.id)
+                    changed = changed or not waits_to_settle(prov.store.profile(p.id).metadata)
             except BaseException:
                 self.undo.clear()               # the pieces may have moved: stale states
                 raise
-            if settled:
+            if changed:                         # what is remembered changed: stale states
                 self.undo.clear()
+            if settled:
                 self.dock._reload_interp_layers()
             # a profile without heights is held back: its pieces have no real elevations
             held = {p.id for p in prov.store.profiles() if prov.is_local(p.id)}

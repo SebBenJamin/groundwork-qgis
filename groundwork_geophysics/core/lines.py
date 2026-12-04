@@ -108,6 +108,27 @@ def _douglas_peucker(pts: np.ndarray, eps: float) -> np.ndarray:
     return pts[keep]
 
 
+def along_main_direction(xy: np.ndarray) -> np.ndarray:
+    """Index order of the points along their main direction (the principal axis of their
+    positions), running from the end the first point lies at; ties keep the given order."""
+    pts = np.asarray(xy, dtype=float)[:, :2]
+    if len(pts) < 2:
+        return np.arange(len(pts))
+    centred = pts - pts.mean(axis=0)
+    axis = np.linalg.svd(centred, full_matrices=False)[2][0]
+    along = centred @ axis
+    if along[0] > along[-1]:
+        along = -along
+    return np.argsort(along, kind="stable")
+
+
+def simplified(xy: np.ndarray, tolerance: float) -> np.ndarray:
+    """The polyline through the points with every vertex dropped that lies within
+    ``tolerance`` of the simplified line (Douglas–Peucker); the ends are kept."""
+    pts = np.asarray(xy, dtype=float)[:, :2]
+    return pts.copy() if len(pts) < 3 else _douglas_peucker(pts, max(float(tolerance), 0.0))
+
+
 def line_from_cloud(xy: np.ndarray) -> tuple[np.ndarray, int]:
     """(line, number of bends) through the unique map positions of a model's cells, ordered
     along the line and simplified. Raises ValueError when the positions cover an area."""

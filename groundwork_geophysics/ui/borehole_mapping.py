@@ -356,7 +356,8 @@ class BoreholeGroup(QGroupBox):
             else field_of(self.total_depth_combo),
             curve_tables=tables, column_px=look.column_px, opacity=look.opacity,
             layer_text=look.layer_text,
-            section_curves=[k for k in look.section_curves if k in kept])
+            section_curves=[k for k in look.section_curves if k in kept],
+            labels=list(look.labels), track_px=look.track_px)
 
     def _current_look(self, layer_id: str):
         from .context_dialog import read_settings

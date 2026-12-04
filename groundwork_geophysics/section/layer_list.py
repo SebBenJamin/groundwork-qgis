@@ -10,7 +10,7 @@ from qgis.PyQt.QtWidgets import (QApplication, QCheckBox, QFrame, QHBoxLayout, Q
                                  QMessageBox, QScrollArea, QSizePolicy, QSlider, QSplitter,
                                  QToolButton, QVBoxLayout, QWidget)
 
-from ..core.dataset_types import type_label
+from ..core.dataset_types import is_fill_kind, type_label
 from .data import SectionLayer, layer_name
 from .readout import format_value, unit_label
 from .scale_dialog import DisplayDialog, ramp_icon
@@ -25,6 +25,15 @@ MIN_NAME_WIDTH = 60             # a long name is cut (full name in the tooltip),
 #: tooltip): the layer name gets the room first
 MIN_SUMMARY_TEXT = "…"
 REMOVE_TEXT = "Remove from profile…"
+#: what removing a soundings fill keeps
+FILL_STAYS = ("The soundings stay; you can fill between them again with Fill Between "
+              "Soundings under the Layers list or from a sounding's right-click menu.")
+#: the button under the list while the profile shows two or more soundings of a set without
+#: a fill (several such sets: it opens a menu naming each)
+FILL_TEXT = "Fill Between Soundings"
+FILL_BUTTON_TIP = ("Adds a layer that fills between this profile's soundings. You choose how "
+                   "it is drawn and interpolated in its Display dialog; Remove takes it away "
+                   "again.")
 #: first entry of a layer whose reader needs a library that is not installed
 INSTALL_TEXT = "Install {name}…"
 INSTALL_HINT = "Right-click the layer and choose " + INSTALL_TEXT
@@ -33,10 +42,13 @@ NEEDS_LIBRARY_TIP = "Install {name} first"
 DISPLAY_FIELDS = ("scale", "mode", "contour_step", "contour_major", "contour_minor",
                   "grid_cell", "interpolation", "fade_coverage", "coverage_threshold",
                   "fade_mode", "shown", "clip_percent", "gain", "contour_colour",
-                  "contour_width", "max_depth")
+                  "contour_width", "max_depth", "fill_gap")
 DISPLAY_TEXT = "Display…"
 MISFIT_TEXT = "Misfit summary…"
 INFO_TEXT = "Dataset info…"
+NO_DATASETS = "No datasets on this profile"
+NO_DATASETS_COLUMNS = ("No datasets on this profile. Soundings and boreholes shown here come "
+                       "from Context Layers.")
 APPLY_ALL_TEXT = "Apply Style to All Sections"
 APPLY_ALL_TIP = ("Give every other {what} of the project this model's colours, display "
                  "and contours (shown or hidden stays as it is)")
@@ -289,7 +301,8 @@ class _LayerRow(QWidget):
             self.scale_button.setIcon(ramp_icon(style.scale, 40, 10))
         self.scale_button.set_summary(_scale_text(layer), self._scale_tip)
         d = layer.dataset
-        tip = f"{layer_name(d)} (version {d.version})\n{type_label(d.kind)}\n{d.source_path}"
+        tip = f"{layer_name(d)} (version {d.version})\n{type_label(d.kind)}"
+        tip += f"\n{d.source_path}" if d.source_path else ""
         self.check.setToolTip(tip if ok else f"{tip}\n\n{layer.error}")
         self.check.setStyleSheet("" if ok else "color: #c00000;")
         self._share_room()
@@ -355,6 +368,8 @@ class LayerList(QWidget):
     dataset_removed = pyqtSignal(str)
     #: Apply Style to All Sections chosen for a model (the panel applies it, undoably)
     apply_all_requested = pyqtSignal(str)
+    #: Fill Between Soundings pressed for the soundings of this point layer id
+    fill_requested = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -365,8 +380,9 @@ class LayerList(QWidget):
         self._layers: dict[str, SectionLayer] = {}
         self._rows: dict[str, _LayerRow] = {}
         title = QLabel("<b>Layers</b>")
-        self._empty = QLabel("No datasets on this profile")
+        self._empty = QLabel(NO_DATASETS)
         self._empty.setStyleSheet("color: gray;")
+        self._empty.setWordWrap(True)
         self._box = QWidget()
         self._box_layout = QVBoxLayout(self._box)
         self._box_layout.setContentsMargins(0, 0, 0, 0)
@@ -374,6 +390,33 @@ class LayerList(QWidget):
         self._box_layout.addStretch(1)
         self._box.setAcceptDrops(True)
         self._box.installEventFilter(self)
+        # Fill Between Soundings: under the rows (or the empty text), outside their scroll
+        # area, so it is in view however many rows there are and nothing above moves when
+        # it appears; hidden (taking no room) until the profile offers a fill
+        self.fill_button = QToolButton()
+        self.fill_button.setText(FILL_TEXT)
+        self.fill_button.setToolTip(FILL_BUTTON_TIP)
+        self.fill_button.clicked.connect(self._fill_clicked)
+        self._fill_menu = QMenu(self)
+        self._fill_offers: list[tuple[str, str]] = []
+        self._fill_box = QWidget()
+        fill_row = QHBoxLayout(self._fill_box)
+        fill_row.setContentsMargins(2, 4, 2, 2)
+        fill_row.addWidget(self.fill_button)
+        fill_row.addStretch(1)
+        self._fill_box.hide()
+        self._scrolled = QWidget()
+        scrolled = QVBoxLayout(self._scrolled)
+        scrolled.setContentsMargins(0, 0, 0, 0)
+        scrolled.setSpacing(0)
+        scrolled.addWidget(self._box)
+        scrolled.addStretch(1)
+        self._scrolled.setAcceptDrops(True)
+        self._scrolled.installEventFilter(self)
+        # the room below the rows (and the button) takes a drop too: it lands last; above
+        # the rows (the title) is no place to drop
+        self.setAcceptDrops(True)
+        self.installEventFilter(self)
         # where a dragged row will land: a line in the selection colour
         self._drop_line = QFrame(self._box)
         self._drop_line.setFrameShape(QFrame.Shape.HLine)
@@ -389,12 +432,20 @@ class LayerList(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._scroll = scroll
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setWidget(self._box)
+        scroll.setWidget(self._scrolled)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.addWidget(title)
         layout.addWidget(self._empty)
-        layout.addWidget(scroll, 1)
+        # the rows take the room, at most as tall as they are (``_fit_height``): what is
+        # left goes below the button, so it sits right under the last row. No spacing
+        # between the rows and the button's row: hiding it gives back exactly its height
+        rows_and_button = QVBoxLayout()
+        rows_and_button.setSpacing(0)
+        rows_and_button.addWidget(scroll, 1)
+        rows_and_button.addWidget(self._fill_box)
+        rows_and_button.addStretch(0)
+        layout.addLayout(rows_and_button, 1)
         self._hint_width = MIN_WIDTH
         #: the user dragged the splitter (or a saved width was restored): the list no longer
         #: widens by itself, so a list narrowed or collapsed by hand stays that way
@@ -425,7 +476,57 @@ class LayerList(QWidget):
         for row in self._rows.values():          # one layer: there is no order to change
             row.handle.setVisible(len(self._rows) > 1)
         self._empty.setVisible(not ids)
+        self._empty.setText(NO_DATASETS)
+        self._fit_height()
         self._fit_width()
+
+    def set_fill_offers(self, offers: list[tuple[str, str]]) -> None:
+        """(point layer id, "TEM soundings") of each set the open profile can fill between:
+        none hides Fill Between Soundings, one adds that set's fill, several open a menu
+        naming each. Nothing is added until the user presses it."""
+        offers = list(offers)
+        if offers == self._fill_offers and self._fill_box.isHidden() == (not offers):
+            return
+        self._fill_offers = offers
+        self._fill_menu.clear()
+        if len(offers) > 1:
+            for layer_id, label in offers:
+                self._fill_menu.addAction(label).triggered.connect(
+                    lambda _=False, i=layer_id: self.fill_requested.emit(i))
+            self.fill_button.setMenu(self._fill_menu)
+            self.fill_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        else:
+            self.fill_button.setMenu(None)
+            self.fill_button.setPopupMode(QToolButton.ToolButtonPopupMode.DelayedPopup)
+        self._fill_box.setVisible(bool(offers))
+
+    def fill_offers(self) -> list[tuple[str, str]]:
+        """What Fill Between Soundings offers now (empty while it is hidden)."""
+        return list(self._fill_offers) if not self._fill_box.isHidden() else []
+
+    def _fill_clicked(self, *_args) -> None:
+        if len(self._fill_offers) == 1:
+            self.fill_requested.emit(self._fill_offers[0][0])
+
+    def reveal(self, dataset_id: str) -> None:
+        """Scroll ``dataset_id``'s row into view and give its tick box the focus (a row just
+        added by the user)."""
+        row = self._rows.get(dataset_id)
+        if row is None:
+            return
+        self._scroll.ensureWidgetVisible(row)
+        row.check.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def set_columns_shown(self, shown: bool) -> None:
+        """A profile without datasets whose section shows soundings or boreholes: the empty
+        text says where those come from."""
+        self._empty.setText(NO_DATASETS_COLUMNS if shown else NO_DATASETS)
+
+    def _fit_height(self) -> None:
+        """The rows' scroll area no taller than the rows (it scrolls when the list is
+        shorter)."""
+        rows = sum(r.sizeHint().height() for r in self._rows.values())   # no spacing
+        self._scroll.setMaximumHeight(rows + 2 * self._scroll.frameWidth())
 
     def _fit_width(self) -> None:
         """Wide enough for every row's controls (the list never scrolls sideways). The
@@ -510,12 +611,21 @@ class LayerList(QWidget):
         self._drop_line.show()
 
     def eventFilter(self, obj, event):
-        if obj is self._box:
+        if obj is self._scrolled and event.type() == QEvent.Type.LayoutRequest:
+            self._fit_height()                  # rows added, removed or grown
+        if obj is self._box or obj is self._scrolled or obj is self:
             kind = event.type()
             if kind in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
                 if not event.mimeData().hasFormat(ROW_MIME):
                     return False
-                y = event.position().y()
+                if obj is self and kind != QEvent.Type.DragEnter and \
+                        event.position().y() < self._scroll.geometry().top():
+                    self._drop_line.hide()          # above the rows: not here
+                    event.ignore()
+                    return True
+                # in the rows' box (the room under the list: past the last row)
+                y = (event.position().y() if obj is self._box else
+                     self._box.mapFrom(obj, event.position().toPoint()).y())
                 if kind == QEvent.Type.Drop:
                     self._drop_line.hide()
                     dataset_id = bytes(event.mimeData().data(ROW_MIME)).decode("utf-8")
@@ -639,7 +749,9 @@ class LayerList(QWidget):
         from ..ui.dataset_info_dialog import DatasetInfoDialog
         if self.provider is None:
             return
-        dlg = DatasetInfoDialog(self.provider.store, dataset_id, self, provider=self.provider)
+        from qgis.core import QgsProject
+        dlg = DatasetInfoDialog(self.provider.store, dataset_id, self, provider=self.provider,
+                                project=QgsProject.instance())     # the section's project
         dlg.exec()
         if dlg.moved:
             self.provider.notify_changed()
@@ -651,10 +763,11 @@ class LayerList(QWidget):
         layer = self._layers.get(dataset_id)
         if self.provider is None or layer is None:
             return False
+        stays = (FILL_STAYS if is_fill_kind(layer.dataset.kind) else
+                 "The model file stays where it is; you can add it again with Add Data.")
         answer = QMessageBox.question(
             self, "Remove from profile",
-            f"Remove “{layer_name(layer.dataset)}” from this profile?\n\n"
-            "The model file stays where it is; you can add it again with Add Data.",
+            f"Remove “{layer_name(layer.dataset)}” from this profile?\n\n{stays}",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:

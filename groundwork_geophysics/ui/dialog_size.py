@@ -23,6 +23,15 @@ def content_size(dialog, scroll, buttons) -> QSize:
                  min(want.height(), screen.height() - 80, MAX_HEIGHT))
 
 
+def window_size(available, minimum: QSize = QSize(900, 560), share: float = 2 / 3) -> QSize:
+    """The first size of a window the user compares things in (not a dialog to fill in):
+    ``share`` of the ``available`` screen geometry, at least ``minimum``, never larger than
+    the screen."""
+    return QSize(min(available.width(), max(minimum.width(), int(available.width() * share))),
+                 min(available.height(),
+                     max(minimum.height(), int(available.height() * share))))
+
+
 def fit_to_content(dialog, scroll, buttons) -> None:
     """Resize to ``content_size``, but never smaller than the dialog is now."""
     want = content_size(dialog, scroll, buttons)

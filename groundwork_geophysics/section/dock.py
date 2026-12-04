@@ -30,10 +30,11 @@ from ..core.numbers import fmt_trim
 from ..ids import LEGACY_ID
 from .data import identify_layers
 from .dock_context import context_lines
-from .layer_list import LayerList
-from .profile_source import SOURCE_ID
+from .layer_list import FILL_TEXT, LayerList
+from .profile_source import SOURCE_ID, clear_sources, is_cleared
 from .readout import format_readout
 from .topo_switch import TopoSwitch
+from .topography import INTERP_GROUND, waits_to_settle
 from .view_extent import data_extent, headroom_px
 from .view_fit import ViewFitter, keep_auto_text_whole
 
@@ -47,10 +48,14 @@ HINT_NO_PROFILE = "Choose a profile above, or pick one on the map."
 HINT_NO_PROFILE_LINK = ('Choose a profile above, or <a href="pick">pick one on the map</a>.')
 HINT_HOVER = "Move the mouse over the section to read values."
 MISSING_PROFILE = "Profile not found in the Groundwork project; it may have been deleted."
-SETTLED = "Interpretation on {profile} moved onto the real surface: {n} piece(s)"
+SETTLED = "Interpretation on {profile} moved onto the real surface: {n} pieces"
+SETTLED_ONE = "Interpretation on {profile} moved onto the real surface: 1 piece"
 SETTLE_FAILED = ("Could not move the interpretation on {profile} onto the real surface: "
                  "{error}. It is tried again when the section is refreshed.")
 REFERENCE_FAILED = "Could not save the reference height: {error}. Nothing was changed."
+REMEMBER_FAILED = ("Could not remember the ground line the interpretation on {profile} hangs "
+                   "on: {error}. Nothing was changed; it is tried again when the section is "
+                   "refreshed.")
 #: after the store was written, something that follows it failed
 NOT_REFRESHED = "Saved, but the view could not be refreshed: {error}"
 #: what a store write raises (GDAL: RuntimeError) when the file cannot be written
@@ -84,10 +89,32 @@ SHOW_IN_SECTION = "Show in Section"
 APPLIED_ALL = ("Style applied to {n} other {what}(s) of the project. Ctrl+Z in the "
                "panel takes it back.")
 NO_ID_TIP = "This borehole has no id in its layer, so it cannot be hidden on its own."
+FILL_TIP = ("Add a layer to this profile that fills between these soundings, coloured like "
+            "a model")
+#: the column menu's Fill Between Soundings once the fill exists: ticked while its layer is
+#: shown; a click hides or shows it (its row's tick box, the same state)
+FILL_HIDE_TIP = ("Hide the fill between these soundings: its layer stays in the Layers list, "
+                 "unticked")
+FILL_SHOW_TIP = "Show the fill between these soundings again: ticks its layer in the Layers list"
+FILL_HIDDEN = ("The fill is hidden. Its layer “{name}” stays in the Layers list: tick it to "
+               "show the fill again, or remove it there.")
+FILL_SHOWN = "The fill “{name}” is shown again."
 
 
-def show_hidden_text(count: int) -> str:
-    return f"Show Hidden Boreholes ({count})"
+def hidden_words(boreholes: bool = True, soundings: bool = False) -> str:
+    """What is hidden: "Boreholes", "Soundings" or "Boreholes and Soundings"."""
+    words = [w for w, on in (("Boreholes", boreholes), ("Soundings", soundings)) if on]
+    return " and ".join(words) or "Boreholes"
+
+
+def counted(boreholes: int, soundings: int) -> str:
+    """"2 boreholes and 1 sounding": what is counted, per kind (none left out)."""
+    return " and ".join(f"{n} {one if n == 1 else many}" for n, one, many in (
+        (boreholes, "borehole", "boreholes"), (soundings, "sounding", "soundings")) if n)
+
+
+def show_hidden_text(count: int, boreholes: bool = True, soundings: bool = False) -> str:
+    return f"Show Hidden {hidden_words(boreholes, soundings)} ({count})"
 
 
 def _registered_source_for(provider):
@@ -96,9 +123,11 @@ def _registered_source_for(provider):
 
 
 LOCAL_INFO = "Local section: no heights yet, values are depth below the surface"
+#: the line under the section while the ground differs from the interpretation's
+GROUND_CHANGED = "The ground line changed since this interpretation was drawn (by up to {x} m)."
 
 
-class _Readout(QLabel):
+class Readout(QLabel):
     """One line under the section. Its text never sizes the panel (a long readout over
     cores or crossings widened the panel, and the locked-scale canvas seemed to zoom in);
     what does not fit is cut off, and the tooltip shows it all."""
@@ -124,6 +153,9 @@ class SectionDock(QDockWidget):
     cursor_left = pyqtSignal()                  # the mouse left the section
     profile_changed = pyqtSignal(object)        # open profile id, or None when closed
     borehole_clicked = pyqtSignal(int, str)     # (borehole entry, label): open the viewer
+    sounding_clicked = pyqtSignal(int, str)     # (sounding entry, label): open the viewer
+    #: the shown stretch of the section changed (zoom, pan, resize): ``visible_stretch()``
+    section_view_changed = pyqtSignal()
     rename_requested = pyqtSignal(str)          # profile id: "Profile Properties…"
     delete_requested = pyqtSignal(str)          # profile id: "Delete Profile…"
     #: (profile id, "look" | "cut" | "uncut" | "dialog"): the 3D button's and profile
@@ -190,6 +222,9 @@ class SectionDock(QDockWidget):
         self.canvas.activeJobCountChanged.connect(self._jobs_changed)
         self.canvas.plotAreaChanged.connect(self._update_guide)
         self.canvas.scaleChanged.connect(self._update_guide)
+        self.canvas.plotAreaChanged.connect(self.section_view_changed)
+        self.canvas.scaleChanged.connect(self.section_view_changed)
+        self.section_view_changed.connect(self._show_info)
         self.canvas.installEventFilter(self)
         self.canvas.viewport().installEventFilter(self)
         self.guide_line = QGraphicsLineItem()
@@ -211,10 +246,15 @@ class SectionDock(QDockWidget):
 
         self.layer_list = LayerList()
         self.layer_list.apply_all_requested.connect(self.apply_style_to_all)
-        self.readout = _Readout()
+        self.layer_list.style_changed.connect(self._layers_changed)
+        self.layer_list.dataset_removed.connect(self._layers_changed)
+        self.layer_list.fill_requested.connect(self.add_fill)
+        self._reveal: str | None = None         # a fill just added: its row is shown
+        self._added_text: str | None = None     # the readout's "… added" line, while news
+        self.readout = Readout()
         self._reference_error: str | None = None     # set while a reference step applies
         self.readout.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.info = _Readout(lines=1)           # which electrodes are shown, local section
+        self.info = Readout(lines=1)           # which electrodes are shown, local section
         self.info.hide()
         self.errors = QLabel()
         self.errors.setStyleSheet("color: #c00000;")
@@ -344,7 +384,7 @@ class SectionDock(QDockWidget):
             self.provider.active_profile_id = None
             if self._on_provider_changed in self.provider.on_change:
                 self.provider.on_change.remove(self._on_provider_changed)
-        self.canvas.setSources([])
+        clear_sources(self.canvas)
         self._refresh_timer.stop()
         self.provider = provider
         self._typed_ve.clear()                  # another project's profiles
@@ -568,7 +608,7 @@ class SectionDock(QDockWidget):
         self.topo.sync()
         self.canvas.setCrs(QgsCoordinateReferenceSystem(self.provider.store.crs_authid))
         self._set_curve(profile)
-        if self._source is not None and not self.canvas.sources():
+        if self._source is not None and is_cleared(self.canvas):
             self.canvas.setSources([self._source])
         self._sync_layers()
         self._update_info()
@@ -586,25 +626,39 @@ class SectionDock(QDockWidget):
     # -- reference height and the interpretation of a profile without heights ----------------
     def _settle(self, profile) -> str | None:
         """Re-hang the interpretation drawn on ``profile`` while it had no heights, once it
-        has real ones (``settle_local_interpretation``); the message to show, or None. Not
-        undoable: the undo stack's piece states predate the move, so it is cleared. A store
-        that cannot be written gives a message instead (it is tried again on the next
-        refresh); the undo stack is cleared then too, as the pieces may have moved."""
-        if not profile.metadata.get("local_pieces"):     # the usual case: no store reads
+        has real ones (``settle_local_interpretation``); the message to show, or None. An
+        older store's flag becomes the list of its pieces first, and an older project's
+        ground is remembered silently. None of these is undoable: when one changed what is
+        remembered, the undo stack (whose states predate it) is cleared. A store that cannot
+        be written gives a message instead (it is tried again on the next refresh); the
+        undo stack is cleared then too."""
+        if not waits_to_settle(profile.metadata):        # the usual case
+            if INTERP_GROUND not in profile.metadata:
+                try:                            # an older project: remembered silently
+                    if self.provider.remember_ground_if_missing(profile.id):
+                        self.interp.undo.clear()
+                except STORE_ERRORS as exc:     # nothing changed; tried again next time
+                    text = REMEMBER_FAILED.format(profile=profile.name or profile.id,
+                                                  error=exc)
+                    self.interp.notify(text)    # the message bar, as a warning
+                    return text
             return None
         name = profile.name or profile.id
         try:
-            store = self.provider.store
-            version = store.current_version().id if store.has_interpretation() else None
-            n = len(store.pieces(version, profile.id)) if version is not None else 0
-            if not self.provider.settle_local_interpretation(profile.id):
+            if self.provider.convert_legacy_marks(profile.id):
+                self.interp.undo.clear()
+            before = self.provider.interp_state(profile.id)
+            n = self.provider.settle_local_interpretation(profile.id)
+            if self.provider.interp_state(profile.id) != before:
+                self.interp.undo.clear()
+            if not n:                           # nothing moved: no message
                 return None
-            self.interp.undo.clear()
             self._reload_interp_layers()
         except STORE_ERRORS as exc:
             self.interp.undo.clear()
             return SETTLE_FAILED.format(profile=name, error=exc)
-        return SETTLED.format(profile=name, n=n) if n else None
+        return SETTLED_ONE.format(profile=name) if n == 1 else SETTLED.format(profile=name,
+                                                                               n=n)
 
     def _reload_interp_layers(self) -> None:
         """The map's interpretation layers read the rebuilt derived tables again."""
@@ -633,22 +687,44 @@ class SectionDock(QDockWidget):
         if wanted == current:
             return None
         text = "Remove reference height" if wanted is None else "Set reference height"
-        self.interp.undo.push_with(self._apply_reference, text, (profile_id, current),
-                                   (profile_id, wanted))
+        try:                                    # the step puts back exactly what it found
+            before = self._reference_snapshot(profile_id)
+        except (*STORE_ERRORS, KeyError) as exc:
+            return self._reference_failed(exc)
+        self.interp.undo.push_with(self._apply_reference, text,
+                                   (profile_id, current, before), (profile_id, wanted, {}))
         return self._reference_error
 
-    def _apply_reference(self, state, _other) -> bool:
+    def _reference_snapshot(self, profile_id: str) -> dict:
+        """The pieces of the editable version on the profile and what is remembered about
+        how they hang on the ground, as a reference-height step keeps them."""
+        import copy
+        store = self.provider.store
+        pieces = (store.pieces(store.current_version().id, profile_id)
+                  if store.has_interpretation() else [])
+        return {"pieces": copy.deepcopy(pieces),
+                "ground": self.provider.interp_state(profile_id)}
+
+    def _apply_reference(self, state, other) -> bool:
         """Apply one side of a reference-height step and zoom the open profile to its full
-        extent. False (the stack drops the step) when the store could not be written; a
-        failure after the store changed (reloading the map's layers) keeps the step."""
-        profile_id, ref = state
+        extent: the first time the provider works it out (``set_reference_height``) and the
+        result is kept in the step; an undo or a later redo puts the kept reference height,
+        pieces and remembered state back exactly, in one transaction. False (the stack drops
+        the step) when the store could not be written; a failure after the store changed
+        (reloading the map's layers) keeps the step."""
+        profile_id, ref, snap = state
         if self.provider is None:
             return False
         try:
-            if ref is None:
-                self.provider.set_reference_height(profile_id, None, None)
-            else:
-                self.provider.set_reference_height(profile_id, ref["s"], ref["z"])
+            if snap:
+                self.provider.write_interp_snapshot(profile_id, ref, snap["pieces"],
+                                                    snap["ground"])
+            else:                               # the first time: worked out, then kept
+                if ref is None:
+                    dz = self.provider.set_reference_height(profile_id, None, None)
+                else:
+                    dz = self.provider.set_reference_height(profile_id, ref["s"], ref["z"])
+                snap.update(_shifted_snapshot(other[2], dz))
             self._reload_interp_layers()
             if profile_id == self.current_profile_id():     # the data moved: keep them in view
                 self._refresh_now()
@@ -688,6 +764,7 @@ class SectionDock(QDockWidget):
         self.fit.reset()
         self.canvas.clear()
         self.layer_list.set_layers(self.provider, [])
+        self.layer_list.set_fill_offers([])
         self._show_errors([])
         self._update_info()
         self.topo.sync()
@@ -706,15 +783,56 @@ class SectionDock(QDockWidget):
     def _sync_layers(self) -> None:
         layers = self._current_layers()
         self.layer_list.set_layers(self.provider, layers)
+        if not layers and self._profile is not None and self.provider is not None:
+            self.layer_list.set_columns_shown(self._shows_columns(self._profile.id))
+        self.layer_list.set_fill_offers(self._fill_offers())
+        if self._reveal is not None and self._reveal in self.layer_list.dataset_ids():
+            self.layer_list.reveal(self._reveal)
+            self._reveal = None
         from .layer_list import error_line
         self._show_errors([error_line(la) for la in layers if la.error is not None])
+
+    def _sounding_sets(self) -> list[tuple[str, str, int, float]]:
+        """``provider.sounding_sets`` of the open profile; [] when it cannot tell just now."""
+        if self._profile is None or self.provider is None:
+            return []
+        try:
+            return self.provider.sounding_sets(self._profile.id)
+        except Exception:                       # a broken layer must never break the panel
+            return []
+
+    def _fill_offers(self) -> list[tuple[str, str]]:
+        """(point layer id, "TEM soundings") of each set the open profile shows two or more
+        soundings of and has no fill for: what Fill Between Soundings offers. Two sets of the
+        same method are told apart by their layer's name."""
+        sets = [(layer_id, label) for layer_id, label, n, _d in self._sounding_sets()
+                if n >= 2 and self.provider.fill_of(self._profile.id, layer_id) is None]
+        labels = [label for _i, label in sets]
+        out = []
+        for layer_id, label in sets:
+            text = "Soundings" if label == "Sounding" else f"{label} soundings"
+            if labels.count(label) > 1:
+                layer = QgsProject.instance().mapLayer(layer_id)
+                text += f" ({layer.name()})" if layer is not None else ""
+            out.append((layer_id, text))
+        return out
+
+    def _shows_columns(self, profile_id: str) -> bool:
+        """Whether the profile's section shows soundings or boreholes."""
+        try:
+            return bool(self.provider.profiles_showing_soundings([profile_id])
+                        or self.provider.profiles_showing_boreholes([profile_id]))
+        except Exception:                       # cannot tell just now: the plain words
+            return False
 
     def info_text(self) -> str:
         return self.info.text()
 
     def _update_info(self) -> None:
-        """Say which electrodes the section shows and that a local section is in depth."""
+        """Say which electrodes the section shows, that a local section is in depth, and
+        that the ground line comes from the soundings' elevations when it does."""
         parts = []
+        change = None
         if self.provider is not None and self._profile is not None:
             pid = self._profile.id
             found = self.provider.electrodes(pid)
@@ -726,6 +844,34 @@ class SectionDock(QDockWidget):
                 parts.append(note)
             if self.provider.is_local(pid):
                 parts.append(LOCAL_INFO)
+            elif note := self.provider.ground_note(pid):
+                parts.append(note)
+            try:                                # not while a frozen version is shown
+                if getattr(self, "interp", None) is None or self.interp.writable():
+                    change = self.provider.ground_change(pid)
+            except Exception:                   # a note must never break the panel
+                change = None
+            if change is not None:
+                parts.append(GROUND_CHANGED.format(x=fmt_trim(change, 2)))
+        if getattr(self, "interp", None) is not None:
+            self.interp.refresh_ground(change)
+        self._info_parts = parts
+        self._show_info()
+
+    def _show_info(self, *_args) -> None:
+        """The line under the section: ``_update_info``'s parts and, at the current zoom,
+        how many soundings have no pixel of their own (said again as the view changes)."""
+        if not hasattr(self, "info"):
+            return                              # still being built
+        parts = list(getattr(self, "_info_parts", []))
+        if getattr(self, "provider", None) is not None and \
+                getattr(self, "_profile", None) is not None:
+            try:
+                from .dock_context import undrawn_note
+                if note := undrawn_note(self):
+                    parts.append(note)
+            except Exception:                   # a note must never break the panel
+                pass
         text = " · ".join(parts)
         self.info.setText(text[:1].upper() + text[1:])     # a line under the section
         self.info.setVisible(bool(parts))
@@ -789,7 +935,7 @@ class SectionDock(QDockWidget):
                 self._click_pos = event.position()
             elif etype == QEvent.Type.MouseButtonPress and \
                     event.button() == Qt.MouseButton.RightButton and \
-                    self.canvas.tool() is self._pan_tool and self._right_click(event):
+                    self._right_button_free() and self._right_click(event):
                 return True
             elif etype == QEvent.Type.MouseButtonRelease and self._click_pos is not None:
                 moved = event.position() - self._click_pos
@@ -833,6 +979,18 @@ class SectionDock(QDockWidget):
             return
         self.handle_click(float(pp.distance()), float(pp.elevation()), global_pos.toPoint())
 
+    def _right_button_free(self) -> bool:
+        """Whether the canvas's tool leaves the right button to the column menu: Pan, adding
+        points and placing notes do; drawing lines and areas (right-click finishes) and
+        editing (right-click ends a move) use it themselves."""
+        from .interp_tools import DrawTool, EditTool
+        tool = self.canvas.tool()
+        if tool is self._pan_tool:
+            return True
+        if isinstance(tool, EditTool):
+            return False
+        return not isinstance(tool, DrawTool) or tool.kind == "point"
+
     def _right_click(self, event) -> bool:
         if self._profile is None or self.provider is None:
             return False
@@ -843,8 +1001,10 @@ class SectionDock(QDockWidget):
                                        event.globalPosition().toPoint())
 
     def handle_right_click(self, s: float, z: float, global_point) -> bool:
-        """A Pan-mode right-click at (s, z): on a borehole column, a menu to hide it in this
-        profile's section (and its plates). True when the menu was shown."""
+        """A right-click at (s, z) (Pan, or a tool that leaves the right button free): on a
+        borehole or sounding column, a menu to hide
+        it in this profile's section (and its plates); on a sounding also to fill between
+        its set's soundings (once per profile). True when the menu was shown."""
         from qgis.PyQt.QtGui import QCursor
 
         from ..core.context import borehole_key
@@ -856,41 +1016,121 @@ class SectionDock(QDockWidget):
         menu = QMenu()                          # parentless (round-1 lifetime rule)
         menu.setToolTipsVisible(True)
         action = menu.addAction(HIDE_IN_SECTION)
+        sounding = point.kind == "sounding"
         if key is None:
             action.setEnabled(False)
-            action.setToolTip(NO_ID_TIP)
+            action.setToolTip(NO_ID_TIP.replace("borehole", "sounding") if sounding
+                              else NO_ID_TIP)
         else:
-            action.setToolTip("Leave this borehole out of this profile's section and plates; "
+            action.setToolTip("Leave this sounding out of this profile's section and plates"
+                              if sounding else
+                              "Leave this borehole out of this profile's section and plates; "
                               "the borehole viewer still shows it")
-            action.triggered.connect(partial(self._hide_borehole, key, point.label))
+            action.triggered.connect(partial(self._hide_borehole, key, point.label,
+                                             sounding))
+        if sounding:
+            self._add_fill_action(menu, point.layer_id)
         menu.exec(global_point if global_point is not None else QCursor.pos())
         return True
 
+    def _add_fill_action(self, menu: QMenu, layer_id: str) -> None:
+        """Fill Between Soundings, a checkable entry: unchecked without a fill (a click adds
+        it; with fewer than two soundings of the set shown it cannot, and says why); with the
+        fill, checked while its layer is ticked in the Layers list, and a click hides or shows
+        it (the row's tick box: one state, two controls)."""
+        from ..core.numbers import fmt_trim
+        from .data import FILL_TOO_FEW
+        action = menu.addAction(FILL_TEXT)
+        action.setCheckable(True)
+        profile_id = self.current_profile_id()
+        fill = self.provider.fill_of(profile_id, layer_id) if profile_id is not None else None
+        if fill is not None:
+            shown = bool(self.provider.style(fill.id).visible)
+            action.setChecked(shown)
+            action.setToolTip(FILL_HIDE_TIP if shown else FILL_SHOW_TIP)
+            action.triggered.connect(partial(self.set_fill_shown, fill.id, not shown))
+            return
+        found = next((s for s in self._sounding_sets() if s[0] == layer_id), None)
+        if found is None or found[2] < 2:
+            action.setEnabled(False)
+            distance = found[3] if found is not None else 25.0
+            action.setToolTip(FILL_TOO_FEW.format(distance=fmt_trim(distance, 2)))
+            return
+        action.setToolTip(FILL_TIP)
+        action.triggered.connect(partial(self.add_fill, layer_id))
+
+    def add_fill(self, layer_id: str, *_args) -> None:
+        """Add the fill between the soundings of ``layer_id`` to the open profile's layers
+        (Remove on its row takes it away again; the soundings are never touched); its new
+        row is scrolled into view."""
+        profile_id = self.current_profile_id()
+        if profile_id is None or self.provider is None:
+            return
+        try:
+            d = self.provider.add_fill(profile_id, layer_id)
+        except ValueError as exc:
+            self.readout.setText(str(exc))
+            return
+        self._reveal = d.id
+        self._added_text = f"“{d.name}” added to this profile's layers"
+        self.readout.setText(self._added_text)
+
+    def set_fill_shown(self, dataset_id: str, shown: bool, *_args) -> None:
+        """Show or hide a fill as its row's tick box does (nothing is removed), and say so."""
+        from .data import layer_name
+        d = next((d for d in self.provider.store.datasets(self.current_profile_id() or "")
+                  if d.id == dataset_id), None) if self.provider is not None else None
+        if d is None:
+            return
+        self.layer_list.set_visible(dataset_id, shown)
+        text = (FILL_SHOWN if shown else FILL_HIDDEN).format(name=layer_name(d))
+        self.readout.setText(text)
+        bar = self.layer_list.message_bar
+        if bar is not None:
+            from ..ids import NAME
+            bar.pushInfo(NAME, text)
+
+    def _layers_changed(self, *_args) -> None:
+        """A layer was restyled or removed: a line saying a fill was added is no news any
+        more."""
+        if getattr(self, "_added_text", None) and self.readout.text() == self._added_text:
+            self.readout.setText("")
+        self._added_text = None
+
     def _show_hidden_menu(self, global_point) -> bool:
-        """Off the columns: when boreholes are hidden in this profile, offer them back
-        (the only way back when every borehole is hidden). True when the menu was shown."""
+        """Off the columns: when boreholes or soundings are hidden in this profile, offer
+        them back (the only way back when all are hidden). True when the menu was shown."""
         from qgis.PyQt.QtGui import QCursor
         profile_id = self.current_profile_id()
         hidden = self.provider.hidden_keys(profile_id) if profile_id else set()
         if not hidden:
             return False
+        items = self.provider.context(profile_id, include_hidden=True)
+        sounding_layers = {v.layer_id for v in items.sounding_views.values()} \
+            if items is not None else set()
+        soundings = sum(1 for layer_id, _bid in hidden if layer_id in sounding_layers)
+        boreholes = len(hidden) - soundings
         menu = QMenu()
-        action = menu.addAction(show_hidden_text(len(hidden)))
+        action = menu.addAction(show_hidden_text(len(hidden), boreholes > 0, soundings > 0))
         action.triggered.connect(partial(self._set_hidden, sorted(hidden), False,
-                                         f"{len(hidden)} borehole(s) shown again"))
+                                         f"{counted(boreholes, soundings)} shown again",
+                                         hidden_words(boreholes > 0, soundings > 0).lower()))
         menu.exec(global_point if global_point is not None else QCursor.pos())
         return True
 
-    def _hide_borehole(self, key, label: str, *_args) -> None:
+    def _hide_borehole(self, key, label: str, sounding: bool = False, *_args) -> None:
         self._set_hidden([key], True, f"{label} hidden in this section – right-click the "
-                                      "section to show it again")
+                                      "section to show it again",
+                         "sounding" if sounding else "borehole")
 
-    def _set_hidden(self, keys, hidden: bool, message: str, *_args) -> None:
-        """Hide or show boreholes in this profile, on the panel's undo stack."""
+    def _set_hidden(self, keys, hidden: bool, message: str, what: str = "", *_args) -> None:
+        """Hide or show boreholes or soundings in this profile, on the panel's undo stack;
+        ``what`` names them in the undo text."""
         profile_id = self.current_profile_id()
         if profile_id is None or self.provider is None:
             return
-        text = "Hide borehole" if hidden else "Show boreholes"
+        what = what or ("borehole" if hidden else "boreholes")
+        text = f"Hide {what}" if hidden else f"Show {what}"
         self.interp.undo.push_with(self._apply_hidden, text,
                                    (profile_id, list(keys), not hidden),
                                    (profile_id, list(keys), hidden))
@@ -933,22 +1173,28 @@ class SectionDock(QDockWidget):
         return self.readout.text()
 
     def handle_click(self, s: float, z: float, global_point) -> None:
-        """A Pan-mode click at (s, z): on a borehole column alone it opens the borehole
-        viewer; together with an interpretation piece the details show as before, with an
+        """A Pan-mode click at (s, z): on a borehole or sounding column alone it opens the
+        borehole viewer on it; together with an interpretation piece the details show as before, with an
         "Open in borehole viewer" link; anywhere else the details tooltip as before."""
-        from .dock_context import borehole_hit, click_details
+        from .dock_context import click_details, column_hit
         self.hide_details_popup()
-        hit = borehole_hit(self, s, z)
+        hit = column_hit(self, s, z)
         lines = click_details(self, s, z)
         piece = any(line.startswith("Interpretation") for line in lines)
         if hit is not None and not piece:
-            self.borehole_clicked.emit(*hit)
+            self.column_clicked(*hit)
             return
         if hit is not None:
             self._show_popup(lines, hit, global_point)
             return
         if lines and global_point is not None:
             QToolTip.showText(global_point, "\n".join(lines), self.canvas)
+
+    def column_clicked(self, kind: str, entry: int, label: str) -> None:
+        """Open the borehole viewer on a clicked column: a borehole's and a sounding's
+        entry count in their own lists, so each goes out on its own signal."""
+        (self.sounding_clicked if kind == "sounding" else self.borehole_clicked).emit(entry,
+                                                                                       label)
 
     def hide_details_popup(self) -> None:
         if self.details_popup is not None:
@@ -970,7 +1216,7 @@ class SectionDock(QDockWidget):
 
         def opened(_link, hit=hit):
             popup.hide()
-            self.borehole_clicked.emit(*hit)
+            self.column_clicked(*hit)
 
         popup.linkActivated.connect(opened)
         body = "<br>".join(html.escape(line).replace("  ", "&nbsp;&nbsp;") for line in lines)
@@ -1017,6 +1263,16 @@ class SectionDock(QDockWidget):
 
     def cursor_chainage(self) -> float | None:
         return self._cursor_s
+
+    def visible_stretch(self) -> tuple[float, float] | None:
+        """(s0, s1): the stretch of the open profile the section shows, in forward chainage
+        (as the provider's context); None with no profile open."""
+        if self._profile is None:
+            return None
+        d = self.canvas.visibleDistanceRange()
+        if not d.upper() > d.lower():
+            return None
+        return float(d.lower()), float(d.upper())
 
     def _update_guide(self, *_) -> None:
         s = self._cursor_s
@@ -1218,3 +1474,19 @@ class SectionDock(QDockWidget):
         self.readout.setText(text)
         if self._profile is None:
             self.empty_hint.setText(HINT_NO_PROFILE_LINK if text == HINT_NO_PROFILE else text)
+
+
+def _shifted_snapshot(before: dict, dz: float) -> dict:
+    """A reference-height step's after side, from its before side: the pieces drawn without
+    heights moved up by ``dz`` exactly as ``store.shift_pieces`` moves them, the rest and
+    what is remembered as they were (``SectionDataProvider.set_reference_height``)."""
+    import copy
+
+    from .topography import marked_ids
+    pieces = copy.deepcopy(before["pieces"])
+    marked = marked_ids(before["ground"])
+    if dz != 0.0:
+        for p in pieces:
+            if p.id in marked:
+                p.vertices = [(float(s), float(float(z) + dz)) for s, z in p.vertices]
+    return {"pieces": pieces, "ground": copy.deepcopy(before["ground"])}

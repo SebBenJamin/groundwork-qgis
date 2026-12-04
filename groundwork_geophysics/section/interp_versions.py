@@ -7,6 +7,15 @@ from qgis.PyQt.QtWidgets import (QComboBox, QHBoxLayout, QInputDialog, QLabel, Q
                                  QMessageBox, QWidget)
 
 DRAW_KEYS = ("line", "polygon", "point", "edit", "undo", "redo", "types")
+#: what a store that cannot be read or written raises
+STORE_ERRORS = (OSError, ValueError, RuntimeError)
+FREEZE_FAILED = "The version could not be frozen: {error}. Nothing was changed."
+RESTORE_FAILED = "The version could not be restored: {error}. Nothing was changed."
+FROZEN_NOT_RESTORED = ("The current interpretation was frozen as \u201c{name}\u201d, but the "
+                       "version could not be restored: {error}. The current interpretation "
+                       "is unchanged.")
+KEPT_AT_ELEVATIONS = ("The interpretation on {profiles} is kept at its elevations: a layer or "
+                      "file that may give heights is missing just now.")
 
 
 class VersionBar:
@@ -141,8 +150,14 @@ class VersionBar:
         name = self.ask_name("Name for the frozen version")
         if not name:
             return
-        store.ensure_interpretation()
-        store.freeze_current(name)
+        try:
+            store.ensure_interpretation()
+            # its pieces with the ground they hang on, in one transaction
+            self.ctl.dock.provider.freeze_interpretation(name)
+        except STORE_ERRORS as exc:             # nothing was frozen: the steps stay valid
+            self.ctl.notify(FREEZE_FAILED.format(error=exc))
+            return
+        self.ctl.undo.clear()                   # its steps belong to what was frozen
         self.refresh(self.combo.currentData() or "")
 
     def start_from(self) -> None:
@@ -153,14 +168,32 @@ class VersionBar:
         choice = self.ask_restore()
         if choice is None:
             return
+        provider = self.ctl.dock.provider
+        frozen_first = None
         if choice == "freeze":
             name = self.ask_name("Name for the current version before replacing it")
             if not name:
                 return
-            store.freeze_current(name)
-        store.restore_from(vid)
+            try:
+                provider.freeze_interpretation(name)
+            except STORE_ERRORS as exc:
+                self.ctl.notify(FREEZE_FAILED.format(error=exc))
+                return
+            self.ctl.undo.clear()
+            frozen_first = name
+        try:
+            # the pieces and the ground they hang on as frozen, in one transaction
+            unsure = provider.restore_interpretation(vid)
+        except (*STORE_ERRORS, KeyError) as exc:    # nothing was replaced: the steps stay
+            self.ctl.notify(FROZEN_NOT_RESTORED.format(name=frozen_first, error=exc)
+                            if frozen_first else RESTORE_FAILED.format(error=exc))
+            self.refresh(vid)
+            return
+        self.ctl.undo.clear()                   # an older step could save replaced pieces
         self.refresh("")
         self.ctl.changed(store.current_version().id)
+        if unsure:
+            self.ctl.notify(KEPT_AT_ELEVATIONS.format(profiles=", ".join(unsure)))
 
 
 def _ask_name(parent, title: str) -> str | None:

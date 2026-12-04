@@ -1,5 +1,6 @@
 """The readout lines for third-party context under the cursor, and the second readout line."""
 import numpy as np
+import pytest
 
 from groundwork_geophysics.core.colors import ColorScale
 from groundwork_geophysics.core.context import (BandSegment, ContextItems, Crossing, LogInterval,
@@ -9,6 +10,9 @@ from groundwork_geophysics.section.context_readout import context_hits
 from groundwork_geophysics.section.readout import format_readout
 
 S = np.array([0.0, 100.0])
+#: numbers are written in QGIS's locale: the session's app pins it to "24.5" (conftest), so
+#: the file reads the same run alone as in the folder run, on any machine
+pytestmark = pytest.mark.usefixtures("qgis_app")
 
 
 def _items():
@@ -192,3 +196,42 @@ def test_readout_one_line_per_strip():
     plain = ContextItems(band=[BandSegment(0, 30, "Talsand")])
     assert context_hits(plain, 10.0, 0.0, tol_s=1.0, column_half_width_s=0.5) == [
         "Surface geology: Talsand"]
+
+
+def _sounding(doi=30.5, residual=0.8512, **kw):
+    return ProjectedPoint(20.0, 4.0, "S1", "sounding", 100.0, entry=0, bid="S1",
+                          layer_id="pts", tops=np.array([0.0, 5.0, 12.346]),
+                          values=np.array([35.0, 120.4, 8.123]), bottom=40.0,
+                          total_depth=40.0, doi=doi, residual=residual, method="tem", **kw)
+
+
+def test_sounding_readout_names_the_layer_its_resistivity_doi_and_residual():
+    from groundwork_geophysics.section.context_readout import borehole_details
+    items = ContextItems(points=[_sounding()])
+    kw = dict(tol_s=1.0, column_half_width_s=0.5)
+    assert context_hits(items, 20.2, 92.0, **kw) == [
+        "S1 (TEM), 5–12.35 m: 120 Ω·m, DOI 30.5 m, residual 0.851"]
+    assert context_hits(items, 20.2, 80.0, **kw) == [
+        "S1 (TEM), below 12.35 m: 8.12 Ω·m, DOI 30.5 m, residual 0.851"]
+    assert context_hits(items, 20.2, 59.0, **kw) == []          # below where it is drawn
+    assert context_hits(items, 20.7, 92.0, **kw) == []          # beside the column
+    plain = ContextItems(points=[_sounding(doi=None, residual=None)])
+    assert context_hits(plain, 20.0, 98.0, **kw) == ["S1 (TEM), 0–5 m: 35 Ω·m"]
+    # the click tooltip says the same
+    assert borehole_details(plain, 20.0, 98.0, 0.5) == ["S1 (TEM), 0–5 m: 35 Ω·m"]
+
+
+def test_sounding_without_a_top_hangs_from_the_surface_in_the_readout():
+    items = ContextItems(points=[_sounding(doi=None, residual=None)])
+    items.points[0].z_top = None
+    surface = (S, np.array([50.0, 50.0]))
+    assert context_hits(items, 20.0, 48.0, 1.0, 0.5, surface=surface) == [
+        "S1 (TEM), 0–5 m: 35 Ω·m"]
+
+
+def test_sounding_column_is_found_under_the_cursor():
+    from groundwork_geophysics.section.context_readout import borehole_at
+    p = _sounding()
+    items = ContextItems(points=[p])
+    assert borehole_at(items, 20.2, 70.0, 0.5) is p
+    assert borehole_at(items, 20.2, 55.0, 0.5) is None          # below its bottom

@@ -369,7 +369,10 @@ def field_notes_text(store, plate, names: dict) -> str:
             pids.append(f.profile_id)
     lines = []
     for pid in pids:
-        notes = sorted((n for n in store.field_notes(pid) if n.shown),
+        from ..core.field_notes import on_profile
+        # the part on the profile, as the section shows it (a note kept beyond goes)
+        notes = sorted(on_profile([n for n in store.field_notes(pid) if n.shown],
+                                  store.profile(pid).chainage.length),
                        key=lambda n: (n.s_from, n.s_to if n.s_to is not None else n.s_from))
         for n in notes:
             where = f"{_metres(n.s_from)} m" if n.s_to is None else \
@@ -466,6 +469,28 @@ def _write_text(label, text: str) -> bool:
     label.setText(text)
     label.setCustomProperty(WRITTEN, text)
     return False
+
+
+TEMPLATE_LEGEND_TITLE = "Boreholes"        # the templates' own text over the borehole legend
+#: on an item the plugin hid because it had nothing to list (a legend the user hid stays so)
+HIDDEN_EMPTY = "wb_hidden_empty"
+
+
+def _update_legend_title(label, legend, rows=None) -> None:
+    """The heading over the borehole legend names what it lists: "Boreholes", "Soundings"
+    or "Boreholes and soundings" (a user's own text is kept). ``rows``: the legend's rows
+    when already read."""
+    if not isinstance(label, QgsLayoutItemLabel):
+        return
+    from .items import sounding_row
+    rows = legend.rows() if rows is None else rows
+    soundings = any(sounding_row(symbol) for _label, symbol in rows)
+    boreholes = any(not sounding_row(symbol) for _label, symbol in rows)
+    text = "Boreholes and soundings" if soundings and boreholes else \
+        "Soundings" if soundings else TEMPLATE_LEGEND_TITLE
+    if label.customProperty(WRITTEN) is None and label.text() == TEMPLATE_LEGEND_TITLE:
+        label.setCustomProperty(WRITTEN, TEMPLATE_LEGEND_TITLE)    # the template's, not an edit
+    _write_text(label, text)
 
 
 def _went_stale(label, text: str) -> bool:
@@ -734,6 +759,18 @@ def _build_plate(project, store, provider, plate) -> QgsPrintLayout:
     if bl is not None and hasattr(bl, "frame_ids"):
         bl.frame_ids = [f.frame_id for f in plate.frames if f.look.boreholes]
         bl.refresh()
+        rows = bl.rows()
+        title = layout.itemById("wb_legend_boreholes_title")
+        _update_legend_title(title, bl, rows)
+        for item in (bl, title):                # nothing to list: no empty block printed
+            if item is None:
+                continue
+            if not rows and item.isVisible():
+                item.setVisibility(False)
+                item.setCustomProperty(HIDDEN_EMPTY, True)
+            elif rows and item.customProperty(HIDDEN_EMPTY):
+                item.setVisibility(True)        # shown again only when the plugin hid it
+                item.removeCustomProperty(HIDDEN_EMPTY)
     stale = []
     notes = layout.itemById("wb_field_notes")
     if isinstance(notes, QgsLayoutItemLabel):
@@ -750,11 +787,38 @@ def _build_plate(project, store, provider, plate) -> QgsPrintLayout:
                    if f.profile_id in profiles for d in ms}.values())
     crs = QgsCoordinateReferenceSystem(store.crs_authid)
     _update_stamp(layout, stamp_texts(plate, [p.name for p in on_plate], models, stamp_fits,
-                                      crs.authid() or store.crs_authid, crs.description()))
+                                      crs.authid() or store.crs_authid, crs.description(),
+                                      sounding_methods(provider, plate, profiles, models)))
 
     layout.setCustomProperty(FIT_PROPERTY, "; ".join(not_fitting))
     layout.refresh()
     return layout
+
+
+def sounding_methods(provider, plate, profiles: dict, models: list) -> list[str]:
+    """The methods ("TEM", "VES") of the soundings the plate shows: as columns in a frame
+    showing them, or as a fill among its models; in plate order, once each."""
+    from ..core.dataset_types import is_fill_kind
+    from ..core.soundings import method_label
+    out: list[str] = []
+
+    def add(method: str) -> None:
+        label = method_label(method) if (method or "").strip() else ""
+        if label and label not in out:
+            out.append(label)
+    for f in plate.frames:
+        if f.profile_id not in profiles or not f.look.boreholes:
+            continue
+        ctx = provider.drawn_context(f.profile_id)
+        for p in ctx.points if ctx is not None else []:
+            if p.kind == "sounding" and p.entry in ctx.sounding_views:
+                add(ctx.sounding_views[p.entry].method)
+    for d in models:
+        if is_fill_kind(d.kind):
+            facts = provider.fill_facts(d)
+            if facts is not None and facts.method != method_label(""):   # not "Sounding"
+                add(facts.method)
+    return out
 
 
 def _update_section_title(layout, n: int, frame, profile, replace: bool) -> None:

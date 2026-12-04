@@ -195,10 +195,20 @@ def _ticks(painter, rc, col: QRectF, y_of_depth, depth: float) -> None:
                                  y + fm.ascent() / 2 - 1), text)
 
 
-def track_header_px(font: QFont) -> float:
-    """How far a curve track's header (its name and scale lines) reaches above the track."""
+def track_header_px(font: QFont, lines: int = 2) -> float:
+    """How far a curve track's header reaches above the track: its name and its scale line
+    (``lines`` 2), or the scale line alone (1)."""
     from qgis.PyQt.QtGui import QFontMetricsF
-    return 2 * QFontMetricsF(font).height() + 2
+    return lines * QFontMetricsF(font).height() + 2
+
+
+def header_lines(p, keys, styles: dict) -> int:
+    """The lines above ``p``'s curve tracks: 0 without a shown curve, 1 (the scale) when
+    every shown curve's name is switched off in its style, else 2."""
+    shown = shown_curve_keys(p, keys)
+    if not shown:
+        return 0
+    return 2 if any((styles.get(k) or CurveStyle()).caption for k in shown) else 1
 
 
 def layer_text_width(p, font: QFont) -> float:
@@ -265,7 +275,7 @@ def _track(painter, rc, track: QRectF, y_of_depth, curve, style: CurveStyle, giv
     if curve is None or len(curve.depth) == 0:
         return
     if rng is None:                               # nothing to draw: say which curve it is
-        _header(painter, rc, track, curve, None)
+        _header(painter, rc, track, curve, None, style.caption)
         return
     f = track_fraction(curve.values, rng[0], rng[1], style.log)
     xs = track.left() + f * track.width()
@@ -286,16 +296,19 @@ def _track(painter, rc, track: QRectF, y_of_depth, curve, style: CurveStyle, giv
             painter.drawPoint(pts[0])
         else:
             painter.drawPolyline(QPolygonF(pts))
-    _header(painter, rc, track, curve, rng)
+    _header(painter, rc, track, curve, rng, style.caption)
 
 
-def _header(painter, rc, track: QRectF, curve, rng) -> None:
+def _header(painter, rc, track: QRectF, curve, rng, caption: bool = True) -> None:
+    """The scale's ends above the track and, with ``caption``, the curve's name and unit
+    above them."""
     painter.setFont(text_font(painter, rc))
     painter.setPen(QPen(QColor(*TEXT_RGB)))
     fm = painter.fontMetrics()
     y = track.top() - 2
-    painter.drawText(QPointF(track.left(), y - fm.height()),
-                     f"{curve.name} {curve.unit}".strip())
+    if caption:
+        painter.drawText(QPointF(track.left(), y - fm.height()),
+                         f"{curve.name} {curve.unit}".strip())
     if rng is None:
         return
     lo, hi = f"{rng[0]:g}", f"{rng[1]:g}"
