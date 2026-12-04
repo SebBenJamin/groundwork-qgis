@@ -130,7 +130,8 @@ def test_reopened_project_frames_draw(store_with_model, qgis_app, tmp_path):
     for lay in prj.layoutManager().printLayouts():
         for it in lay.items():
             if isinstance(it, QgsLayoutItemElevationProfile):
-                it.setSources([])
+                from groundwork_geophysics.section.profile_source import clear_sources
+                clear_sources(it)
     unregister_frame_sources()
     prj.clear()
 

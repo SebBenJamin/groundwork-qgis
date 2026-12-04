@@ -547,9 +547,9 @@ def register_source(provider: SectionDataProvider) -> WorkbenchProfileSource:
     """Register a source for ``provider``, replacing any registered workbench source.
 
     The registry owns the source. Replacing it **destroys the previous source**, so
-    callers must first detach that source everywhere it is used (``canvas.setSources([])``
-    on every elevation-profile canvas, and clear the sources of any layout elevation-profile
-    items); canvases and layout items hold raw pointers to it."""
+    callers must first detach that source everywhere it is used (``clear_sources`` on
+    every elevation-profile canvas and layout elevation-profile item); canvases and layout
+    items hold raw pointers to it."""
     registry = QgsApplication.profileSourceRegistry()
     if registry.findSourceById(SOURCE_ID) is not None:
         registry.unregisterProfileSource(SOURCE_ID)
@@ -562,13 +562,65 @@ def register_source(provider: SectionDataProvider) -> WorkbenchProfileSource:
 def unregister_source(source: WorkbenchProfileSource) -> None:
     """Remove ``source`` from the registry, which **destroys** it; no-op if it is not
     the registered workbench source (e.g. already replaced). Callers must first detach it
-    from the canvases they own (``canvas.setSources([])``) and from layout elevation-profile
-    items. Canvases the plugin does not own, such as QGIS's own Elevation Profile tool,
+    from the canvases they own and from layout elevation-profile items
+    (``clear_sources``). Canvases the plugin does not own, such as QGIS's own Elevation Profile tool,
     add registered sources and drop unregistered ones themselves in QGIS 4.2
     (tests/section/test_registry_canvases.py)."""
     registry = QgsApplication.profileSourceRegistry()
     if registry.findSourceById(SOURCE_ID) is source:
         registry.unregisterProfileSource(SOURCE_ID)
+
+
+BLANK_ID = f"{SOURCE_ID}:blank"
+_blank = None       # the registered BlankProfileSource, while there is one
+
+
+class BlankProfileSource(QgsAbstractProfileSource):
+    """A source that draws nothing: what a canvas or layout item is given where QGIS takes
+    no empty list of sources (``clear_sources``)."""
+
+    def profileSourceId(self):
+        return BLANK_ID
+
+    def profileSourceName(self):
+        return f"{SOURCE_NAME} (empty)"
+
+    def createProfileGenerator(self, request):
+        return None
+
+
+def clear_sources(target) -> None:
+    """Leave ``target`` (a profile canvas or a layout elevation-profile item) with nothing
+    to draw. QGIS 4.2 takes an empty list; QGIS 4.4 refuses one from Python with a
+    TypeError, so there the target gets the registered ``BlankProfileSource`` instead
+    (registered at the first such call, removed by ``unregister_blank_source``)."""
+    try:
+        target.setSources([])
+        return
+    except TypeError:
+        pass
+    global _blank
+    registry = QgsApplication.profileSourceRegistry()
+    if _blank is None or registry.findSourceById(BLANK_ID) is None:
+        blank = BlankProfileSource()
+        if not registry.registerProfileSource(blank):
+            return
+        _blank = blank                          # kept: the registry's pointer is this object
+    target.setSources([_blank])
+
+
+def is_cleared(target) -> bool:
+    """Whether ``target`` holds no source that draws (none, or only the blank one)."""
+    return all(s.profileSourceId() == BLANK_ID for s in target.sources())
+
+
+def unregister_blank_source() -> None:
+    """Remove the blank source from the registry (which destroys it); no-op without one."""
+    global _blank
+    registry = QgsApplication.profileSourceRegistry()
+    if registry.findSourceById(BLANK_ID) is not None:
+        registry.unregisterProfileSource(BLANK_ID)
+    _blank = None
 
 
 class FrameProfileSource(WorkbenchProfileSource):

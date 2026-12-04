@@ -31,7 +31,7 @@ from ..ids import LEGACY_ID
 from .data import identify_layers
 from .dock_context import context_lines
 from .layer_list import FILL_TEXT, LayerList
-from .profile_source import SOURCE_ID
+from .profile_source import SOURCE_ID, clear_sources, is_cleared
 from .readout import format_readout
 from .topo_switch import TopoSwitch
 from .topography import INTERP_GROUND, waits_to_settle
@@ -384,7 +384,7 @@ class SectionDock(QDockWidget):
             self.provider.active_profile_id = None
             if self._on_provider_changed in self.provider.on_change:
                 self.provider.on_change.remove(self._on_provider_changed)
-        self.canvas.setSources([])
+        clear_sources(self.canvas)
         self._refresh_timer.stop()
         self.provider = provider
         self._typed_ve.clear()                  # another project's profiles
@@ -608,7 +608,7 @@ class SectionDock(QDockWidget):
         self.topo.sync()
         self.canvas.setCrs(QgsCoordinateReferenceSystem(self.provider.store.crs_authid))
         self._set_curve(profile)
-        if self._source is not None and not self.canvas.sources():
+        if self._source is not None and is_cleared(self.canvas):
             self.canvas.setSources([self._source])
         self._sync_layers()
         self._update_info()

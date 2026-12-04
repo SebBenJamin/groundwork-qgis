@@ -19,7 +19,8 @@ from .section.data import SectionDataProvider
 from .section.dock import UNCUT_3D_TEXT, SectionDock
 from .section.map_link import MapLink
 from .section.view3d_link import View3dLink
-from .section.profile_source import register_source, unregister_source
+from .section.profile_source import (register_source, unregister_blank_source,
+                                     unregister_source)
 from .section.style_watch import StyleWatch
 from .ui import derived_layers, project_actions, view3d_layers, view3d_view
 from .ui.context_dialog import read_settings
@@ -218,6 +219,7 @@ class WorkbenchPlugin:
             self.dock = None
         self._drop_plate_sources()
         self._drop_source()
+        unregister_blank_source()               # QGIS 4.4: what cleared canvases were given
         self._close_gatherer()
         self.provider = None
         if self.menu is not None:

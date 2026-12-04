@@ -12,7 +12,7 @@ from qgis.core import (QgsApplication, QgsCoordinateReferenceSystem,
 
 from ..core.plates import plates_from_json, plates_to_json
 from ..ids import LEGACY_ID
-from ..section.profile_source import FrameProfileSource
+from ..section.profile_source import FrameProfileSource, clear_sources
 
 SCOPE = LEGACY_ID
 PLATES_KEY = "plates"
@@ -41,7 +41,7 @@ def frame_items(project) -> list:
 
 def detach_frame_items(project) -> None:
     for item in frame_items(project):
-        item.setSources([])
+        clear_sources(item)
 
 
 def unregister_frame_sources() -> None:
@@ -83,7 +83,7 @@ def attach_frame_sources(project, store, sources: dict) -> None:
         frame, source = by_frame.get(fid), sources.get(fid)
         profile = profiles.get(frame.profile_id) if frame is not None else None
         if source is None or profile is None:
-            item.setSources([])
+            clear_sources(item)
             continue
         item.setCrs(QgsCoordinateReferenceSystem(store.crs_authid))
         item.setProfileCurve(profile_curve(profile))
