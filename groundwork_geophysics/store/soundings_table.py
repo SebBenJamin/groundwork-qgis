@@ -82,7 +82,11 @@ def _srs(crs_authid: str):
     if not crs_authid:
         return None
     srs = osr.SpatialReference()
-    if srs.SetFromUserInput(crs_authid) != 0:
+    try:
+        known = srs.SetFromUserInput(crs_authid) == 0
+    except RuntimeError:        # GDAL raises instead when something switched its exceptions on
+        known = False
+    if not known:
         raise ValueError(f"unknown coordinate reference system {crs_authid}")
     srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
     return srs
