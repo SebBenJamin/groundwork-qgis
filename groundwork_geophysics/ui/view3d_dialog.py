@@ -10,7 +10,7 @@ from __future__ import annotations
 from qgis.gui import QgsCollapsibleGroupBox, QgsDoubleSpinBox
 from qgis.PyQt.QtCore import QLocale, Qt, pyqtSignal
 from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
-                                 QHBoxLayout, QHeaderView, QLabel, QPushButton, QTreeWidget,
+                                 QHBoxLayout, QHeaderView, QLabel, QMenu, QPushButton, QTreeWidget,
                                  QTreeWidgetItem, QVBoxLayout)
 
 from ..core.dataset_types import type_label
@@ -46,6 +46,9 @@ LOOK_ITEMS = (
      "profile's pictured models in one picture. No values on Identify."))
 LOOK_TIP = "How this model stands in the 3D view"
 LOOK_OFF_TIP = "Tick the model to choose how it stands in the 3D view"
+LOOK_ALL_TEXT = "Show All As"
+LOOK_ALL_TIP = ("Set Show As for every model at once. A model that cannot stand that way (a "
+                "reflection section is always a section picture) keeps its own.")
 INTERP_TEXT = "Section pictures show the interpretation"
 INTERP_TIP = ("Paint the interpretation into each profile's section picture as the section "
               "panel draws it: fills, hatches, transparency and names")
@@ -174,6 +177,18 @@ class View3dDialog(QDialog):
         ticks.addWidget(self.select_all)
         ticks.addWidget(self.deselect_all)
         ticks.addStretch(1)
+        self.look_all = QPushButton(LOOK_ALL_TEXT)
+        self.look_all.setToolTip(LOOK_ALL_TIP)
+        menu = QMenu(self.look_all)
+        menu.setToolTipsVisible(True)
+        for value, text, tip in LOOK_ITEMS:
+            action = menu.addAction(text)
+            action.setToolTip(tip)
+            action.setData(value)
+            action.triggered.connect(lambda _=False, v=value: self.set_all_looks(v))
+        self.look_all.setMenu(menu)
+        self.look_all.setEnabled(bool(self._looks))
+        ticks.addWidget(self.look_all)
         interp = QHBoxLayout()
         interp.addWidget(self.interpretation, 1)
         interp.addWidget(self.restyle)
@@ -206,6 +221,14 @@ class View3dDialog(QDialog):
                 continue
             for k in range(top.childCount()):
                 top.child(k).setCheckState(0, state)
+
+    def set_all_looks(self, look: str) -> None:
+        """Set every model's Show As to ``look`` where the model offers it (ticked or not, so
+        a model ticked later stands the same way)."""
+        for combo in self._looks.values():
+            i = combo.findData(look)
+            if i >= 0:
+                combo.setCurrentIndex(i)
 
     def tick(self, models, boreholes) -> None:
         """Tick these models (dataset ids) and these profiles' boreholes (profile ids): what

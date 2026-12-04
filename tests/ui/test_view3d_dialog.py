@@ -251,3 +251,23 @@ def test_select_all_and_deselect_all(store):
     assert dialog.choice().models == frozenset() and dialog.choice().boreholes == frozenset()
     assert all(dialog.tree.topLevelItem(i).checkState(0) == Qt.CheckState.Unchecked
                for i in range(dialog.tree.topLevelItemCount()))
+
+
+def test_show_all_as_sets_every_model_that_offers_it(store, tmp_path):
+    from groundwork_geophysics.ui.view3d_dialog import LOOK_ITEMS, View3dDialog
+    from groundwork_geophysics.ui.view3d_layers import Choice
+    first = next(d for d in store.datasets("p1") if d.id == "m1")
+    store.save_dataset(Dataset("m2", "p2", "", "ert_model", first.source_path, first.source_mtime,
+                               first.source_sha1, "r2_res_dat", {"z_kind": "elevation"}, {},
+                               name="Model two"))
+    dialog = View3dDialog(store, Choice(models=frozenset({"m1"})))
+    actions = dialog.look_all.menu().actions()
+    assert [a.text() for a in actions] == [text for _, text, _ in LOOK_ITEMS]
+    actions[1].trigger()                                    # Point Cloud
+    assert dialog.choice().looks == {"m1": "cloud", "m2": "cloud"}      # unticked ones too
+    only_picture = dialog._look_combo(dialog._look_items["m2"], "picture", ("picture",))
+    dialog._looks["m2"] = only_picture                      # as a reflection section has it
+    actions[0].trigger()
+    assert dialog._looks["m1"].currentData() == "section"
+    assert only_picture.currentData() == "picture"          # keeps its own
+
