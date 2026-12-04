@@ -51,6 +51,11 @@ LINE_COLOUR_TIP = "The colour of every contour line of this model"
 GAP_LABEL = "Fill gaps up to"
 GAP_TIP = ("Neighbouring soundings up to this far apart are joined; farther ones each keep a "
            "short stretch. Auto: three times the usual distance between the soundings")
+COLUMNS_LABEL = "Soundings"
+COLUMNS_TEXT = "Draw as columns over the fill"
+COLUMNS_TIP = ("Untick to draw the fill alone on this profile, without the soundings' columns, "
+               "names and curves. The fill is still made from them, and they come back when "
+               "the fill is unticked in the Layers list")
 FILL_FADE_TEXT = "Fade below the depth of investigation"
 FILL_NO_DOI_TIP = "These soundings have no depth of investigation (DOI)"
 FILL_CELLS_TEXT = "Cells"
@@ -448,6 +453,12 @@ class DisplayDialog(ColorScaleDialog):
         self.gap_spin.setValue(gap if gap is not None else 0.0)
         form.addRow(GAP_LABEL, self.gap_spin)
         form.setRowVisible(self.gap_spin, self._fill)
+        self.columns_check = QCheckBox(COLUMNS_TEXT)
+        self.columns_check.setObjectName("columns_check")
+        self.columns_check.setToolTip(COLUMNS_TIP)
+        self.columns_check.setChecked(getattr(style, "fill_columns", True))
+        form.addRow(COLUMNS_LABEL, self.columns_check)
+        form.setRowVisible(self.columns_check, self._fill)
 
     def _gap(self) -> float | None:
         """The typed gap in metres; None for Auto (and for a layer that is no fill)."""
@@ -1296,7 +1307,9 @@ class DisplayDialog(ColorScaleDialog):
             coverage_threshold=(self.threshold_spin.value() if self.coverage_group.isEnabled()
                                 else self._style.coverage_threshold),
             fade_mode="blank" if self.blank_radio.isChecked() else "fade",
-            fill_gap=self._gap())
+            fill_gap=self._gap(),
+            fill_columns=(self.columns_check.isChecked() if self._fill
+                          else getattr(self._style, "fill_columns", True)))
 
     def apply(self) -> bool:
         try:

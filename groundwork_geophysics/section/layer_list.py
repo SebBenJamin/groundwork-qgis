@@ -42,7 +42,7 @@ NEEDS_LIBRARY_TIP = "Install {name} first"
 DISPLAY_FIELDS = ("scale", "mode", "contour_step", "contour_major", "contour_minor",
                   "grid_cell", "interpolation", "fade_coverage", "coverage_threshold",
                   "fade_mode", "shown", "clip_percent", "gain", "contour_colour",
-                  "contour_width", "max_depth", "fill_gap")
+                  "contour_width", "max_depth", "fill_gap", "fill_columns")
 DISPLAY_TEXT = "Display…"
 MISFIT_TEXT = "Misfit summary…"
 INFO_TEXT = "Dataset info…"
@@ -52,6 +52,9 @@ NO_DATASETS_COLUMNS = ("No datasets on this profile. Soundings and boreholes sho
 APPLY_ALL_TEXT = "Apply Style to All Sections"
 APPLY_ALL_TIP = ("Give every other {what} of the project this model's colours, display "
                  "and contours (shown or hidden stays as it is)")
+APPLY_ALL_FILL_TIP = ("Give every other fill of the project this fill's colours, display "
+                      "and interpolation. Profiles that show these soundings without a fill "
+                      "can get one: you are asked first")
 APPLY_ALL_OFF_TIP = "There is no other {what} in the project to apply this style to"
 APPLY_ALL_TRACES_TIP = ("Give every other {what} of the project this section's colours, clip "
                         "and amplitude display (shown or hidden stays as it is)")
@@ -719,8 +722,15 @@ class LayerList(QWidget):
         what = type_label(layer.dataset.kind) if layer is not None else "model"
         action = menu.addAction(APPLY_ALL_TEXT)
         missing = None if layer is None else layer.missing_library
+        # a fill can also be added on the other profiles that show its soundings (asked on
+        # the click: finding them reads every profile's soundings)
+        fill = layer is not None and is_fill_kind(layer.dataset.kind) and \
+            len(self.provider.store.profiles()) > 1
+        if fill:
+            targets = targets or [None]
         action.setEnabled(bool(targets) and not missing)
-        tip = APPLY_ALL_TIP if layer is None or layer.traces is None else APPLY_ALL_TRACES_TIP
+        tip = APPLY_ALL_FILL_TIP if fill else \
+            APPLY_ALL_TIP if layer is None or layer.traces is None else APPLY_ALL_TRACES_TIP
         action.setToolTip(NEEDS_LIBRARY_TIP.format(name=missing) if missing else
                           (tip if targets else APPLY_ALL_OFF_TIP).format(what=what))
         menu.setToolTipsVisible(True)

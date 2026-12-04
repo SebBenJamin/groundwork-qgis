@@ -805,3 +805,30 @@ def test_a_fills_interpolation_is_set_up_from_its_soundings(qgis_app):
         assert model.idw_neighbours.toolTip() == NEIGHBOURS_TIP
     finally:
         model.close()
+
+
+def test_a_fill_has_the_columns_switch_and_a_model_has_none(qgis_app):
+    from dataclasses import replace
+
+    from groundwork_geophysics.section.scale_dialog import COLUMNS_TEXT, DisplayDialog
+    layer = _fill_display_layer()
+    dlg = DisplayDialog(None, layer)
+    try:
+        box = dlg.columns_check
+        assert box.text() == COLUMNS_TEXT and box.isChecked() and not box.isHidden()
+        assert dlg.style().fill_columns
+        box.setChecked(False)
+        assert not dlg.style().fill_columns
+    finally:
+        dlg.close()
+    layer.style = replace(layer.style, fill_columns=False)
+    again = DisplayDialog(None, layer)
+    try:
+        assert not again.columns_check.isChecked()
+    finally:
+        again.close()
+    model = DisplayDialog(None, _fill_display_layer(fill=False))
+    try:
+        assert model.columns_check.isHidden() and model.style().fill_columns
+    finally:
+        model.close()

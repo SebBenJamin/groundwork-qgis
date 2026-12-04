@@ -310,7 +310,7 @@ and only on the profile where you ask:
 - **Dataset info…** on the layer names the set, the method, how many soundings feed it and
   the gap limit in use.
 - When **Apply Style to All Sections** gives a fill's look to other fills, each keeps its own
-  **Fill gaps up to**.
+  **Fill gaps up to**. See [The same fill on every profile](#the-same-fill-on-every-profile).
 - **Remove from profile…** removes the fill only. The soundings stay.
 
 A fill already on a profile stays in the list when it cannot be made, and says why: fewer than
@@ -351,6 +351,33 @@ Survey, https://doi.org/10.5066/P9ZGZTA4, public domain.*
 
 An interpolated field invents more of the ground than the blocks do. The columns of the
 soundings stay drawn over it, so what was measured stays visible.
+
+### The same fill on every profile
+
+A survey of many lines needs the fill on each of them. Set one up the way you want it
+(colours, **Draw as**, **Interpolation**, columns or not), then right-click it in the
+**Layers** list → **Apply Style to All Sections**.
+
+- The other fills of the project get this look.
+- When other profiles show these soundings but have no fill yet, you are asked first: **Add
+  Fills and Apply** adds the fill on each of them with this look, **Existing Fills Only**
+  styles only the fills there are, **Cancel** does nothing.
+- **Ctrl+Z** in the panel takes the look back. An added fill stays; **Remove from
+  profile…** on it takes it away.
+- **Show in 3D…** lists a profile's fill once the profile has one, so after this every line
+  can stand in 3D with its interpolated field.
+
+### The fill alone, without the columns
+
+On a line of many soundings the columns cover the field. In **Display…** of the fill, untick
+**Soundings: Draw as columns over the fill**. The profile then shows the fill alone, without
+the columns, names and curves of these soundings.
+
+- The fill is still made from the soundings; nothing is removed from the project.
+- It applies to this profile and to plates made from it. On other profiles, such as an ERT
+  line the soundings stand on, they stay columns.
+- The borehole viewer still lists the soundings.
+- Untick the fill in the **Layers** list and the columns are back.
 
 ## In the borehole viewer
 
