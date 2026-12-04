@@ -223,6 +223,13 @@ ANISO_TIP = ("Horizontal over vertical correlation length: larger values follow 
              "ground along its layers")
 ANISO_AUTO_TIP = ("Kriging: read from the model's directional variograms; the other methods: "
                   "the cells' own width over height")
+#: a soundings fill: the methods work on its soundings, not on cells
+FILL_ANISO_AUTO_TIP = ("The usual distance between the soundings over the usual step down a "
+                       "sounding, so that neighbouring soundings count as much as the layers "
+                       "above and below")
+FILL_NEIGHBOURS_TIP = ("How many points of the soundings around each point of the field are "
+                       "used (each sounding is sampled down its layers)")
+NEIGHBOURS_TIP = "How many cells around each point of the field are used"
 MODE_TEXT = {"points": "Points (one per reading)", "cells": "Cells (as inverted)",
              "smooth": "Smooth colour field",
              "contours": "Contours", "smooth+contours": "Smooth field + contours"}
@@ -1063,7 +1070,8 @@ class DisplayDialog(ColorScaleDialog):
             s.setRange(1, 64)
             s.setValue(interp.neighbours if interp.method == method and interp.neighbours
                        else DEFAULT_NEIGHBOURS[method])
-            s.setToolTip("How many cells around each point of the field are used")
+            s.setToolTip(FILL_NEIGHBOURS_TIP if getattr(self, "_fill", False)
+                         else NEIGHBOURS_TIP)
             return s
 
         def page(*rows):
@@ -1124,13 +1132,16 @@ class DisplayDialog(ColorScaleDialog):
             self.method_pages.addWidget(self._pages[m])
         form.addRow(self.method_pages)
         shown = interp.anisotropy
-        if shown is None:                       # Automatic: show what the cells give
+        samples = getattr(self._mesh, "samples", None)
+        if shown is None:           # Automatic: show what the cells (a fill: its soundings) give
             from ..core.gridding import cell_aspect
-            shown = cell_aspect(self._mesh) if self._mesh is not None else 1.0
+            shown = (samples.aspect if samples is not None
+                     else cell_aspect(self._mesh) if self._mesh is not None else 1.0)
         self.aniso_spin = spin(0.01, 1000.0, 2, shown, 0.5)
         self.auto_aniso = QCheckBox("Automatic")
         self.auto_aniso.setChecked(interp.anisotropy is None)
-        self.auto_aniso.setToolTip(ANISO_AUTO_TIP)
+        self.auto_aniso.setToolTip(FILL_ANISO_AUTO_TIP if samples is not None
+                                   else ANISO_AUTO_TIP)
         self.auto_aniso.toggled.connect(self._sync_interpolation)
         self.aniso_spin.setToolTip(ANISO_TIP)
         self._aniso_row = QWidget()
@@ -1197,7 +1208,7 @@ class DisplayDialog(ColorScaleDialog):
     def fit_variogram_now(self) -> None:
         """Fit the variogram of the model's cells as kriging would, show it and put it into
         the range, sill and nugget fields (untick "Fit to the data" to tune them)."""
-        from ..core.gridding import cell_centres
+        from ..core.gridding import scatter_source
         from ..core.interpolators import estimate_anisotropy, fit_variogram
         from ..core.numbers import fmt_sig
         mesh = self._mesh
@@ -1207,13 +1218,16 @@ class DisplayDialog(ColorScaleDialog):
         log = self.log_check.isChecked()
         if log:
             values = np.log10(np.where(values > 0, values, np.nan))
-        ok = np.isfinite(values)
         model = self.variogram_combo.currentData()
         try:
-            points = cell_centres(mesh)[ok]
-            aniso = (estimate_anisotropy(points, values[ok], model)
-                     if self.auto_aniso.isChecked() else self.aniso_spin.value())
-            fit = fit_variogram(points, values[ok], model, anisotropy=aniso)
+            # what kriging itself works on: the cells, or a fill's soundings
+            points, values, aspect, _to = scatter_source(mesh, values, log)
+            if not len(values):
+                raise ValueError("no cell has a value")
+            aniso = (self.aniso_spin.value() if not self.auto_aniso.isChecked()
+                     else aspect if aspect is not None
+                     else estimate_anisotropy(points, values, model))
+            fit = fit_variogram(points, values, model, anisotropy=aniso)
         except (ValueError, MemoryError) as exc:
             why = "not enough memory" if isinstance(exc, MemoryError) else str(exc)
             self.fit_label.setText(f"Cannot fit: {why}")

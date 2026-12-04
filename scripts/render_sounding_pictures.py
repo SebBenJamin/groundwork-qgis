@@ -29,7 +29,9 @@ Writes to ``out_dir`` (default docs/images/howto):
 - ``soundings-fill.jpg``: the whole line with Fill Between Soundings, the depth of
   investigation marked;
 - ``soundings-viewer.png``: the borehole viewer on that line in even spacing, with the
-  resistivity curves.
+  resistivity curves;
+- ``soundings-interpolated.jpg``: the same fill drawn as a smooth field, interpolated from the
+  soundings by kriging.
 
 Every dialog is checked for the temporary folder, the home folder and the export user's name
 of the files' headers: none of them may reach a picture.
@@ -266,6 +268,25 @@ def drawn_profile(app, plugin, out: Path | None) -> None:
         save_section(app, dock, out, DRAWN_VIEW)
 
 
+def interpolated_picture(app, plugin, layer_id: str, profile_id: str, out: Path) -> None:
+    """The fill of the shown line drawn as a smooth field interpolated by kriging from the
+    soundings (Display… › Draw as, Interpolation); its look is put back afterwards."""
+    from dataclasses import replace
+
+    from render_demo_section import wait_idle
+
+    from groundwork_geophysics.core.interpolators import Interpolation
+    provider, dock = plugin.provider, plugin.dock
+    fill = provider.fill_of(profile_id, layer_id)
+    before = provider.style(fill.id)
+    provider.set_style(fill.id, replace(before, mode="smooth",
+                                        interpolation=Interpolation("kriging")))
+    wait_idle(app, dock, timeout_s=300)
+    save_section(app, dock, out, FILL_VIEW, FILL_LIST_WIDTH)
+    provider.set_style(fill.id, before)
+    wait_idle(app, dock, timeout_s=300)
+
+
 def render(folder: Path, out_dir: Path | None, keep: Path | None) -> None:
     from qgis.core import QgsApplication, QgsCoordinateReferenceSystem, QgsProject
     from render_demo_section import FakeIface, wait_idle
@@ -309,6 +330,8 @@ def render(folder: Path, out_dir: Path | None, keep: Path | None) -> None:
         wait_idle(app, dock, timeout_s=300)
         if out_dir is not None:
             save_section(app, dock, out_dir / "soundings-fill.jpg", FILL_VIEW, FILL_LIST_WIDTH)
+            interpolated_picture(app, plugin, layer_id, profiles[SHOWN_LINE],
+                                 out_dir / "soundings-interpolated.jpg")
             viewer_picture(app, plugin, out_dir / "soundings-viewer.png", private)
         if keep is not None:
             project.write(str(folder / PROJECT))

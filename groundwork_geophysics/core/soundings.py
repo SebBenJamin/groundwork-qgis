@@ -204,6 +204,68 @@ class FillColumn:
     doi: float | None
 
 
+#: a column's samples for an interpolated fill: about this many down a usual column, and
+#: never more than ``SAMPLES_PER_COLUMN`` in one
+SAMPLES_USUAL = 16
+SAMPLES_PER_COLUMN = 48
+
+
+@dataclass(frozen=True, eq=False)
+class ColumnSamples:
+    """The soundings of a fill as scattered points, for the interpolation methods: each
+    column sampled down its layers at its own place ``s`` along the line, ``depth`` below
+    its top, with the layer's ``values`` (as in the file, never averaged). ``aspect``: the
+    usual distance between columns over the usual step down a column, the automatic
+    stretch of z for the methods. ``cover``: 1 above the column's DOI (or everywhere when it
+    has none) and 0 below, as the fill's coverage; None when no column has a DOI."""
+    s: np.ndarray
+    depth: np.ndarray
+    values: np.ndarray
+    aspect: float
+    cover: np.ndarray | None = None
+
+    def with_x(self, fn) -> "ColumnSamples":
+        return ColumnSamples(np.asarray(fn(self.s), dtype=float), self.depth, self.values,
+                             self.aspect, self.cover)
+
+
+def column_samples(cols: list[FillColumn]) -> ColumnSamples | None:
+    """``ColumnSamples`` of usable, single columns (as ``fill_mesh`` takes them); None
+    without any. Every layer has at least one sample; a thicker one is sampled at even
+    steps of the usual layer thickness, or of a ``SAMPLES_USUAL``-th of the usual column
+    when that is finer; a column that would get more than ``SAMPLES_PER_COLUMN`` has its
+    thick layers thinned first."""
+    layers = [(np.asarray(c.tops, dtype=float),
+               _layer_bottoms(np.asarray(c.tops, dtype=float), c.bottom)) for c in cols]
+    thick = np.concatenate([b - t for t, b in layers]) if layers else np.empty(0)
+    thick = thick[np.isfinite(thick) & (thick > 0)]
+    if not len(thick):
+        return None
+    deep = float(np.median([b[-1] - t[0] for t, b in layers]))
+    step = min(float(np.median(thick)), deep / SAMPLES_USUAL) if deep > 0         else float(np.median(thick))
+    s_out, d_out, v_out, c_out, gaps = [], [], [], [], []
+    has_doi = [c.doi is not None and np.isfinite(c.doi) for c in cols]
+    for c, known, (tops, bottoms) in zip(cols, has_doi, layers):
+        n = np.maximum(np.ceil((bottoms - tops) / step - 1e-9), 1).astype(int)
+        if n.sum() > SAMPLES_PER_COLUMN:                # thinned, each layer keeps one
+            n = np.maximum(n * SAMPLES_PER_COLUMN // n.sum(), 1)
+        k = np.concatenate([np.arange(m) + 0.5 for m in n])
+        each = np.repeat((bottoms - tops) / n, n)
+        depth = np.repeat(tops, n) + k * each
+        s_out.append(np.full(len(depth), c.s))
+        d_out.append(depth)
+        v_out.append(np.repeat(np.asarray(c.values, dtype=float), n))
+        c_out.append(np.where(depth < c.doi, 1.0, 0.0) if known else np.ones(len(depth)))
+        gaps.append(np.diff(depth))
+    s = np.concatenate(s_out)
+    gaps = np.concatenate(gaps) if gaps else np.empty(0)
+    down = float(np.median(gaps)) if len(gaps) else step
+    along = _median_spacing(s)
+    aspect = along / down if along > 0 and down > 0 else 1.0
+    return ColumnSamples(s, np.concatenate(d_out), np.concatenate(v_out), max(aspect, 1e-3),
+                         np.concatenate(c_out) if any(has_doi) else None)
+
+
 def _median_spacing(s: np.ndarray) -> float:
     d = np.diff(np.unique(np.asarray(s, dtype=float)))
     return float(np.median(d)) if len(d) else 0.0
@@ -299,4 +361,4 @@ def fill_mesh(columns: list[FillColumn], gap: float | None, quantity="resistivit
     cells = np.arange(len(verts)).reshape(-1, 4)
     return SectionMesh(verts, cells, np.tile(vals, 2)[keep], quantity=quantity, unit=unit,
                        coverage=np.tile(cover, 2)[keep] if any(has_doi) else None,
-                       coverage_cut=0.5)
+                       coverage_cut=0.5, samples=column_samples(cols))

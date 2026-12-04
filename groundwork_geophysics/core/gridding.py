@@ -1,7 +1,7 @@
 """Gridded display of section models: smooth fields, contour lines, coverage fade (no QGIS)."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -262,19 +262,59 @@ def cell_aspect(mesh) -> float:
     return max(w / h, 1e-3) if h > 0 else 1.0
 
 
-def _scattered(mesh, v, nodes, interp) -> tuple[np.ndarray, dict]:
-    """``interp``'s values at ``nodes`` (m, 2) from the cell centres with a value ``v``
-    (already in log10 on a log scale), and what it fitted. ValueError when it fails."""
-    from .interpolators import estimate_anisotropy, interpolate
+def _top_at(mesh, s) -> np.ndarray:
+    """The mesh's own top line (``top_edge``, once per mesh) at ``s``."""
+    memo = getattr(mesh, "_memo", {})
+    if "top" not in memo:
+        memo["top"] = mesh.top_edge()
+    ts, tz = memo["top"]
+    return np.interp(np.asarray(s, dtype=float), ts, tz) if len(ts) else np.zeros(np.shape(s))
+
+
+def scatter_source(mesh, v, log: bool, own: bool = True):
+    """What the interpolation methods work on: ``(points (n, 2), values (n,), aspect, to)``.
+
+    A model: its cell centres with a value ``v`` (already in log10 on a log scale), the
+    cells' aspect, nodes as they are. A soundings fill (``mesh.samples``): its soundings
+    sampled down their columns, at (distance, depth below the top), in log10 when ``log``,
+    with the samples' aspect; ``to`` turns nodes (s, z) into (s, depth below the fill's top
+    line), so the field follows the ground from sounding to sounding. ``own`` False: ``v``
+    is not the mesh's own values (its coverage), so the cells are used."""
+    samples = getattr(mesh, "samples", None) if own else None
+    if samples is not None:
+        values = np.asarray(samples.values, dtype=float)
+        if log:
+            values = _to_log(values)
+        ok = np.isfinite(values)
+        points = np.column_stack([samples.s, samples.depth])[ok]
+
+        def to(nodes):
+            nodes = np.asarray(nodes, dtype=float).reshape(-1, 2)
+            return np.column_stack([nodes[:, 0], _top_at(mesh, nodes[:, 0]) - nodes[:, 1]])
+        return points, values[ok], float(samples.aspect), to
+    v = np.asarray(v, dtype=float)
     ok = np.isfinite(v)
-    if not ok.any():
+    return cell_centres(mesh)[ok], v[ok], None, lambda nodes: nodes
+
+
+def _scattered(mesh, v, nodes, interp, log: bool = False,
+               own: bool = True) -> tuple[np.ndarray, dict]:
+    """``interp``'s values at ``nodes`` (m, 2) from ``scatter_source`` (the cell centres
+    with a value ``v``, already in log10 on a log scale; a fill's soundings), and what it
+    fitted. ValueError when it fails."""
+    from .interpolators import estimate_anisotropy, interpolate
+    points, values, aspect, to = scatter_source(mesh, v, log, own)
+    if not len(values):
         raise ValueError("no cell has a value")
-    points = cell_centres(mesh)[ok]
     aniso = interp.anisotropy
-    if aniso is None:           # Auto: kriging reads it from the data, the others the cells
-        aniso = (estimate_anisotropy(points, v[ok], interp.variogram)
+    if aniso is None:
+        # Auto: a fill's soundings give it (columns far apart, finely sampled down: the
+        # data's own variogram is no guide there); else kriging reads it from the data and
+        # the other methods take the cells' aspect
+        aniso = (aspect if aspect is not None
+                 else estimate_anisotropy(points, values, interp.variogram)
                  if interp.method == "kriging" else cell_aspect(mesh))
-    out, fitted = interpolate(points, v[ok], nodes, interp, aniso)
+    out, fitted = interpolate(points, values, to(nodes), interp, aniso)
     if not np.isfinite(out).all():
         raise ValueError("it gave values that are not numbers")
     return out, fitted
@@ -342,7 +382,8 @@ def grid_model(mesh, topo, shape, log: bool, values=None,
         # another method: the same nodes (in a cell with a value), other values
         nodes = inside & np.isfinite(out)
         try:
-            new, fitted = _scattered(mesh, v, np.column_stack([S[nodes], Z[nodes]]), interp)
+            new, fitted = _scattered(mesh, v, np.column_stack([S[nodes], Z[nodes]]), interp,
+                                     log, values is None)
             out[nodes] = new
         except (ValueError, np.linalg.LinAlgError, MemoryError) as exc:
             from .interpolators import METHOD_NAMES
@@ -369,6 +410,35 @@ def grid_model(mesh, topo, shape, log: bool, values=None,
     if log:
         out = np.power(10.0, out)
     return Grid(s, z, out, cell, note, fitted)
+
+
+def grid_coverage(mesh, topo, shape, interp=None, fill_to_ground: bool = False) -> Grid:
+    """The mesh's coverage on the grid of ``grid_model`` (linear, never in log10).
+
+    A soundings fill drawn with another method than linear takes it from its soundings
+    instead of its blocks (``ColumnSamples.cover``, by inverse distance along depth below
+    the top), so the fade below the depth of investigation runs from sounding to sounding
+    like the field above it. When that fails the blocks' coverage stands."""
+    grid = grid_model(mesh, topo, shape, False, values=mesh.coverage,
+                      fill_to_ground=fill_to_ground)
+    samples = getattr(mesh, "samples", None)
+    cover = getattr(samples, "cover", None)
+    if cover is None or interp is None or interp.is_linear:
+        return grid
+    from .interpolators import Interpolation, interpolate
+    nodes = np.isfinite(grid.values)
+    if not nodes.any():
+        return grid
+    S, Z = np.meshgrid(grid.s, grid.z)
+    targets = np.column_stack([S[nodes], _top_at(mesh, S[nodes]) - Z[nodes]])
+    try:
+        new, _fitted = interpolate(np.column_stack([samples.s, samples.depth]), cover,
+                                   targets, Interpolation("idw"), samples.aspect)
+    except (ValueError, np.linalg.LinAlgError, MemoryError):
+        return grid
+    values = grid.values.copy()
+    values[nodes] = np.clip(new, 0.0, 1.0)
+    return replace(grid, values=values)
 
 
 def _nice(x: float) -> float:

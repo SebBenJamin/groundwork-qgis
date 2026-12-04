@@ -24,7 +24,8 @@ from qgis.PyQt.QtCore import QPointF, QRectF
 from qgis.PyQt.QtGui import QColor, QImage, QPainterPath, QPolygonF
 
 from ..core.gridding import (FADE_ALPHA, contour_levels, contour_lines, coverage_alpha,
-                             default_threshold, fade_band, grid_model, grid_shape,
+                             default_threshold, fade_band, grid_coverage, grid_model,
+                             grid_shape,
                              next_to_empty, soft_coverage_alpha)
 from ..core.trace_section import limit_sample, muted_mask, placed_values, reduce_image
 
@@ -194,8 +195,7 @@ def _gridded(layer, topo, threshold):
                                  "Groundwork", Qgis.MessageLevel.Warning)
     low = alpha = None
     if threshold is not None:
-        cov = grid_model(mesh, topo, shape, False, values=mesh.coverage,
-                         fill_to_ground=True)
+        cov = grid_coverage(mesh, topo, shape, st.interpolation, fill_to_ground=True)
         # soft: follows the smoothed coverage over a band, no blocky edge (round 2, F2)
         alpha = soft_coverage_alpha(cov.values, threshold, st.fade_mode,
                                     fade_band(mesh.coverage))
