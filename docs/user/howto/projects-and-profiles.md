@@ -37,6 +37,8 @@ opens on another computer:
   model's response, a coordinate file, a radar header file), under `data/`, by profile;
 - every layer of the QGIS project that is a file on your computer, under `layers/`. A
   layer's whole file is copied: a GeoPackage with ten layers travels complete.
+  A virtual raster or vector (`.vrt`) travels with the files it points to, also through a
+  `.vrt` inside a `.vrt`; its size in the list is the real total.
 
 Before anything is written, the dialog lists what goes in, where, and how big it is. Untick a
 layer to leave its file out, a large orthophoto for example: the packaged project keeps the

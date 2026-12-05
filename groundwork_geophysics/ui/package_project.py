@@ -48,6 +48,8 @@ class Item:
     parts: list = field(default_factory=list)
     layer_ids: list = field(default_factory=list)
     optional: bool = False
+    #: for a virtual raster or vector (.vrt): the files it points to, source key -> target
+    links: dict = field(default_factory=dict)
 
     @property
     def key(self) -> str:
@@ -139,6 +141,63 @@ def _beside(path: Path, target: str) -> list:
     return found
 
 
+#: the elements of a GDAL or OGR .vrt that name a file
+VRT_TAGS = ("SourceFilename", "SrcDataSource")
+
+
+def _vrt_elements(tree, vrt: Path):
+    """(element, the file it names) for every file reference of the .vrt read from ``vrt``:
+    relative ones resolved against its folder."""
+    for element in tree.iter():
+        text = (element.text or "").strip()
+        if element.tag not in VRT_TAGS or not text:
+            continue
+        relative = element.get("relativeToVRT") == "1"
+        yield element, (vrt.parent / text if relative else Path(text))
+
+
+def _vrt_parts(vrt: Path, target: str, names: "_Names", links: dict) -> list:
+    """The files a virtual raster or vector points to, as (source, target) in a folder of
+    its own beside it; a .vrt among them is followed down. ``links`` collects source key ->
+    target for rewriting the copies."""
+    import xml.etree.ElementTree as ET
+    try:
+        tree = ET.parse(vrt)
+    except (ET.ParseError, OSError):
+        return []
+    folder = f"{os.path.dirname(target)}/{Path(target).stem}_files"
+    parts = []
+    for _element, source in _vrt_elements(tree, vrt):
+        if not source.is_file() or _key(source) in links:
+            continue
+        placed = names.take(folder, source.name)
+        links[_key(source)] = placed
+        parts.append((source, placed))
+        parts += _beside(source, placed)
+        if source.suffix.lower() == ".vrt":
+            parts += _vrt_parts(source, placed, names, links)
+    return parts
+
+
+def _rewrite_vrt(source: Path, copy: Path, folder: Path, links: dict) -> None:
+    """Make the copied .vrt ``copy`` (of ``source``) point to the packed copies of its
+    files, relative to itself; a file that is not packed is left as its name only."""
+    import xml.etree.ElementTree as ET
+    try:
+        tree = ET.parse(copy)
+    except (ET.ParseError, OSError):
+        return
+    for element, named in _vrt_elements(tree, source):
+        placed = links.get(_key(named))
+        if placed is not None:
+            element.text = Path(os.path.relpath(folder / placed, copy.parent)).as_posix()
+            element.set("relativeToVRT", "1")
+        elif ABSOLUTE.match((element.text or "").strip()):
+            element.text = named.name           # not found here: no path of this computer
+            element.set("relativeToVRT", "1")
+    tree.write(copy, encoding="utf-8")
+
+
 def _data_parts(path: Path, options: dict, folder: str) -> tuple[list, dict]:
     """The files read along with the data file ``path`` as (source, target) and the reader
     options with those files named beside it."""
@@ -223,6 +282,8 @@ def make_plan(project, store, provider) -> Plan:
             target = names.take(LAYERS_DIR, path.name)
             item = Item("layer", layer.name(), path, target, _size(path), optional=True)
             item.parts = [] if path.is_dir() else _beside(path, target)
+            if path.suffix.lower() == ".vrt":
+                item.parts += _vrt_parts(path, target, names, item.links)
             item.size += sum(_size(p) for p, _t in item.parts)
             by_key[item.key] = item
             items.append(item)
@@ -464,6 +525,9 @@ def write_package(plan: Plan, folder: Path, sources: dict, left_out=frozenset(),
                 _copy(item.source, folder / item.target)
                 for part, target in item.parts:
                     _copy(part, folder / target)
+                for part, target in [(item.source, item.target), *item.parts]:
+                    if item.links and target.lower().endswith(".vrt"):
+                        _rewrite_vrt(part, folder / target, folder, item.links)
                 files += 1 + len(item.parts)
             done += item.size
             if progress is not None:

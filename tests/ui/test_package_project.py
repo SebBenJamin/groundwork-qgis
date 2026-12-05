@@ -311,3 +311,47 @@ def test_the_menu_entry_packages_the_open_project(qgis_app, fake_iface, spread, 
     finally:
         plugin.unload()
         prj.clear()
+
+
+def test_a_virtual_raster_travels_with_the_rasters_it_points_to(spread, tmp_path):
+    from osgeo import gdal
+    from qgis.core import QgsRasterLayer
+
+    from groundwork_geophysics.ui.package_project import layer_sources, make_plan, write_package
+    project, st, provider, (_work, _inv, gis) = spread
+    tiles = gis / "tiles"
+    tiles.mkdir()
+    for i in range(2):
+        ds = gdal.GetDriverByName("GTiff").Create(str(tiles / f"t{i}.tif"), 4, 4, 1,
+                                                  gdal.GDT_Float32)
+        ds.SetGeoTransform((i * 4.0, 1, 0, 4.0, 0, -1))
+        ds.GetRasterBand(1).Fill(10.0 + i)
+        ds = None
+    inner = gis / "dem.vrt"
+    gdal.BuildVRT(str(inner), [str(tiles / "t0.tif"), str(tiles / "t1.tif")]).FlushCache()
+    outer = tmp_path / "work" / "terrain.vrt"               # a .vrt over a .vrt, by full path
+    gdal.BuildVRT(str(outer), [str(inner)]).FlushCache()
+    assert str(gis.as_posix()) in outer.read_text().replace("\\", "/")
+    layer = QgsRasterLayer(str(outer), "Terrain", "gdal")
+    assert layer.isValid()
+    project.addMapLayer(layer)
+    assert project.write()
+    plan = make_plan(project, st, provider)
+    item = next(i for i in plan.items if i.target == "layers/terrain.vrt")
+    targets = sorted(t for _p, t in item.parts)
+    assert targets == ["layers/terrain_files/dem.vrt", "layers/terrain_files/dem_files/t0.tif",
+                       "layers/terrain_files/dem_files/t1.tif"]
+    assert item.size > sum((tiles / f"t{i}.tif").stat().st_size for i in range(2))
+    out = tmp_path / "pkg"
+    write_package(plan, out, layer_sources(plan, out))
+    for name in ("layers/terrain.vrt", "layers/terrain_files/dem.vrt"):
+        text = (out / name).read_text()
+        assert "gis data" not in text and str(tmp_path.as_posix()) not in text
+        assert 'relativeToVRT="1"' in text
+    moved = tmp_path / "elsewhere"                          # only relative links inside
+    shutil.copytree(out, moved)
+    shutil.rmtree(out)
+    ds = gdal.Open(str(moved / "layers" / "terrain.vrt"))
+    values = ds.GetRasterBand(1).ReadAsArray()
+    ds = None
+    assert values.shape == (4, 8) and values[0, 0] == 10.0 and values[0, 7] == 11.0
