@@ -89,6 +89,7 @@ class WorkbenchPlugin:
         self._view3d_boreholes = False          # the next refill also gathers boreholes
         self._view3d_stale = False              # a refill waits for a 3D view to open
         self.view3d_action = None
+        self.package_action = None
         self._view3d_dialog = None              # Show in 3D…, non-modal, one at a time
 
     @property
@@ -123,6 +124,9 @@ class WorkbenchPlugin:
         self.view3d_link.on_opened = self._view3d_opened
         self.add_action("New Groundwork Project…", self.new_workbench_project)
         self.add_action("Open Groundwork Project…", self.open_workbench_project)
+        from .ui.package_dialog import MENU_TEXT as PACKAGE_TEXT, MENU_TIP as PACKAGE_TIP
+        self.package_action = self.add_action(PACKAGE_TEXT, self.package_project)
+        self.package_action.setProperty("enabled_tip", PACKAGE_TIP)
         self.menu.addSeparator()
         from .ui.profile_actions import RENAME_TEXT
         self.new_profile_action = self.add_action("New Profile…", self.new_profile)
@@ -539,6 +543,51 @@ class WorkbenchPlugin:
         if self._view3d_stale:
             self._sync_3d()
 
+    def package_project(self):
+        """Package Project…: list what goes into a copy of the project in one folder, then
+        write it in the background and say what was written."""
+        from qgis.PyQt.QtWidgets import QDialog, QMessageBox
+
+        from .ui import package_dialog
+        from .ui.package_project import make_plan
+        if self.store is None:
+            return
+        parent = self.iface.mainWindow()
+        project = QgsProject.instance()
+        if project.fileName() and project.isDirty():
+            box = QMessageBox(QMessageBox.Icon.Question, package_dialog.TITLE,
+                              "The QGIS project has changes that are not saved. The package "
+                              "is made from the saved project file.\n\nSave the project now?",
+                              QMessageBox.StandardButton.Cancel, parent)
+            save = box.addButton("Save and Continue", QMessageBox.ButtonRole.AcceptRole)
+            box.exec()
+            if box.clickedButton() is not save:
+                return
+            if not project.write():
+                QMessageBox.warning(parent, package_dialog.TITLE,
+                                    "The QGIS project could not be saved.")
+                return
+        try:
+            plan = make_plan(project, self.store, self.provider)
+        except (ValueError, OSError, RuntimeError) as exc:
+            QMessageBox.warning(parent, package_dialog.TITLE, str(exc))
+            return
+        dialog = package_dialog.PackageDialog(plan, parent)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        task = package_dialog.start_package(plan, dialog.target(), dialog.left_out(),
+                                            dialog.as_zip())
+        task.done.connect(self._packaged)
+
+    def _packaged(self, result, message: str) -> None:
+        """The package is written (or not): said in a box, kept in the log."""
+        from qgis.PyQt.QtWidgets import QMessageBox
+
+        from .ui import package_dialog
+        package_dialog.log(message, result is not None)
+        show = QMessageBox.information if result is not None else QMessageBox.warning
+        show(self.iface.mainWindow(), package_dialog.TITLE, message)
+
     def show_in_3d(self):
         """Show in 3D…: pick the models and boreholes in a non-modal dialog (one at a time;
         asked again, it comes to the front); Apply and OK make the layers follow the
@@ -788,6 +837,7 @@ class WorkbenchPlugin:
                                 (self.ties_action, has_store, no_project),
                                 (self.plates_action, has_store, no_project),
                                 (self.view3d_action, has_store, no_project),
+                                (self.package_action, has_store, no_project),
                                 (self.pick_action, has_store, no_project),
                                 (self.rename_action, has_profile,
                                  "Open a profile in the section panel first"),

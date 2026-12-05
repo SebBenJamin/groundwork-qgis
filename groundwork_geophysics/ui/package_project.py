@@ -1,0 +1,501 @@
+"""Package Project…: a copy of the QGIS project, the Groundwork file, the linked model files
+and the project's local layers in one folder, with every link pointing inside it, so it opens
+on another computer. The user's own project and files are only read.
+
+``make_plan`` (main thread) lists what goes in; ``write_package`` (any thread: file copies,
+SQLite, the project file's XML) writes it. No path of the source computer is left in the
+copies this module rewrites: links become relative, anything else that is an absolute path
+in the Groundwork file is cut to its file name.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sqlite3
+import zipfile
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+DATA_DIR, LAYERS_DIR = "data", "layers"
+#: reader options that name a file read along with the data file
+COMPANION_KEYS = ("response", "positions_file", "header_file")
+#: files that belong to a layer's file: beside a shapefile, and beside any raster or vector
+SHAPE_PARTS = (".shx", ".dbf", ".prj", ".cpg", ".qix", ".sbn", ".sbx", ".qmd", ".qpj")
+ADDED_PARTS = (".aux.xml", ".ovr", ".qmd")
+WORLD_PARTS = (".tfw", ".jgw", ".pgw", ".wld", ".prj")
+SQLITE_PARTS = (".gpkg", ".sqlite", ".db")
+#: a text that is an absolute path of some computer
+ABSOLUTE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/(?:home|Users|mnt|media|tmp|var|opt|srv|Volumes)/)")
+
+ONLINE = "an online or database layer: it stays a link"
+TEMPORARY = "a temporary layer: it is in no file"
+MISSING = "its file is not found"
+LEFT_OUT = "left out"
+
+
+@dataclass
+class Item:
+    """One file (or folder) of the package. ``key``: its source path, normalised;
+    ``target``: where it lies in the package (POSIX, relative); ``parts``: the files beside
+    it that go with it, as (source, target)."""
+    kind: str                           # "project", "store", "data", "layer", "file"
+    label: str
+    source: Path
+    target: str
+    size: int = 0
+    parts: list = field(default_factory=list)
+    layer_ids: list = field(default_factory=list)
+    optional: bool = False
+
+    @property
+    def key(self) -> str:
+        return _key(self.source)
+
+
+@dataclass
+class Plan:
+    project_file: Path
+    store_path: Path
+    items: list
+    #: (label, reason) of what cannot go in
+    skipped: list
+    #: dataset id -> (source path in the package, reader options with the files beside it)
+    datasets: dict
+    #: layer id -> (provider key, source as the project holds it, its file)
+    layers: dict
+    logo: tuple | None = None           # (the variable's value now, its item) to rewrite
+
+    def total(self, left_out=frozenset()) -> int:
+        return sum(i.size for i in self.items if i.key not in left_out)
+
+
+@dataclass
+class Result:
+    folder: Path
+    files: int
+    size: int
+    zip_path: Path | None = None
+    #: what the reader of the result should know (left out, not packed, references kept)
+    notes: list = field(default_factory=list)
+
+
+class Cancelled(Exception):
+    pass
+
+
+def _key(path) -> str:
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def _size(path: Path) -> int:
+    if path.is_dir():
+        return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+    return path.stat().st_size if path.is_file() else 0
+
+
+def safe_name(text: str) -> str:
+    """``text`` as a folder name: letters, digits, dot, dash and underscore kept."""
+    out = re.sub(r"[^\w.\-]+", "_", text.strip(), flags=re.UNICODE).strip("._")
+    return out or "profile"
+
+
+class _Names:
+    """Hands out target paths, each once: a second file of the same name gets ``_2``…"""
+
+    def __init__(self):
+        self.taken: set = set()
+
+    def take(self, folder: str, name: str) -> str:
+        stem, suffix = os.path.splitext(name)
+        candidate, n = name, 1
+        while f"{folder}/{candidate}".lower() in self.taken:
+            n += 1
+            candidate = f"{stem}_{n}{suffix}"
+        self.taken.add(f"{folder}/{candidate}".lower())
+        return f"{folder}/{candidate}" if folder else candidate
+
+
+def _beside(path: Path, target: str) -> list:
+    """The files that belong to the layer file ``path``, as (source, target beside it)."""
+    folder, name = os.path.split(target)
+    stem = os.path.splitext(name)[0]
+    found = []
+    wanted = [(path.name + ext, name + ext) for ext in ADDED_PARTS]
+    wanted += [(path.stem + ext, stem + ext) for ext in WORLD_PARTS]
+    if path.suffix.lower() == ".shp":
+        wanted += [(path.stem + ext, stem + ext) for ext in SHAPE_PARTS]
+    try:
+        there = {p.name.lower(): p for p in path.parent.iterdir() if p.is_file()}
+    except OSError:
+        return found
+    seen = set()
+    for source_name, target_name in wanted:
+        hit = there.get(source_name.lower())
+        if hit is not None and hit.name.lower() not in seen and hit != path:
+            seen.add(hit.name.lower())
+            found.append((hit, f"{folder}/{target_name}" if folder else target_name))
+    return found
+
+
+def _data_parts(path: Path, options: dict, folder: str) -> tuple[list, dict]:
+    """The files read along with the data file ``path`` as (source, target) and the reader
+    options with those files named beside it."""
+    from ..readers.radar_info import partner
+    parts, options = [], dict(options or {})
+    for key in COMPANION_KEYS:
+        value = options.get(key)
+        if not value:
+            continue
+        full = Path(value) if os.path.isabs(value) else path.parent / value
+        if os.path.isabs(value) or ".." in Path(value).parts:
+            options[key] = full.name            # an absolute path never travels
+        if full.is_file():
+            parts.append((full, f"{folder}/{options[key]}"))
+    implied = []
+    if path.suffix.lower() == ".dt1":
+        implied.append(partner(path, ".hd"))
+    if path.name.endswith("_xzv.txt"):
+        implied.append(path.with_name(path.name[:-len("_xzv.txt")] + "_topography.txt"))
+    for extra in implied:
+        if extra is not None and extra.is_file() and all(extra != p for p, _t in parts):
+            parts.append((extra, f"{folder}/{extra.name}"))
+    return parts, options
+
+
+def make_plan(project, store, provider) -> Plan:
+    """What a package of ``project`` with its Groundwork ``store`` holds. Raises ValueError
+    when the QGIS project has no file yet."""
+    from qgis.core import QgsProviderRegistry
+
+    from ..core.dataset_types import is_fill_kind
+    from ..plates.build import plate_logo
+    name = project.fileName()
+    if not name or not Path(name).is_file():
+        raise ValueError("Save the QGIS project first: a package is made from its file.")
+    project_file, store_path = Path(name).resolve(), Path(store.path).resolve()
+    names = _Names()
+    items = [Item("project", project_file.name, project_file, names.take("", project_file.name),
+                  _size(project_file)),
+             Item("store", store_path.name, store_path, names.take("", store_path.name),
+                  _size(store_path))]
+    by_key = {items[1].key: items[1]}
+    skipped, datasets, layers = [], {}, {}
+    for profile in store.profiles():
+        folder = f"{DATA_DIR}/{safe_name(profile.name)}"
+        for d in store.datasets(profile.id):
+            if is_fill_kind(d.kind) or not d.source_path:
+                continue
+            path = Path(provider.source_path(d))
+            label = f"{profile.name}: {d.name or path.name}"
+            if not path.is_file():
+                skipped.append((label, MISSING))
+                continue
+            item = by_key.get(_key(path))
+            if item is None:
+                item = Item("data", label, path, names.take(folder, path.name), _size(path))
+                by_key[item.key] = item
+                items.append(item)
+            parts, options = _data_parts(path, d.reader_options, os.path.dirname(item.target))
+            for part in parts:
+                if part not in item.parts:
+                    item.parts.append(part)
+                    item.size += _size(part[0])
+            datasets[d.id] = (item.target, options)
+    registry = QgsProviderRegistry.instance()
+    for layer in project.mapLayers().values():
+        provider_key = layer.providerType()
+        try:
+            parts = registry.decodeUri(provider_key, layer.source())
+        except Exception:                       # a provider without a readable source
+            parts = {}
+        path = parts.get("path") or ""
+        if not path or not ABSOLUTE.match(str(path)) and not os.path.exists(path):
+            skipped.append((layer.name(), TEMPORARY if provider_key == "memory" else ONLINE))
+            continue
+        path = Path(path)
+        if not path.exists():
+            skipped.append((layer.name(), MISSING))
+            continue
+        item = by_key.get(_key(path))
+        if item is None:
+            target = names.take(LAYERS_DIR, path.name)
+            item = Item("layer", layer.name(), path, target, _size(path), optional=True)
+            item.parts = [] if path.is_dir() else _beside(path, target)
+            item.size += sum(_size(p) for p, _t in item.parts)
+            by_key[item.key] = item
+            items.append(item)
+        elif item.kind == "layer" and layer.name() not in item.label.split(", "):
+            item.label += ", " + layer.name()
+        item.layer_ids.append(layer.id())
+        layers[layer.id()] = (provider_key, layer.source(), str(path))
+    logo = None
+    value = plate_logo(project)
+    if value:
+        path = Path(value) if os.path.isabs(value) else project_file.parent / value
+        if path.is_file():
+            item = by_key.get(_key(path))
+            if item is None:
+                item = Item("file", f"Plates' logo: {path.name}", path,
+                            names.take(LAYERS_DIR, path.name), _size(path))
+                items.append(item)
+            logo = (value, item)
+        else:
+            skipped.append((f"Plates' logo: {path.name}", MISSING))
+    return Plan(project_file, store_path, items, skipped, datasets, layers, logo)
+
+
+def layer_sources(plan: Plan, folder: Path) -> dict:
+    """Layer id -> its source as the packaged project file holds it (relative to the
+    package), for every layer with a file: also one that is left out, so that no path of
+    this computer stays in the project file and its file can be put there later. Main
+    thread: asks the data providers."""
+    from qgis.core import QgsPathResolver, QgsProviderRegistry, QgsReadWriteContext
+    registry = QgsProviderRegistry.instance()
+    context = QgsReadWriteContext()
+    context.setPathResolver(QgsPathResolver(str(folder / plan.project_file.name)))
+    targets = {i.key: i.target for i in plan.items}
+    out = {}
+    for layer_id, (provider_key, source, path) in plan.layers.items():
+        new_path = (folder / targets[_key(path)]).as_posix()
+        if path in source:
+            moved = source.replace(path, new_path)
+        elif path.replace("\\", "/") in source:
+            moved = source.replace(path.replace("\\", "/"), new_path)
+        else:
+            parts = registry.decodeUri(provider_key, source)
+            parts["path"] = new_path
+            moved = registry.encodeUri(provider_key, parts)
+        out[layer_id] = registry.absoluteToRelativeUri(provider_key, moved, context)
+    return out
+
+
+# -- writing ------------------------------------------------------------------------------------
+def _copy_sqlite(source: Path, target: Path) -> None:
+    """A consistent copy of an SQLite file (a GeoPackage), also of what still lies in its
+    write-ahead log."""
+    src = sqlite3.connect(f"file:{source.as_posix()}?mode=ro", uri=True)
+    try:
+        dst = sqlite3.connect(str(target))
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+
+
+def _copy(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if source.is_dir():
+        shutil.copytree(source, target)
+    elif source.suffix.lower() in SQLITE_PARTS:
+        try:
+            _copy_sqlite(source, target)
+        except sqlite3.Error:                   # not an SQLite file after all
+            shutil.copy2(source, target)
+    else:
+        shutil.copy2(source, target)
+
+
+def _scrubbed(value, mapped: dict):
+    """``value`` with every absolute path replaced: by its place in the package when it is
+    packed, else by its file name. (changed, new value)."""
+    if isinstance(value, str):
+        if ABSOLUTE.match(value):
+            return True, mapped.get(_key(value), re.split(r"[\\/]", value.rstrip("\\/"))[-1])
+        return False, value
+    if isinstance(value, list):
+        done = [_scrubbed(v, mapped) for v in value]
+        return any(c for c, _v in done), [v for _c, v in done]
+    if isinstance(value, dict):
+        done = {k: _scrubbed(v, mapped) for k, v in value.items()}
+        return any(c for c, _v in done.values()), {k: v for k, (_c, v) in done.items()}
+    return False, value
+
+
+def scrub_store(path: Path, mapped: dict) -> int:
+    """Take every absolute path out of the text columns of the Groundwork file ``path`` (a
+    copy): plain values and those inside JSON. Returns how many values changed."""
+    changed = 0
+    con = sqlite3.connect(str(path))
+    try:
+        tables = [r[0] for r in con.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")]
+        for table in tables:
+            if table.startswith(("gpkg_", "rtree_", "sqlite_")):
+                continue
+            columns = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')
+                       if "TEXT" in (r[2] or "").upper()]
+            for column in columns:
+                rows = con.execute(f'SELECT rowid, "{column}" FROM "{table}" '
+                                   f'WHERE "{column}" IS NOT NULL').fetchall()
+                for rowid, text in rows:
+                    if not isinstance(text, str) or not text:
+                        continue
+                    new = None
+                    if text[0] in "{[":
+                        try:
+                            hit, value = _scrubbed(json.loads(text), mapped)
+                        except ValueError:
+                            hit = False
+                        if hit:
+                            new = json.dumps(value)
+                    elif ABSOLUTE.match(text):
+                        new = _scrubbed(text, mapped)[1]
+                    if new is not None:
+                        con.execute(f'UPDATE "{table}" SET "{column}" = ? WHERE rowid = ?',
+                                    (new, rowid))
+                        changed += 1
+        con.commit()
+        con.execute("VACUUM")                   # what was replaced leaves the file
+    finally:
+        con.close()
+    return changed
+
+
+def _element(parent, *names):
+    for name in names:
+        parent = parent.firstChildElement(name)
+        if parent.isNull():
+            return None
+    return parent
+
+
+def _set_text(doc, element, text: str) -> None:
+    while not element.firstChild().isNull():
+        element.removeChild(element.firstChild())
+    element.appendChild(doc.createTextNode(text))
+
+
+def rewrite_project_xml(xml: bytes, sources: dict, store_target: str,
+                        logo: tuple | None = None) -> tuple[bytes, int]:
+    """The project file's XML for the package: the layers' sources as ``sources`` gives
+    them, paths saved relative, the Groundwork file's entry, the plates' logo, and without
+    the name of who saved it. Returns it with the number of absolute paths it still holds
+    (pictures in layouts, for example)."""
+    from qgis.PyQt.QtXml import QDomDocument
+
+    from .project_actions import SCOPE, STORE_KEY
+    doc = QDomDocument()
+    if not doc.setContent(xml):
+        raise ValueError("The project file could not be read.")
+    root = doc.documentElement()
+    for attribute in ("saveUser", "saveUserFull"):
+        root.removeAttribute(attribute)
+    nodes = root.elementsByTagName("maplayer")
+    for i in range(nodes.count()):
+        layer = nodes.at(i).toElement()
+        ident = layer.firstChildElement("id").text()
+        if ident in sources:
+            _set_text(doc, layer.firstChildElement("datasource"), sources[ident])
+    nodes = root.elementsByTagName("layer-tree-layer")
+    for i in range(nodes.count()):
+        node = nodes.at(i).toElement()
+        if node.attribute("id") in sources:
+            node.setAttribute("source", sources[node.attribute("id")])
+    properties = root.firstChildElement("properties")
+    if properties.isNull():
+        properties = root.appendChild(doc.createElement("properties")).toElement()
+    paths = properties.firstChildElement("Paths")
+    if paths.isNull():
+        paths = properties.appendChild(doc.createElement("Paths")).toElement()
+    absolute = paths.firstChildElement("Absolute")
+    if absolute.isNull():
+        absolute = paths.appendChild(doc.createElement("Absolute")).toElement()
+        absolute.setAttribute("type", "bool")
+    _set_text(doc, absolute, "false")
+    entry = _element(properties, SCOPE, STORE_KEY)
+    if entry is not None:
+        _set_text(doc, entry, store_target)
+    if logo is not None:
+        values = _element(properties, "Variables", "variableValues")
+        node = values.firstChildElement("value") if values is not None else None
+        while node is not None and not node.isNull():
+            if node.text() == logo[0]:
+                _set_text(doc, node, logo[1])
+            node = node.nextSiblingElement("value")
+    out = bytes(doc.toByteArray(2))
+    left = len(set(re.findall(rb'"((?:[A-Za-z]:[\\/]|/(?:home|Users)/)[^"]*)"', out)))
+    return out, left
+
+
+def _write_project(plan: Plan, folder: Path, sources: dict) -> int:
+    source = plan.project_file
+    target = folder / source.name
+    store_target = next(i.target for i in plan.items if i.kind == "store")
+    logo = None if plan.logo is None else (plan.logo[0], plan.logo[1].target)
+    if source.suffix.lower() != ".qgz":
+        xml, left = rewrite_project_xml(source.read_bytes(), sources, store_target, logo)
+        target.write_bytes(xml)
+        return left
+    left = 0
+    with zipfile.ZipFile(source) as zin, \
+            zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            if info.filename.lower().endswith(".qgs"):
+                data, left = rewrite_project_xml(data, sources, store_target, logo)
+            zout.writestr(info, data)
+    return left
+
+
+def write_package(plan: Plan, folder: Path, sources: dict, left_out=frozenset(),
+                  as_zip: bool = False, progress=None, cancelled=None) -> Result:
+    """Write the package into ``folder`` (new or empty). ``sources``: ``layer_sources`` for
+    this folder; ``left_out``: the keys of optional items the user unticked. ``progress``
+    is called with 0..100, ``cancelled()`` is asked between files (then what was written is
+    removed again and ``Cancelled`` is raised)."""
+    from ..store.gpkg_store import ProjectStore
+    folder = Path(folder)
+    if folder.exists() and any(folder.iterdir()):
+        raise ValueError(f"The folder is not empty: {folder}")
+    made = not folder.exists()
+    folder.mkdir(parents=True, exist_ok=True)
+    chosen = [i for i in plan.items if i.key not in left_out]
+    total = max(1, sum(i.size for i in chosen))
+    done = files = 0
+    try:
+        for item in chosen:
+            if cancelled is not None and cancelled():
+                raise Cancelled()
+            if item.kind != "project":
+                _copy(item.source, folder / item.target)
+                for part, target in item.parts:
+                    _copy(part, folder / target)
+                files += 1 + len(item.parts)
+            done += item.size
+            if progress is not None:
+                progress(min(95.0, 95.0 * done / total))
+        copy = folder / next(i.target for i in plan.items if i.kind == "store")
+        packed = ProjectStore.open(copy)
+        for profile in packed.profiles():
+            for d in packed.datasets(profile.id):
+                if d.id in plan.datasets:
+                    source_path, options = plan.datasets[d.id]
+                    packed.save_dataset(replace(d, source_path=source_path,
+                                                reader_options=options))
+        mapped = {i.key: i.target for i in chosen}
+        scrub_store(copy, mapped)
+        left = _write_project(plan, folder, sources)
+        files += 1
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        if not made:
+            folder.mkdir(exist_ok=True)         # it was the user's (empty) folder
+        raise
+    result = Result(folder, files, sum(_size(p) for p in folder.rglob("*") if p.is_file()))
+    for item in plan.items:
+        if item.key in left_out:
+            result.notes.append(f"{item.label}: {LEFT_OUT} (put its file at {item.target})")
+    result.notes += [f"{label}: {reason}" for label, reason in plan.skipped]
+    if left:
+        result.notes.append(f"{left} other file reference(s) in the project file stay as "
+                            "they are (pictures in layouts, for example).")
+    if as_zip:
+        result.zip_path = Path(shutil.make_archive(str(folder), "zip", root_dir=folder.parent,
+                                                   base_dir=folder.name))
+    if progress is not None:
+        progress(100.0)
+    return result

@@ -24,6 +24,34 @@ does not read every file again. Strips from web layers (a survey's live geology)
 remembered there too. The folder is never needed: deleting it only means the files are read
 again, and you need not pass it on with the project.
 
+## Pass a project on
+
+**Groundwork → Package Project…** writes a copy of the whole project into one folder that
+opens on another computer:
+
+- the QGIS project and the Groundwork file;
+- every model and data file the profiles link to, with the files read along with it (a
+  model's response, a coordinate file, a radar header file), under `data/`, by profile;
+- every layer of the QGIS project that is a file on your computer, under `layers/`. A
+  layer's whole file is copied: a GeoPackage with ten layers travels complete.
+
+Before anything is written, the dialog lists what goes in, where, and how big it is. Untick a
+layer to leave its file out, a large orthophoto for example: the packaged project keeps the
+place for it. **Not packed** names what cannot go in: web and database layers stay links,
+temporary layers are in no file, and a file that is missing now is missing there too.
+
+Writing runs in the background; QGIS's status bar shows the progress with a cancel button,
+and a box says what was written when it is done. **Also write a zip file** adds one file to
+send.
+
+In the copy every link points inside the folder, and no folder name of your computer is left
+in the project file or the Groundwork file. Your own project and files are not changed. The
+remembered models (the `_cache` folder) and the 3D tiles are not packed: they are made again
+where the package is opened.
+
+The person who opens it needs QGIS with Groundwork, and the same optional library (segyio)
+when the project holds reflection sections.
+
 ## A new profile
 
 A profile is a line on the map with a name. Models, stations, boreholes and interpretation

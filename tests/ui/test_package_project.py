@@ -1,0 +1,313 @@
+"""Package Project…: the project, the Groundwork file, the linked files and the local layers
+in one folder that opens elsewhere; no path of this computer in what was rewritten."""
+import shutil
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from tests.conftest import FIXTURES
+
+
+@pytest.fixture
+def spread(qgis_app, tmp_path):
+    """A project whose files are spread out: the QGIS project and the Groundwork file in
+    ``work``, the model in ``inversions``, a GeoPackage layer and a shapefile in ``gis``.
+    Returns (project, store, provider, folders)."""
+    from osgeo import ogr, osr
+    from qgis.core import QgsProject, QgsVectorLayer
+
+    from groundwork_geophysics.core.model import Dataset, file_fingerprint, profile_from_stations
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.ui.project_actions import use_store
+    from groundwork_geophysics.store.gpkg_store import ProjectStore
+    work, inv, gis = tmp_path / "work", tmp_path / "inversions", tmp_path / "gis data"
+    for folder in (work, inv, gis):
+        folder.mkdir()
+    src = inv / "f001_res.dat"
+    shutil.copy(FIXTURES / "ert" / "f001_res.dat", src)
+    srs = osr.SpatialReference()
+    srs.ImportFromEPSG(25832)
+    for name, driver in (("geology.gpkg", "GPKG"), ("roads.shp", "ESRI Shapefile")):
+        ds = ogr.GetDriverByName(driver).CreateDataSource(str(gis / name))
+        lyr = ds.CreateLayer(Path(name).stem, srs, ogr.wkbPoint)
+        f = ogr.Feature(lyr.GetLayerDefn())
+        f.SetGeometry(ogr.CreateGeometryFromWkt("POINT (1 2)"))
+        lyr.CreateFeature(f)
+        ds = lyr = None
+    project = QgsProject()
+    project.setFileName(str(work / "site.qgz"))
+    st = ProjectStore.create(work / "site_groundwork.gpkg", "EPSG:25832")
+    p, s = profile_from_stations("Line 1/a", "EPSG:25832",
+                                 np.array([[0, 0, 100], [50, 0, 102.0]]))
+    st.save_profile(p)
+    st.save_station_set(s)
+    mt, sha = file_fingerprint(src)
+    st.save_dataset(Dataset("d1", p.id, s.id, "ert_model", str(src), mt, sha, "r2_res_dat",
+                            {"z_kind": "elevation", "response": str(src)}, {},
+                            name="P1 model"))
+    use_store(st, project)
+    layers = [QgsVectorLayer(f"{gis / 'geology.gpkg'}|layername=geology", "Geology", "ogr"),
+              QgsVectorLayer(str(gis / "roads.shp"), "Roads", "ogr"),
+              QgsVectorLayer("Point?crs=EPSG:25832", "Scratch", "memory")]
+    assert all(layer.isValid() for layer in layers)
+    project.addMapLayers(layers)
+    assert project.write()
+    yield project, st, SectionDataProvider(st), (work, inv, gis)
+    project.clear()
+
+
+def _xml(folder: Path) -> str:
+    with zipfile.ZipFile(folder / "site.qgz") as z:
+        return z.read(next(n for n in z.namelist() if n.endswith(".qgs"))).decode("utf-8")
+
+
+def test_the_plan_lists_what_goes_in_and_what_cannot(spread):
+    from groundwork_geophysics.ui.package_project import ONLINE, TEMPORARY, make_plan
+    project, st, provider, _folders = spread
+    plan = make_plan(project, st, provider)
+    by_kind = {}
+    for item in plan.items:
+        by_kind.setdefault(item.kind, []).append(item)
+    assert [i.target for i in by_kind["project"]] == ["site.qgz"]
+    assert [i.target for i in by_kind["store"]] == ["site_groundwork.gpkg"]
+    assert len(by_kind["store"][0].layer_ids) >= 2          # its profiles and stations layers
+    assert [i.target for i in by_kind["data"]] == ["data/Line_1_a/f001_res.dat"]
+    assert sorted(i.target for i in by_kind["layer"]) == ["layers/geology.gpkg",
+                                                         "layers/roads.shp"]
+    roads = next(i for i in by_kind["layer"] if i.target.endswith(".shp"))
+    assert {t for _p, t in roads.parts} >= {"layers/roads.shx", "layers/roads.dbf",
+                                            "layers/roads.prj"}
+    assert all(i.optional for i in by_kind["layer"]) and not by_kind["data"][0].optional
+    assert plan.skipped == [("Scratch", TEMPORARY)] and ONLINE != TEMPORARY
+    assert plan.total() == sum(i.size for i in plan.items) > 0
+
+
+def test_an_unsaved_project_cannot_be_packaged(qgis_app, store_with_model):
+    from qgis.core import QgsProject
+
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.ui.package_project import make_plan
+    st, _p, _src = store_with_model
+    with pytest.raises(ValueError, match="Save the QGIS project first"):
+        make_plan(QgsProject(), st, SectionDataProvider(st))
+
+
+def test_the_package_opens_from_its_own_folder(spread, tmp_path):
+    from qgis.core import QgsProject
+
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.store.gpkg_store import ProjectStore
+    from groundwork_geophysics.ui.package_project import (layer_sources, make_plan,
+                                                          write_package)
+    from groundwork_geophysics.ui.project_actions import SCOPE, STORE_KEY
+    project, st, provider, (work, inv, gis) = spread
+    before = {f: f.read_bytes() for f in (inv / "f001_res.dat", work / "site.qgz")}
+    plan = make_plan(project, st, provider)
+    out = tmp_path / "out" / "site_package"
+    steps = []
+    result = write_package(plan, out, layer_sources(plan, out), progress=steps.append)
+    assert steps[-1] == 100.0 and steps == sorted(steps)
+    assert result.folder == out and result.zip_path is None
+    assert (out / "data" / "Line_1_a" / "f001_res.dat").is_file()
+    assert (out / "layers" / "roads.dbf").is_file() and (out / "layers" / "geology.gpkg").is_file()
+    # nothing of the user's was changed
+    assert all(f.read_bytes() == data for f, data in before.items())
+    assert st.datasets(st.profiles()[0].id)[0].source_path == str(inv / "f001_res.dat")
+    # moved away from where it was made, it still opens: the links are relative
+    moved = tmp_path / "elsewhere" / "p"
+    moved.parent.mkdir()
+    shutil.move(str(out), str(moved))
+    packed = ProjectStore.open(moved / "site_groundwork.gpkg")
+    [d] = packed.datasets(packed.profiles()[0].id)
+    assert d.source_path == "data/Line_1_a/f001_res.dat"
+    assert d.reader_options["response"] == "f001_res.dat"
+    assert Path(SectionDataProvider(packed).source_path(d)).is_file()
+    opened = QgsProject()
+    assert opened.read(str(moved / "site.qgz"))
+    try:
+        assert opened.readEntry(SCOPE, STORE_KEY, "")[0] == "site_groundwork.gpkg"
+        valid = {layer.name(): layer.isValid() for layer in opened.mapLayers().values()}
+        assert valid["Geology"] and valid["Roads"] and len(valid) == len(project.mapLayers())
+        sources = " ".join(layer.source() for layer in opened.mapLayers().values()
+                           if layer.providerType() == "ogr")
+        assert str(moved.as_posix()) in sources.replace("\\", "/")
+        assert "gis data" not in sources and "/work/" not in sources.replace("\\", "/")
+    finally:
+        opened.clear()
+
+
+def test_no_path_of_this_computer_travels(spread, tmp_path):
+    from groundwork_geophysics.ui.package_project import layer_sources, make_plan, write_package
+    project, st, provider, (work, _inv, _gis) = spread
+    plan = make_plan(project, st, provider)
+    out = tmp_path / "pkg"
+    result = write_package(plan, out, layer_sources(plan, out))
+    here = [str(tmp_path), tmp_path.as_posix(), "inversions", "gis data"]
+    xml = _xml(out)
+    assert not [w for w in here if w in xml]
+    assert "saveUser" not in xml
+    raw = (out / "site_groundwork.gpkg").read_bytes()
+    assert not [w for w in here if w.encode() in raw]
+    assert not any("stay as they are" in note for note in result.notes)
+
+
+def test_a_layer_left_out_keeps_its_place_and_a_zip_is_written(spread, tmp_path):
+    from groundwork_geophysics.ui.package_project import layer_sources, make_plan, write_package
+    project, st, provider, _folders = spread
+    plan = make_plan(project, st, provider)
+    roads = next(i for i in plan.items if i.target == "layers/roads.shp")
+    out = tmp_path / "pkg"
+    result = write_package(plan, out, layer_sources(plan, out), left_out={roads.key},
+                           as_zip=True)
+    assert not (out / "layers" / "roads.shp").exists()
+    assert "./layers/roads.shp" in _xml(out)                # where its file can be put
+    assert any("Roads" in note and "left out" in note for note in result.notes)
+    assert any("Scratch" in note for note in result.notes)
+    assert result.zip_path == tmp_path / "pkg.zip"
+    with zipfile.ZipFile(result.zip_path) as z:
+        assert "pkg/site.qgz" in z.namelist() and "pkg/layers/geology.gpkg" in z.namelist()
+
+
+def test_a_cancelled_or_failed_package_leaves_nothing(spread, tmp_path):
+    from groundwork_geophysics.ui.package_project import (Cancelled, layer_sources, make_plan,
+                                                          write_package)
+    project, st, provider, _folders = spread
+    plan = make_plan(project, st, provider)
+    out = tmp_path / "pkg"
+    asked = []
+    with pytest.raises(Cancelled):
+        write_package(plan, out, layer_sources(plan, out),
+                      cancelled=lambda: asked.append(1) or len(asked) > 2)
+    assert not out.exists()
+    full = tmp_path / "full"
+    full.mkdir()
+    (full / "mine.txt").write_text("keep")
+    with pytest.raises(ValueError, match="not empty"):
+        write_package(plan, full, layer_sources(plan, full))
+    assert (full / "mine.txt").read_text() == "keep"
+
+
+def test_absolute_paths_in_the_groundwork_file_are_cut_to_names(tmp_path):
+    import sqlite3
+
+    from groundwork_geophysics.ui.package_project import _key, scrub_store
+    db = tmp_path / "x.gpkg"
+    con = sqlite3.connect(str(db))
+    con.execute("CREATE TABLE things (id INTEGER PRIMARY KEY, a TEXT, b TEXT, n REAL)")
+    con.execute("INSERT INTO things (a, b, n) VALUES (?, ?, 1.5)",
+                (r"C:\Users\someone\data\m.dat",
+                 '{"file": "C:/Users/someone/gps/points.csv", "k": [1, "/home/x/y.txt"], '
+                 '"note": "a / b"}'))
+    con.execute("INSERT INTO things (a, b) VALUES ('plain text', 'relative/path.dat')")
+    con.commit()
+    con.close()
+    assert scrub_store(db, {_key(r"C:\Users\someone\data\m.dat"): "data/P1/m.dat"}) == 2
+    con = sqlite3.connect(str(db))
+    rows = con.execute("SELECT a, b FROM things ORDER BY id").fetchall()
+    con.close()
+    assert rows[0][0] == "data/P1/m.dat"
+    assert rows[0][1] == '{"file": "points.csv", "k": [1, "y.txt"], "note": "a / b"}'
+    assert rows[1] == ("plain text", "relative/path.dat")
+
+
+# -- the dialog, the task and the menu entry ---------------------------------------------------
+def test_the_dialog_lists_the_plan_and_follows_the_ticks(spread, tmp_path):
+    from qgis.PyQt.QtCore import Qt
+    from qgis.PyQt.QtWidgets import QDialogButtonBox
+
+    from groundwork_geophysics.ui.package_dialog import (INSIDE, NOT_EMPTY, NOT_PACKED,
+                                                         PackageDialog, default_folder)
+    from groundwork_geophysics.ui.package_project import make_plan
+    project, st, provider, (work, _inv, _gis) = spread
+    plan = make_plan(project, st, provider)
+    dialog = PackageDialog(plan)
+    assert dialog.target() == default_folder(plan) == work.parent / "site_package"
+    tops = [dialog.tree.topLevelItem(i).text(0) for i in range(dialog.tree.topLevelItemCount())]
+    assert tops == ["Project", "Model and data files", "Layers", NOT_PACKED]
+    ok = dialog.buttons.button(QDialogButtonBox.StandardButton.Ok)
+    assert ok.isEnabled() and ok.text() == "Package" and dialog.left_out() == frozenset()
+    all_in = dialog.total.text()
+    roads = next(i for i in plan.items if i.target == "layers/roads.shp")
+    dialog._rows[roads.key].setCheckState(0, Qt.CheckState.Unchecked)
+    assert dialog.left_out() == {roads.key} and dialog.total.text() != all_in
+    dialog.folder.setFilePath(str(work))                    # holds what is packed
+    assert not ok.isEnabled() and dialog.message.text() == INSIDE
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "x.txt").write_text("x")
+    dialog.folder.setFilePath(str(other))
+    assert not ok.isEnabled() and dialog.message.text() == NOT_EMPTY
+    dialog.folder.setFilePath(str(tmp_path / "new"))
+    assert ok.isEnabled() and dialog.message.text() == ""
+    dialog.zip_check.setChecked(True)
+    assert dialog.as_zip()
+
+
+def test_sizes_read_well():
+    from groundwork_geophysics.ui.package_dialog import fmt_size
+    assert fmt_size(300) == "1 kB" and fmt_size(812_000) == "812 kB"
+    assert fmt_size(3_400_000).endswith(" MB") and fmt_size(1_200_000_000).endswith(" GB")
+
+
+def test_the_task_writes_the_package_and_tells_the_result(qgis_app, spread, tmp_path):
+    import time
+
+    from groundwork_geophysics.ui.package_dialog import start_package
+    from groundwork_geophysics.ui.package_project import make_plan
+    project, st, provider, _folders = spread
+    plan = make_plan(project, st, provider)
+    told = []
+    task = start_package(plan, tmp_path / "pkg", frozenset(), False)
+    task.done.connect(lambda result, message: told.append((result, message)))
+    end = time.monotonic() + 60
+    while not told and time.monotonic() < end:
+        qgis_app.processEvents()
+        time.sleep(0.02)
+    [(result, message)] = told
+    assert result is not None and (tmp_path / "pkg" / "site.qgz").is_file()
+    assert message.startswith("The package is written:") and "Scratch" in message
+
+
+def test_the_menu_entry_packages_the_open_project(qgis_app, fake_iface, spread, tmp_path,
+                                                  monkeypatch):
+    from qgis.core import QgsProject
+    from qgis.PyQt.QtWidgets import QDialog, QMessageBox
+
+    from groundwork_geophysics.plugin import WorkbenchPlugin
+    from groundwork_geophysics.ui import package_dialog
+    _project, _st, _provider, (work, _inv, _gis) = spread
+    prj = QgsProject.instance()
+    prj.clear()
+    plugin = WorkbenchPlugin(fake_iface)
+    plugin.initGui()
+    try:
+        assert not plugin.package_action.isEnabled()
+        assert "project first" in plugin.package_action.toolTip()
+        assert prj.read(str(work / "site.qgz"))
+        assert plugin.package_action.isEnabled()
+        shown, started = [], []
+        monkeypatch.setattr(package_dialog.PackageDialog, "exec",
+                            lambda self: QDialog.DialogCode.Accepted)
+        monkeypatch.setattr(package_dialog.PackageDialog, "target",
+                            lambda self: tmp_path / "from_menu")
+
+        class Done:
+            def connect(self, slot):
+                started.append(slot)
+
+        class Task:
+            done = Done()
+
+        monkeypatch.setattr(package_dialog, "start_package",
+                            lambda plan, folder, left_out, as_zip: started.append(folder) or Task())
+        monkeypatch.setattr(QMessageBox, "information", staticmethod(
+            lambda parent, title, text: shown.append(text)))
+        plugin.package_action.trigger()
+        assert started[0] == tmp_path / "from_menu" and started[1] == plugin._packaged
+        plugin._packaged(object(), "The package is written:\nsomewhere")
+        assert shown == ["The package is written:\nsomewhere"]
+    finally:
+        plugin.unload()
+        prj.clear()
