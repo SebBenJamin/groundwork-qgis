@@ -245,7 +245,7 @@ def _segments(point, top: float, rows: list):
 def _column_table(title, point, top, rows, extra: dict) -> Table:
     a = np.asarray(rows, dtype=float).reshape(-1, 2)
     n = len(a)
-    return Table(title, {"name": [point.label] * n, "x": [float(point.x)] * n,
+    return Table(title, {"x": [float(point.x)] * n,
                          "y": [float(point.y)] * n, "z_top": top - a[:, 0],
                          "z_bottom": top - a[:, 1], "depth_top_m": a[:, 0],
                          "depth_bottom_m": a[:, 1], **extra},

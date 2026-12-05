@@ -108,7 +108,7 @@ def test_all_formats_are_written_with_a_readme(site, tmp_path):
     with open(result.folder / "csv" / "Boreholes.csv", encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
     assert [r["description"] for r in rows] == ["Sand", "Clay"]
-    assert rows[1]["z_bottom"] == "93.00" and rows[0]["element"] == "BH 1"
+    assert rows[1]["z_bottom"] == "93.00" and rows[0]["name"] == "BH 1"
     with open(result.folder / "csv" / "models" / "P1 model.csv", encoding="utf-8-sig",
               newline="") as f:
         cells = list(csv.DictReader(f))
