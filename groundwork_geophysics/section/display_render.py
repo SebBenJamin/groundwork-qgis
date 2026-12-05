@@ -37,6 +37,15 @@ MARKER_MM = 1.2                 # reading markers (Points mode)
 _CACHE_SIZE = 8
 _cache: OrderedDict = OrderedDict()
 _lock = threading.Lock()
+#: the names of the models being gridded right now, on any thread: what the section panel
+#: says while a section with a slow interpolation is still being made
+_working: list = []
+
+
+def gridding_now() -> str | None:
+    """The name of a model whose smooth field is being made right now, or None."""
+    with _lock:
+        return _working[-1] if _working else None
 #: a reflection section's finest picture: at most this many pixels each way
 LEVEL_CAP = 4096
 #: the picture levels are kept on disk only when making them took longer than this
@@ -187,6 +196,18 @@ def _gridded(layer, topo, threshold):
         if hit is not None:
             _cache.move_to_end(key)
             return hit
+        name = layer.dataset.name or layer.dataset.id
+        _working.append(name)
+    try:
+        return _made(layer, topo, threshold, shape, key)
+    finally:
+        with _lock:
+            _working.remove(name)
+
+
+def _made(layer, topo, threshold, shape, key):
+    """The gridded field and contours of ``layer``, made and remembered under ``key``."""
+    st, mesh, scale = layer.style, layer.mesh, layer.style.scale
     grid = grid_model(mesh, topo, shape, scale.log, fill_to_ground=True,
                       interp=st.interpolation)
     if grid.note:                       # once per drawing: the result is cached under key

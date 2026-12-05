@@ -205,3 +205,44 @@ def test_a_blanked_top_is_not_filled_up_to_the_ground(qgis_app):
     img = _img(res)
     assert (_rgb(img, _x(60.5), _y(-0.3)) == 255).all()             # low coverage: blank
     assert (_rgb(img, _x(60.5), _y(0.3)) == 255).all()              # and nothing above it
+
+
+def test_the_model_being_gridded_is_named_while_it_is_made(qgis_app, monkeypatch):
+    from groundwork_geophysics.section import display_render
+    seen = []
+    real = display_render.grid_model
+
+    def watched(*args, **kwargs):
+        seen.append(display_render.gridding_now())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(display_render, "grid_model", watched)
+    display_render._cache.clear()
+    assert display_render.gridding_now() is None
+    _results(_layer("smooth"))
+    assert seen == ["M"] and display_render.gridding_now() is None
+    _results(_layer("smooth"))                      # remembered: nothing is made again
+    assert seen == ["M"]
+
+
+def test_the_panel_says_which_model_is_being_interpolated(qgis_app, store_with_model,
+                                                          make_dock, monkeypatch):
+    from groundwork_geophysics.section import display_render
+    from groundwork_geophysics.section.dock import INTERPOLATING
+    st, p, _src = store_with_model
+    dock = make_dock(st)
+    now = ["Fill A"]
+    monkeypatch.setattr(display_render, "gridding_now", lambda: now[0])
+    monkeypatch.setattr(dock.fit, "is_busy", lambda: True)
+    dock._say_working()
+    assert dock.readout.text() == INTERPOLATING.format(name="Fill A")
+    now[0] = None
+    dock._say_working()                             # made: the line goes
+    assert dock.readout.text() == ""
+    now[0] = "Fill A"
+    dock._say_working()
+    dock.readout.setText("s 12.0 m")                # the user's readout is never wiped
+    monkeypatch.setattr(dock.fit, "is_busy", lambda: False)
+    dock._say_working()
+    assert dock.readout.text() == "s 12.0 m"
+

@@ -79,6 +79,10 @@ COPY_IMAGE_TEXT = "Copy Section Image"
 SAVE_IMAGE_TEXT = "Save Section Image…"
 ZOOM_MAP_TEXT = "Zoom Map to Profile"
 READING = "Reading {name} ({done} of {total})…"
+INTERPOLATING = "Interpolating {name}…"
+#: ms: how often the panel looks whether a model is still being gridded while it draws (a
+#: section that is made faster than this never shows the line)
+WORKING_MS = 400
 READ_CANCELLED = "Reading was cancelled. Open the profile again to read it."
 REFRESH_WEB_TEXT = "Refresh Web Layers"
 REFRESH_WEB_TIP = ("Fetch the strips from web layers (e.g. a survey's live geology) again: "
@@ -157,6 +161,7 @@ class Readout(QLabel):
 
 class SectionDock(QDockWidget):
     _reader = None                              # a ModelReader: models read in the background
+    _working_text = None                        # the readout's "Interpolating …" line
     _wanted = None                              # (profile id, name, token) read before it opens
     _refresh_token = None                       # the read a refresh waits for
     cursor_moved = pyqtSignal(float, float)     # forward chainage, elevation
@@ -380,6 +385,9 @@ class SectionDock(QDockWidget):
         layout.addWidget(self.errors)
         self.setWidget(body)
 
+        self._working_timer = QTimer(self)
+        self._working_timer.setInterval(WORKING_MS)
+        self._working_timer.timeout.connect(self._say_working)
         self._refresh_timer = QTimer(self)      # coalesces bursts of provider changes
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.timeout.connect(self._refresh_now)
@@ -924,6 +932,27 @@ class SectionDock(QDockWidget):
 
     def _jobs_changed(self, count: int) -> None:
         self.fit.jobs_changed(count)
+        timer = getattr(self, "_working_timer", None)
+        if timer is None:                       # a job while the panel is still being built
+            return
+        if count > 0:
+            timer.start()
+        else:
+            timer.stop()
+            self._say_working()
+
+    def _say_working(self) -> None:
+        """While the section is drawn and a model's smooth field is still being made, the
+        readout names it; the line goes when the drawing is done."""
+        from .display_render import gridding_now
+        name = gridding_now() if self.fit.is_busy() else None
+        if name is not None:
+            self._working_text = INTERPOLATING.format(name=name)
+            self.readout.setText(self._working_text)
+        elif self._working_text is not None:
+            if self.readout.text() == self._working_text:
+                self.readout.setText("")
+            self._working_text = None
 
     def is_busy(self) -> bool:
         """True while the canvas is generating the section."""

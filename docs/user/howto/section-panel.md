@@ -26,6 +26,10 @@ and draws the profile when they are in; QGIS stays usable meanwhile, and its sta
 the progress with a cancel button. After that the models are remembered beside the project
 and open at once. Crossing profiles show their tie at once and its column when they are read.
 
+A smooth field with a slow interpolation (kriging on a long line of soundings) is made when
+its profile is first drawn; the panel says "Interpolating <name>…" under the section until it
+is there, and QGIS stays usable.
+
 A strip from a web layer (a survey's live geology) is fetched in the background the first
 time, and the section is drawn again with it; afterwards it is remembered per profile.
 Right-click the **Profile** list → **Refresh Web Layers** to fetch the strips again, e.g. after
