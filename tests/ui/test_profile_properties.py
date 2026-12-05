@@ -36,6 +36,16 @@ def make_dialog(qgis_app, fake_iface):
     qgis_app.processEvents()
 
 
+@pytest.fixture(autouse=True)
+def moves_reported(monkeypatch):
+    """The box after a line move, recorded instead of opened: (name, counts)."""
+    from groundwork_geophysics.ui import profile_actions
+    reported = []
+    monkeypatch.setattr(profile_actions, "report_move",
+                        lambda parent, name, counts: reported.append((name, counts)))
+    return reported
+
+
 @pytest.fixture
 def drawn(tmp_path):
     """A drawn-line profile along the positions file's direction, with a model (no stations)."""
@@ -136,7 +146,8 @@ def test_keep_line_lists_points_off_the_line(qgis_app, make_dialog, drawn, monke
 
 
 def test_move_line_asks_first_and_cancel_changes_nothing(qgis_app, make_dialog, drawn,
-                                                         monkeypatch, warnings_shown):
+                                                         monkeypatch, warnings_shown,
+                                                         moves_reported):
     from groundwork_geophysics.ui import profile_actions
     st, p = drawn
     asked = []
@@ -151,10 +162,12 @@ def test_move_line_asks_first_and_cancel_changes_nothing(qgis_app, make_dialog, 
     dlg.accept()
     assert dlg.result() == 0 and asked[0][0] == "Drawn"
     assert st.profile(p.id).name == "Drawn" and np.allclose(st.profile(p.id).xy, p.xy)
-    assert st.station_sets(p.id) == []
+    assert st.station_sets(p.id) == [] and moves_reported == []
     answer[0] = True
     dlg.accept()
     assert dlg.result() == 1, warnings_shown
+    assert [name for name, _counts in moves_reported] == ["Renamed"]    # said once, after
+    assert moves_reported[0][1]["stations"] == 5 and "notes_beyond" in moves_reported[0][1]
     moved = st.profile(p.id)
     assert moved.name == "Renamed" and len(moved.xy) == 5
     assert np.allclose(moved.xy[0], [437700.0, 5850700.0])

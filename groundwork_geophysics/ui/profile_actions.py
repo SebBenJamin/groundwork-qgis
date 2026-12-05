@@ -31,8 +31,10 @@ def move_message(name: str, counts: dict) -> str:
     if beyond:
         paragraphs.append(_many(beyond, "field note lies", "field notes lie")
                           + " beyond the new line; "
-                          + ("it is" if beyond == 1 else "they are")
-                          + " kept and not shown on this profile.")
+                          + ("it stays" if beyond == 1 else "they stay")
+                          + " in the field notes list and "
+                          + ("is" if beyond == 1 else "are")
+                          + " not drawn on this profile.")
     last = "Delivered interpretation versions keep their old positions."
     if not paragraphs:
         return text + " " + last
@@ -46,6 +48,43 @@ def confirm_move(parent, name: str, counts: dict) -> bool:
     box.setDefaultButton(QMessageBox.StandardButton.Cancel)
     box.exec()
     return box.clickedButton() is move
+
+
+def moved_message(name: str, counts: dict) -> str:
+    """What a line move did (``ProjectStore.move_profile_line``'s counts, with the
+    ``notes_beyond`` of the question before it): shown in a box and kept in the log."""
+    removed, cut = counts.get("removed", 0), counts.get("cut", 0)
+    beyond = counts.get("notes_beyond", 0)
+    paragraphs = [f"The line of profile “{name}” was moved to the surveyed points.",
+                  "Moved with it: "
+                  + _many(counts.get("pieces", 0), "interpretation piece",
+                          "interpretation pieces") + ", "
+                  + _many(counts.get("notes", 0), "field note", "field notes") + ", "
+                  + _many(counts.get("stations", 0), "station", "stations") + "."]
+    said = []
+    if removed:
+        said.append(_many(removed, "interpretation piece was", "interpretation pieces were")
+                    + " deleted")
+    if cut:
+        said.append(_many(cut, "piece was", "pieces were") + " cut to the new line")
+    if said:
+        paragraphs.append("; ".join(said) + ".")
+    if beyond:
+        paragraphs.append(_many(beyond, "field note lies", "field notes lie")
+                          + " beyond the new line; "
+                          + ("it stays" if beyond == 1 else "they stay")
+                          + " in the field notes list and "
+                          + ("is" if beyond == 1 else "are")
+                          + " not drawn on this profile.")
+    return "\n\n".join(paragraphs)
+
+
+def report_move(parent, name: str, counts: dict) -> None:
+    """Say what the move did in a box the user sees, and keep it in the log (book-keeping)."""
+    from qgis.core import Qgis, QgsMessageLog
+    text = moved_message(name, counts)
+    QgsMessageLog.logMessage(text.replace("\n\n", " "), "Groundwork", Qgis.MessageLevel.Info)
+    QMessageBox.information(parent, "Profile Properties", text)
 
 
 def confirm_off_line(parent, warnings: list[str]) -> bool:
