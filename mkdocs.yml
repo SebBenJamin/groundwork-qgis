@@ -74,6 +74,7 @@ nav:
       - Dataset info: user/howto/dataset-info.md
       - Report plates: user/howto/plates.md
       - The 3D view: user/howto/3d-view.md
+      - Export for other programs: user/howto/export.md
   - Data formats:
       - Methods and formats: user/formats/overview.md
       - Borehole tables: user/formats/borehole-tables.md

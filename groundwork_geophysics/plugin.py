@@ -90,6 +90,7 @@ class WorkbenchPlugin:
         self._view3d_stale = False              # a refill waits for a 3D view to open
         self.view3d_action = None
         self.package_action = None
+        self.export_action = None
         self._view3d_dialog = None              # Show in 3D…, non-modal, one at a time
 
     @property
@@ -127,6 +128,9 @@ class WorkbenchPlugin:
         from .ui.package_dialog import MENU_TEXT as PACKAGE_TEXT, MENU_TIP as PACKAGE_TIP
         self.package_action = self.add_action(PACKAGE_TEXT, self.package_project)
         self.package_action.setProperty("enabled_tip", PACKAGE_TIP)
+        from .ui.export_dialog import MENU_TEXT as EXPORT_TEXT, MENU_TIP as EXPORT_TIP
+        self.export_action = self.add_action(EXPORT_TEXT, self.export_for_programs)
+        self.export_action.setProperty("enabled_tip", EXPORT_TIP)
         self.menu.addSeparator()
         from .ui.profile_actions import RENAME_TEXT
         self.new_profile_action = self.add_action("New Profile…", self.new_profile)
@@ -588,6 +592,25 @@ class WorkbenchPlugin:
         show = QMessageBox.information if result is not None else QMessageBox.warning
         show(self.iface.mainWindow(), package_dialog.TITLE, message)
 
+    def export_for_programs(self):
+        """Export for Other Programs…: ask for the folder and the formats, write the
+        project's 3D content there and say what was written."""
+        from qgis.PyQt.QtWidgets import QDialog, QMessageBox
+
+        from .ui import export_dialog
+        if self.store is None or self.provider is None:
+            return
+        parent = self.iface.mainWindow()
+        dialog = export_dialog.ExportDialog(
+            export_dialog.default_folder(QgsProject.instance(), self.store), parent)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        result, message = export_dialog.run_export(self.store, self.provider,
+                                                   dialog.target(), dialog.formats(), parent)
+        export_dialog.log(message, result is not None)
+        show = QMessageBox.information if result is not None else QMessageBox.warning
+        show(parent, export_dialog.TITLE, message)
+
     def show_in_3d(self):
         """Show in 3D…: pick the models and boreholes in a non-modal dialog (one at a time;
         asked again, it comes to the front); Apply and OK make the layers follow the
@@ -838,6 +861,7 @@ class WorkbenchPlugin:
                                 (self.plates_action, has_store, no_project),
                                 (self.view3d_action, has_store, no_project),
                                 (self.package_action, has_store, no_project),
+                                (self.export_action, has_store, no_project),
                                 (self.pick_action, has_store, no_project),
                                 (self.rename_action, has_profile,
                                  "Open a profile in the section panel first"),

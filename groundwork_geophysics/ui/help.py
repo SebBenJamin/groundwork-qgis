@@ -25,6 +25,7 @@ HELP_PAGES = {
     "gpr_display": "user/howto/gpr/#display-options",
     "soundings": "user/howto/soundings/#import-soundings",
     "package": "user/howto/projects-and-profiles/#pass-a-project-on",
+    "export": "user/howto/export/",
 }
 
 _METADATA = Path(__file__).resolve().parent.parent / "metadata.txt"
