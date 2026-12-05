@@ -16,7 +16,10 @@ The QGIS project remembers it: open the QGIS project and its Groundwork project 
 Save the QGIS project afterwards so it remembers the Groundwork project.
 
 Your model files are not copied into the GeoPackage: each model is a link to its file, read
-again when the file changes. Keep the files where they are.
+again when the file changes. Keep the files where they are. When a file was moved or renamed
+after all, right-click its layer in the section panel's Layers list → **Locate File…** and
+choose it where it is now: the layer keeps its display and its placement. A file with other
+content than the one the layer was made from is named, and you are asked first.
 
 A model read once is remembered in a folder next to the Groundwork file, named after it with
 `_cache` (for `site_groundwork.gpkg`: `site_groundwork_cache`), so opening the project again
@@ -48,6 +51,9 @@ In the copy every link points inside the folder, and no folder name of your comp
 in the project file or the Groundwork file. Your own project and files are not changed. The
 remembered models (the `_cache` folder) and the 3D tiles are not packed: they are made again
 where the package is opened.
+
+A file that was left out or was missing can be added on the other side: put it at the place
+the package names, or use **Locate File…** on its layer.
 
 The person who opens it needs QGIS with Groundwork, and the same optional library (segyio)
 when the project holds reflection sections.

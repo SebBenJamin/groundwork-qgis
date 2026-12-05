@@ -25,6 +25,12 @@ MIN_NAME_WIDTH = 60             # a long name is cut (full name in the tooltip),
 #: tooltip): the layer name gets the room first
 MIN_SUMMARY_TEXT = "…"
 REMOVE_TEXT = "Remove from profile…"
+LOCATE_TEXT = "Locate File…"
+LOCATE_TIP = ("The file of this layer is not found. Choose it where it is now: the display "
+              "and the placement are kept.")
+LOCATE_OTHER = ("“{new}” is not the file this layer was made from (its content differs "
+                "from “{old}”).\n\nUse it anyway? The display and the placement are kept "
+                "as they are and may not fit other data.")
 #: what removing a soundings fill keeps
 FILL_STAYS = ("The soundings stay; you can fill between them again with Fill Between "
               "Soundings under the Layers list or from a sounding's right-click menu.")
@@ -677,6 +683,12 @@ class LayerList(QWidget):
             action.setEnabled(self._install_task is None)
             action.triggered.connect(lambda: self.install_library(name))
             menu.addSeparator()
+        if self.file_missing(dataset_id):
+            action = menu.addAction(LOCATE_TEXT)
+            action.setToolTip(LOCATE_TIP)
+            action.triggered.connect(lambda: self.locate_file(dataset_id))
+            menu.setToolTipsVisible(True)
+            menu.addSeparator()
         display = menu.addAction(DISPLAY_TEXT)
         display.triggered.connect(lambda: self.edit_scale(dataset_id))
         if name:                                    # nothing read: nothing to display yet
@@ -766,6 +778,52 @@ class LayerList(QWidget):
         if dlg.moved:
             self.provider.notify_changed()
         dlg.deleteLater()
+
+    def file_missing(self, dataset_id: str) -> bool:
+        """Whether the layer is read from a file that is not found now."""
+        import os
+        layer = self._layers.get(dataset_id)
+        if self.provider is None or layer is None or not layer.dataset.source_path:
+            return False
+        if is_fill_kind(layer.dataset.kind):
+            return False
+        return not os.path.isfile(self.provider.source_path(layer.dataset))
+
+    def locate_file(self, dataset_id: str) -> bool:
+        """Locate File…: point the layer at its file where it lies now. Another file than
+        the one it was made from is said and asked first. Its display and placement stay."""
+        import os
+
+        from qgis.PyQt.QtWidgets import QFileDialog
+
+        from ..core.model import file_fingerprint
+        from ..ui.project_actions import model_source_path
+        layer = self._layers.get(dataset_id)
+        if self.provider is None or layer is None:
+            return False
+        d = layer.dataset
+        old = os.path.basename(d.source_path.replace("\\", "/"))
+        start = os.path.join(str(self.provider.store.path.parent), old)
+        path, _filter = QFileDialog.getOpenFileName(self, f"Locate {old}", start)
+        if not path:
+            return False
+        try:
+            mtime, sha1 = file_fingerprint(path)
+        except OSError as exc:
+            QMessageBox.warning(self, "Locate File", f"The file could not be read: {exc}")
+            return False
+        if d.source_sha1 and sha1 != d.source_sha1:
+            answer = QMessageBox.question(
+                self, "Locate File",
+                LOCATE_OTHER.format(new=os.path.basename(path), old=old),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+        from pathlib import Path
+        self.provider.set_source(dataset_id, model_source_path(self.provider.store, Path(path)),
+                                 mtime, sha1)
+        return True
 
     def remove_dataset(self, dataset_id: str) -> bool:
         """Ask, then remove the dataset from its profile (store, provider; the section panel

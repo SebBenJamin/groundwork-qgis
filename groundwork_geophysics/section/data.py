@@ -1038,6 +1038,20 @@ class SectionDataProvider:
         seen = {d.id for d in listed}
         return listed + [d for d in datasets if d.id not in seen]
 
+    def set_source(self, dataset_id: str, source_path: str, mtime: float, sha1: str) -> None:
+        """Point ``dataset_id`` at its file where it lies now (Locate File…): the link and
+        the file's fingerprint change, everything else of the dataset stays; its cached
+        read is dropped and the listeners are told."""
+        for profile in self.store.profiles():
+            for d in self.store.datasets(profile.id):
+                if d.id == dataset_id:
+                    self.store.save_dataset(replace(d, source_path=source_path,
+                                                    source_mtime=mtime, source_sha1=sha1))
+                    self._cache.pop(dataset_id, None)
+                    self.notify_changed()
+                    return
+        raise KeyError(dataset_id)
+
     def remove_dataset(self, dataset_id: str) -> None:
         """Delete ``dataset_id`` from the store (the model file stays), forget its style,
         its cached read and what is remembered for it in the cache folder (reads, picture
