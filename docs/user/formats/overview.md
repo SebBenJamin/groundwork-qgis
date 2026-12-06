@@ -27,6 +27,7 @@ Everything is 2D: one section along one profile line. 3D models and 3D electrode
 | [R2 / ResIPy model](#r2-resipy-model) | `f001_res.dat` | ERT | model |
 | [VTK (legacy, ASCII)](#vtk-legacy-ascii) | `*.vtk` from ResIPy, pyGIMLi, BERT, Refrapy | ERT or seismic refraction | model, with coverage or sensitivity |
 | [ZondRes2D XYZ](#zondres2d-xyz) | model exported as XYZ text | ERT | model |
+| [RES2DINV result](#res2dinv-result) | `*.INV` | ERT | model, with the block sensitivity |
 | [Refrapy velocity model](#refrapy-velocity-model) | `<line>_xzv.txt` | seismic refraction | model, with ray coverage and geophone positions |
 | [pyGIMLi / BERT data](#pygimli-bert-data) | `*.data`, `*.ohm`, `*.dat` | ERT | measured readings; with a response file, the misfit |
 | [R2 / ResIPy misfit](#r2-resipy-misfit) | `f001_err.dat` | ERT | misfit, observed and calculated readings |
@@ -55,6 +56,15 @@ The **Method** row in Add Data is preselected from the file (a velocity file pro
 - Header like `#X  Z  log_Rho  Rho  X,m  Y,m`: distance, Z, log10 resistivity, resistivity; further map columns are ignored.
 - Recognised by content: the third column is the log10 of the fourth (R2 files have it the other way round).
 - Z counts as depth when the header says *depth*. Otherwise choose its meaning under **Z means** in Add Data.
+
+### RES2DINV result
+
+- The result file RES2DINV saves after an inversion (`*.INV`), not the data file (`*.dat`) that goes into it.
+- Every model block is drawn as the file gives it: its edges, its layer, its resistivity. The last iteration is read; its RMS error is kept with the dataset.
+- Depths are below the surface: the model hangs from the profile's heights.
+- The file gives the last layer no bottom. It is drawn as thick as the layers grow, as RES2DINV draws it.
+- The block sensitivity table at the end of the file is used to fade the weakly resolved parts.
+- Read so far: resistivity results without IP, as RES2DINV 3.54 writes them. A result with IP values is refused. The readings and the calculated apparent resistivities in the file are not shown yet.
 
 ### Refrapy velocity model
 

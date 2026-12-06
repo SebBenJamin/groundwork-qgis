@@ -62,8 +62,8 @@ SOUNDINGS_HINT = ("This file holds soundings. Import it under Groundwork › Con
                   "Soundings › Import Soundings…")
 MISSING_FILE = "Check the path, or choose another file."
 Z_ITEMS = [("Choose…", None)] + list(VERTICAL_KINDS)
-FILE_FILTER = ("Model and data files (*.dat *.txt *.csv *.xyz *.vtk *.data *.ohm *.sgy "
-               "*.segy *.dzt *.dt1 *.hd);;All files (*)")
+FILE_FILTER = ("Model and data files (*.dat *.txt *.csv *.xyz *.vtk *.inv *.data *.ohm "
+               "*.sgy *.segy *.dzt *.dt1 *.hd);;All files (*)")
 #: readers whose files hold readings and take a model-response file
 RESPONSE_READERS = ("bert_data",)
 #: response files looked for next to a data file

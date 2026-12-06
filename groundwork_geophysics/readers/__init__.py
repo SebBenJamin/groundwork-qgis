@@ -71,13 +71,15 @@ def _register_builtins() -> None:
     from .r2_err import R2ErrReader
     from .r2_res import R2ResReader
     from .refrapy_xzv import RefrapyXzvReader
+    from .res2dinv_inv import Res2dinvInvReader
     from .segy import SegyReader
     from .text_columns import TextColumnsReader
     from .vtk_legacy import VtkLegacyReader
     from .zondres import ZondResReader
     # most specific first
-    for cls in (SegyReader, GssiDztReader, PulseEkkoReader, RefrapyXzvReader, BertDataReader,
-                R2ErrReader, R2ResReader, VtkLegacyReader, ZondResReader):
+    for cls in (SegyReader, GssiDztReader, PulseEkkoReader, RefrapyXzvReader,
+                Res2dinvInvReader, BertDataReader, R2ErrReader, R2ResReader, VtkLegacyReader,
+                ZondResReader):
         register(cls())
     register(TextColumnsReader())          # never detected; chosen by the user, so last
 
