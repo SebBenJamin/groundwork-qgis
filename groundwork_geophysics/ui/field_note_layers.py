@@ -47,10 +47,12 @@ def add_field_note_layers(store: ProjectStore, project: QgsProject) -> dict[str,
     for name in NOTE_NAMES:
         if name in have:
             continue
-        layer = QgsVectorLayer(store.layer_uri(name), TITLES[name], "ogr")
+        # the filter is part of the address: setting it afterwards reopens the file under
+        # the loaded layers, and the profiles layer then reads no features (B3)
+        layer = QgsVectorLayer(store.layer_uri(name) + '|subset="shown" = 1', TITLES[name],
+                               "ogr")
         if not layer.isValid():
             raise ValueError(f"QGIS cannot load layer {name!r} from {store.path}")
-        layer.setSubsetString('"shown" = 1')
         layer.setReadOnly(True)
         default_note_style(layer, name)
         project.addMapLayer(layer, False)

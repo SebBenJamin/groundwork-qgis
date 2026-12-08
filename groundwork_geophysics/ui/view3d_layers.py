@@ -1467,6 +1467,15 @@ def _fill_name(layer, name: str, x: float, y: float, z: float, fmt) -> None:
         layer.trigger3DUpdate()         # the 3D view reloads an annotation layer only on this
 
 
+def _remove_texts(project, layer) -> None:
+    """Remove an annotation layer of texts in 3D. Emptied and reloaded first: the 3D view
+    reloads an annotation layer only when asked to, so the texts of a layer that is just
+    removed could stay standing in an open view."""
+    layer.clear()
+    layer.trigger3DUpdate()
+    project.removeMapLayer(layer.id())
+
+
 def _sync_names(store, project, rows, may_create) -> dict:
     """Each profile of ``rows`` (``_ground_rows``) with its name a little above the start
     of its ground line, as QGIS draws text annotations in 3D. An annotation layer draws all
@@ -1481,7 +1490,7 @@ def _sync_names(store, project, rows, may_create) -> dict:
     existing = names_3d(project)
     for pid, layer in existing.items():
         if pid not in wanted:
-            project.removeMapLayer(layer.id())
+            _remove_texts(project, layer)
     fmt = _name_format(store, project) if wanted else None
     out = {}
     for pid, (profile, xyz) in wanted.items():
@@ -1544,7 +1553,7 @@ def _sync_borehole_names(store, project, names, may_create) -> list:
         except (TypeError, ValueError):
             step = None
         if step not in steps or step in existing:
-            project.removeMapLayer(layer.id())
+            _remove_texts(project, layer)
         else:
             existing[step] = layer
     fmt = _name_format(store, project) if steps else None

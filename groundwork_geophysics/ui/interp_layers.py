@@ -457,13 +457,16 @@ def add_interp_layers(store: ProjectStore, project: QgsProject) -> dict[str, Qgs
     for name in INTERP_NAMES:
         if name in have:
             continue
-        layer = QgsVectorLayer(store.layer_uri(name), TITLES[name], "ogr")
+        uri = store.layer_uri(name)
+        if name == "interp_features":
+            # only the current version is editable here; frozen copies stay out of reach.
+            # The filter is part of the address: setting it afterwards reopens the file
+            # under the loaded layers, which then read no features (B3)
+            uri += f"|subset=\"version_id\" = '{store.current_version().id}'"
+        layer = QgsVectorLayer(uri, TITLES[name], "ogr")
         if not layer.isValid():
             raise ValueError(f"QGIS cannot load layer {name!r} from {store.path}")
-        if name == "interp_features":
-            # only the current version is editable here; frozen copies stay out of reach
-            layer.setSubsetString(f"\"version_id\" = '{store.current_version().id}'")
-        else:
+        if name != "interp_features":
             default_style(layer)
             if name in LAYERS_3D:
                 default_3d(layer)
