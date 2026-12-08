@@ -1,5 +1,8 @@
 """Readings of an inversion (no QGIS): per four-electrode reading the measured and (when the
-file has them) calculated apparent resistivity, and their pseudosection mesh."""
+file has them) calculated value, and their pseudosection mesh. The value is the apparent
+resistivity, or an IP value (apparent chargeability, phase, polarizability) in the file's
+unit: IP values are shown on a linear scale and their misfit is the difference calculated −
+measured in that unit, not a share of the measured value (which may be zero)."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -20,11 +23,35 @@ class Readings:
     b: np.ndarray
     m: np.ndarray
     n: np.ndarray
-    measured: np.ndarray        # apparent resistivity, ohm.m
+    measured: np.ndarray        # apparent resistivity in ohm.m, or the IP value in ``unit``
     calculated: np.ndarray      # forward response of the model; NaN when unknown
     error: np.ndarray | None = None     # relative data error (0.03 = 3 %), when given
     stated_rms: float | None = None     # the file's own RMS in %, when it states one
     has_calculated: bool = True
+    quantity: str = "resistivity"       # or "chargeability", "phase", "polarizability", "ip"
+    unit: str = "ohm.m"
+
+    @property
+    def relative(self) -> bool:
+        """Resistivities: logarithmic, the misfit a share of the measured value."""
+        return self.quantity == "resistivity"
+
+    @property
+    def misfit_unit(self) -> str:
+        return "%" if self.relative else self.unit
+
+    def misfit(self) -> np.ndarray:
+        """The misfit as it is shown: in % of the measured resistivity, or the difference
+        calculated − measured of an IP value in its unit."""
+        if self.relative:
+            return self.misfit_percent()
+        return np.asarray(self.calculated, float) - np.asarray(self.measured, float)
+
+    def rms(self) -> float | None:
+        """Root mean square of ``misfit`` (in ``misfit_unit``)."""
+        mis = self.misfit()
+        mis = mis[np.isfinite(mis)]
+        return float(np.sqrt(np.mean(mis ** 2))) if mis.size else None
 
     def misfit_percent(self) -> np.ndarray:
         meas = np.asarray(self.measured, float)
@@ -47,7 +74,7 @@ class Readings:
 
     def values(self, shown: str) -> np.ndarray:
         if shown == "misfit":
-            return self.misfit_percent()
+            return self.misfit()
         if shown == "calculated":
             return np.asarray(self.calculated, float)
         return np.asarray(self.measured, float)
@@ -89,7 +116,7 @@ def readings_mesh(r: Readings, shown: str) -> SectionMesh:
     ok = np.isfinite(x) & np.isfinite(d)
     if ok.sum() < 3:
         raise ValueError("fewer than three readings with a usable electrode geometry")
-    log = shown != "misfit"
+    log = shown != "misfit" and r.relative
     work = np.log10(np.where(v > 0, v, np.nan)) if log else np.asarray(v, float)
     work = work[ok]
     try:
@@ -103,7 +130,9 @@ def readings_mesh(r: Readings, shown: str) -> SectionMesh:
     kept = Readings(*(np.asarray(getattr(r, k), float)[ok] for k in
                       ("a", "b", "m", "n", "measured", "calculated")),
                     error=None if r.error is None else np.asarray(r.error, float)[ok],
-                    stated_rms=r.stated_rms, has_calculated=r.has_calculated)
+                    stated_rms=r.stated_rms, has_calculated=r.has_calculated,
+                    quantity=r.quantity, unit=r.unit)
     misfit = shown == "misfit"
-    return replace(mesh, values=cell_vals, quantity="misfit" if misfit else "resistivity",
-                   unit="%" if misfit else "ohm.m", readings=kept, point_values=v[ok])
+    return replace(mesh, values=cell_vals, quantity="misfit" if misfit else r.quantity,
+                   unit=r.misfit_unit if misfit else r.unit, readings=kept,
+                   point_values=v[ok])

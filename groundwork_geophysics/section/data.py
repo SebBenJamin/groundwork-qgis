@@ -433,7 +433,8 @@ class SectionSnapshot:
 def starts_hidden(d, datasets) -> bool:
     """Measured data start hidden when the profile has a model: the readings' dots would
     cover the model (a misfit layer is added on purpose and shows)."""
-    return d.kind == "ert_measured" and any(o.kind == "ert_model" for o in datasets)
+    return any(d.kind == f"{m}_measured" and any(o.kind == f"{m}_model" for o in datasets)
+               for m in ("ert", "ip"))
 
 
 def _copy_style(style: LayerStyle) -> LayerStyle:
@@ -541,6 +542,8 @@ def _auto_scale(mesh: SectionMesh, d: Dataset) -> ColorScale:
             m = float(np.percentile(np.abs(v), 98)) if v.size else 1.0
             m = m if m > 0 else 1.0
             return ColorScale(MISFIT_CMAP, -m, m, False)
+        if not mesh.readings.relative:              # IP values: linear, zero and below too
+            return ColorScale.auto(v if v.size else np.array([0.0, 1.0]), log=False)
         return ColorScale.auto(v[v > 0] if v.size else np.array([1.0, 10.0]), log=True)
     return ColorScale.auto(mesh.values, log=(d.quantity == "resistivity"))
 
@@ -561,13 +564,13 @@ def _reading_hit(layer: SectionLayer, s: float, z: float) -> dict | None:
     value = float(mesh.point_values[i])
     if not np.isfinite(value):
         return None
-    mis = r.misfit_percent()
+    mis = r.misfit()
     d = layer.dataset
     return {"name": layer_name(d), "value": value, "unit": mesh.unit, "version": d.version,
             "quantity": mesh.quantity, "dataset_id": d.id, "s": float(s), "z": float(z),
             "reading": {k: float(np.asarray(getattr(r, k))[i]) for k in
                         ("a", "b", "m", "n", "measured", "calculated")}
-            | {"misfit": float(mis[i]),
+            | {"misfit": float(mis[i]), "unit": r.unit,
                "error": None if r.error is None else float(r.error[i])}}
 
 

@@ -9,6 +9,10 @@ deviation in data units) and a flag. Electrodes are numbers only: their position
 final RMS (when it sits next to the file) must agree with the misfit read. Electrode order
 within a reading changes neither the misfit
 nor the pseudo-depth (reciprocity), so the four columns are taken as given.
+
+cR2 writes the same file with two more columns after the resistivities (its manual):
+``Observed_Phase`` and ``Calculated_Phase`` in mrad. With the option ``value="ip"`` those
+are read: the misfit is then calculated − observed phase in mrad.
 """
 from __future__ import annotations
 
@@ -90,6 +94,21 @@ class R2ErrReader(Reader):
             raise ValueError(f"{path.name}: electrode number out of range 1..{len(x)}")
         pos = [np.where(idx[:, k] > 0, x[np.maximum(idx[:, k] - 1, 0)], np.nan)
                for k in range(4)]
+        if header[0].startswith("p") and header[2].startswith("c"):
+            pos = pos[2:] + pos[:2]             # cR2 names the potential electrodes first
+        phase = (len(header) > 8 and header[7].startswith("observed_phase")
+                 and header[8].startswith("calculated_phase") and table.shape[1] > 8)
+        if options.get("value") == "ip":
+            if not phase:
+                raise ValueError(f"{path.name}: no IP values: this is an R2 resistivity "
+                                 "misfit (a cR2 one also holds the phases)")
+            readings = Readings(*pos, table[:, 7], table[:, 8], quantity="phase",
+                                unit="mrad")
+            check(readings)
+            return ReaderResult(readings_mesh(readings, "misfit"), "depth", {
+                "reader": self.name, "source_name": path.name, "kind": "ip_misfit",
+                "n_readings": int(len(table)), "rms": readings.rms(), "rms_unit": "mrad",
+                "has_ip": True})
         normalised, observed, calculated = table[:, 4], table[:, 5], table[:, 6]
         # the weights are in R2's data units (transfer resistance), so the relative error
         # is taken from R2's own normalised misfit: chi2 = mean(normalised^2)
@@ -97,12 +116,13 @@ class R2ErrReader(Reader):
                                                                         observed, 1.0), np.nan)
         error = np.where(normalised != 0, np.abs(rel / np.where(normalised != 0,
                                                                 normalised, 1.0)), np.nan)
-        readings = Readings(*pos, observed, calculated, error=error)
+        # cR2's normalised misfit is of magnitude and phase together: no error, no chi2
+        readings = Readings(*pos, observed, calculated, error=None if phase else error)
         check(readings)
         _check_r2_out(path, readings)
         mesh = readings_mesh(readings, "misfit")
         return ReaderResult(mesh, "depth", {
             "reader": self.name, "source_name": path.name, "kind": "ert_misfit",
             "n_readings": int(len(table)), "rms_percent": readings.rms_percent(),
-            "chi2": readings.chi2(),
+            "chi2": readings.chi2(), "has_ip": bool(phase),
         })

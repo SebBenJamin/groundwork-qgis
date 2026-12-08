@@ -219,6 +219,10 @@ class ColorScaleDialog(QDialog):
 SHOWN_TEXT = {"misfit": "Misfit (calculated − measured) / measured",
               "measured": "Measured apparent resistivity",
               "calculated": "Calculated apparent resistivity (model response)"}
+#: the same choices for IP readings: the misfit is a difference in the values' unit
+SHOWN_TEXT_IP = {"misfit": "Misfit (calculated − measured)",
+                 "measured": "Measured IP value",
+                 "calculated": "Calculated IP value (model response)"}
 KERNEL_TEXT = {"thin_plate_spline": "Thin-plate", "cubic": "Cubic", "quintic": "Quintic",
                "multiquadric": "Multiquadric", "gaussian": "Gaussian"}
 METHOD_TIP = ("How the smooth field and contours are made from the model's cells. Linear "
@@ -268,8 +272,9 @@ class DisplayDialog(ColorScaleDialog):
         self.shown_combo = QComboBox()
         self._shown_before = None
         if readings is not None:
+            texts = SHOWN_TEXT if getattr(readings, "relative", True) else SHOWN_TEXT_IP
             for key in ("misfit", "measured", "calculated"):
-                self.shown_combo.addItem(SHOWN_TEXT[key], key)
+                self.shown_combo.addItem(texts[key], key)
                 if key != "measured" and not readings.has_calculated:
                     self.shown_combo.model().item(self.shown_combo.count() - 1).setEnabled(False)
             shown = style.shown

@@ -75,11 +75,12 @@ def _register_builtins() -> None:
     from .segy import SegyReader
     from .text_columns import TextColumnsReader
     from .vtk_legacy import VtkLegacyReader
+    from .zond_z2d import ZondZ2dModelReader, ZondZ2dReader
     from .zondres import ZondResReader
     # most specific first
     for cls in (SegyReader, GssiDztReader, PulseEkkoReader, RefrapyXzvReader,
-                Res2dinvInvReader, BertDataReader, R2ErrReader, R2ResReader, VtkLegacyReader,
-                ZondResReader):
+                Res2dinvInvReader, ZondZ2dReader, ZondZ2dModelReader, BertDataReader,
+                R2ErrReader, R2ResReader, VtkLegacyReader, ZondResReader):
         register(cls())
     register(TextColumnsReader())          # never detected; chosen by the user, so last
 

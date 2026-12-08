@@ -24,7 +24,8 @@ VERTICAL_WORDS = {"elevation": "elevation", "depth": "depth", "local": "local he
 NOT_USED = "not used"
 #: quantities the combo names with their unit (the rest is "Other", typed by the user)
 FIXED_UNITS = {value: unit for _text, value, unit in QUANTITIES if value}
-QUANTITY_WORDS = {"resistivity": "resistivity", "p_velocity": "P-wave velocity"}
+QUANTITY_WORDS = {"resistivity": "resistivity", "p_velocity": "P-wave velocity",
+                  "chargeability": "chargeability", "phase": "phase"}
 
 
 def _row(*widgets, stretch_last: bool = False) -> QWidget:

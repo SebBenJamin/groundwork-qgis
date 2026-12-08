@@ -17,7 +17,8 @@ from qgis.PyQt.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QGroupB
                                  QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
                                  QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
-from ..core.dataset_info import INFO_FIELDS, dataset_info, fill_lines, traces_text, with_info
+from ..core.dataset_info import (INFO_FIELDS, dataset_info, fill_lines, rms_text, traces_text,
+                                 with_info)
 from ..core.dataset_types import is_fill_kind, is_radar_kind, is_trace_kind
 
 LABELS = {"method": "Method", "array": "Array", "spacing": "Electrode / geophone spacing",
@@ -45,8 +46,11 @@ NO_TEXT_TIP = "The text header of {name} cannot be shown: {why}"
 def _detected(d) -> str:
     p = d.provenance or {}
     parts = [f"File: {d.source_path}"] if d.source_path else []
-    for key, label in (("rms_percent", "RMS {:.1f} %"), ("chi2", "χ² {:.2f}"),
-                       ("n_readings", "{} readings")):
+    if rms_text(p):
+        parts.append(rms_text(p))
+    if isinstance(p.get("note"), str) and p["note"]:
+        parts.append(p["note"])                     # what the reader worked out itself
+    for key, label in (("chi2", "χ² {:.2f}"), ("n_readings", "{} readings")):
         value = p.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             parts.append(label.format(value))

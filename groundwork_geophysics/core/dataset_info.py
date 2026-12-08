@@ -181,7 +181,17 @@ def provenance_line(profile_name: str, d) -> str:
         parts.append(layout)
     if cells_text(d):
         parts.append(f"averaged to {cells_text(d)} cells")
-    rms = (d.provenance or {}).get("rms_percent")
-    if isinstance(rms, (int, float)) and not isinstance(rms, bool):
-        parts.append(f"RMS {rms:.1f} %")
+    if rms_text(d.provenance):
+        parts.append(rms_text(d.provenance))
     return " · ".join(p for p in parts if p)
+
+
+def rms_text(provenance) -> str:
+    """The misfit RMS a file's read gave: "RMS 3.2 %" for resistivities, "RMS 14.9 mrad" for
+    IP values in their unit; "" when there is none."""
+    p = provenance or {}
+    for key, unit in (("rms_percent", "%"), ("rms", p.get("rms_unit") or "")):
+        rms = p.get(key)
+        if isinstance(rms, (int, float)) and not isinstance(rms, bool):
+            return f"RMS {rms:.1f} {unit}".rstrip()
+    return ""

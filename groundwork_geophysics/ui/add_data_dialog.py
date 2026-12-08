@@ -11,6 +11,7 @@ from __future__ import annotations
 import functools
 import json
 import math
+import re
 from pathlib import Path
 
 import numpy as np
@@ -54,7 +55,7 @@ from ..core.dataset_types import METHODS, READINGS_KINDS, station_words
 from .placement_widget import PlacementWidget
 from .positions_source import xy_to_store
 from .project_actions import (NotRefreshed, add_data, dataset_options, draft_profile,
-                              read_for)
+                              no_ip_values, read_for)
 from .table_widgets import PreviewTable, TableOptionsBox
 
 CHOOSE_OTHER = "Choose another file, or another format above."
@@ -62,7 +63,7 @@ SOUNDINGS_HINT = ("This file holds soundings. Import it under Groundwork › Con
                   "Soundings › Import Soundings…")
 MISSING_FILE = "Check the path, or choose another file."
 Z_ITEMS = [("Choose…", None)] + list(VERTICAL_KINDS)
-FILE_FILTER = ("Model and data files (*.dat *.txt *.csv *.xyz *.vtk *.inv *.data *.ohm "
+FILE_FILTER = ("Model and data files (*.dat *.txt *.csv *.xyz *.vtk *.inv *.z2d *.data *.ohm "
                "*.sgy *.segy *.dzt *.dt1 *.hd);;All files (*)")
 #: readers whose files hold readings and take a model-response file
 RESPONSE_READERS = ("bert_data",)
@@ -129,7 +130,9 @@ GUESSED_ELECTRODES = ("{Words}: none in this file; guessed from the top row of c
 NAMED_STATIONS = ("{Words}: taken from the shot and geophone points saved next to the file: "
                   "{n}, about {spacing} m apart. Shown as a guess until real positions are "
                   "imported.")
-METHOD_TIP = "Method of the data, and of the station set made from the positions"
+METHOD_TIP = ("Method of the data, and of the station set made from the positions. IP reads "
+              "the file's IP values (chargeability, phase) in place of its resistivity.")
+IP_QUANTITIES = ("chargeability", "phase", "polarizability", "ip")
 READINGS_METHOD_TIP = "Measured ERT data: the method is ERT"
 ERROR_STYLE = "color: #b00020;"
 
@@ -158,19 +161,27 @@ def size_decimals(step: float) -> int:
     return 2
 
 
-def guess_response(path) -> str:
+def _ip_named(path: Path) -> bool:
+    """True when a response file's name says IP (``line_ip_response.vector``)."""
+    return "ip" in re.split(r"[^a-z0-9]+", path.stem.lower())
+
+
+def guess_response(path, ip: bool = False) -> str:
     """The model-response file next to a data file, or "" when none or several fit.
 
     Tries the known names first, then the only ``*response*.vector`` / ``*.response``
-    file in the folder (e.g. ``T3_response.vector`` next to ``T3_measured.data``).
+    file in the folder (e.g. ``T3_response.vector`` next to ``T3_measured.data``). With
+    ``ip`` only a file whose name says IP counts (``<stem>_ip_response.vector``), and
+    without it no such file: a resistivity response is never taken for the IP values'.
     """
     data = Path(path)
     for pattern in RESPONSE_NAMES:
         candidate = data.parent / pattern.format(stem=data.stem)
-        if candidate.is_file():
+        if not ip and candidate.is_file() and not _ip_named(candidate):
             return str(candidate)
     found = {p for p in data.parent.glob("*response*.vector") if p.is_file()}
     found |= {p for p in data.parent.glob("*.response") if p.is_file()}
+    found = {p for p in found if _ip_named(p) == ip}
     return str(found.pop()) if len(found) == 1 else ""
 
 
@@ -218,11 +229,13 @@ def describe(result: readers.ReaderResult, z_kind: str | None, sample: int = 0,
     mesh = result.mesh
     r = getattr(mesh, "readings", None)
     if r is not None:
-        x0, x1 = float(np.nanmin(r.a)), float(np.nanmax(np.r_[r.b, r.m, r.n]))
+        every = np.r_[r.a, r.b, r.m, r.n]
+        x0, x1 = float(np.nanmin(every)), float(np.nanmax(every))
         text = f"{len(r)} readings, electrodes x {fmt(x0)} – {fmt(x1)} m"
         if r.has_calculated:
-            rms, chi2 = r.rms_percent(), r.chi2()
-            text += f" · misfit RMS {fmt(rms)} %" if rms is not None else ""
+            rms, chi2 = r.rms(), r.chi2()
+            if rms is not None:
+                text += f" · misfit RMS {fmt(rms)} {r.misfit_unit}".rstrip()
             text += f", χ² {fmt(chi2, 2)}" if chi2 is not None else ""
         else:
             text += " · measured data only (add a response file for the misfit)"
@@ -342,6 +355,7 @@ class AddDataDialog(QDialog):
         self.last_error = self.last_warning = None
         self._profile_id = profile_id
         self._auto_name = ""
+        self._auto_response = ""
         self._file = ""                             # the file set_file last showed
         self._soundings_file = False                # it holds soundings: imported elsewhere
         self._sounding_files: list[str] = []        # of several files, those with soundings
@@ -495,7 +509,7 @@ class AddDataDialog(QDialog):
         self.format_combo.currentIndexChanged.connect(self._format_changed)
         self.response_edit.editingFinished.connect(self._refresh)
         self.z_combo.currentIndexChanged.connect(self._refresh)
-        self.method_combo.currentIndexChanged.connect(self._refresh)
+        self.method_combo.currentIndexChanged.connect(self._method_changed)
         self.station_set_combo.currentIndexChanged.connect(self._refresh)
         self.table_options.changed.connect(self._refresh)
         self.columns_group.changed.connect(self._refresh)
@@ -555,6 +569,8 @@ class AddDataDialog(QDialog):
                 options["block"] = list(block)
             return options
         options = {"z_kind": self.z_combo.currentData()} if self.z_combo.currentData() else {}
+        if self.method_combo.currentData() == "ip":
+            options["value"] = "ip"             # the file's IP values, not its resistivity
         response = self.response_edit.text().strip()
         if self._reader() in RESPONSE_READERS and response:
             resp, data = Path(response), Path(self._path())   # kept next to the data file
@@ -730,11 +746,23 @@ class AddDataDialog(QDialog):
             self._format_settings(self._path())
         self._refresh()
 
+    @_guarded
+    def _method_changed(self, *_args) -> None:
+        """ERT and IP have their own response files: a guessed one follows the method, a
+        chosen one stays."""
+        if self._path() and self.response_edit.text() == self._auto_response:
+            self._guess_response(self._path())
+        self._refresh()
+
+    def _guess_response(self, path: str) -> None:
+        self._auto_response = guess_response(path, self.method_combo.currentData() == "ip") \
+            if self._reader() in RESPONSE_READERS else ""
+        self.response_edit.setText(self._auto_response)
+
     def _format_settings(self, path: str) -> None:
         """A response file for a readings format; for a text table the remembered settings
         when this file has the same columns as the last one, else the guessed layout."""
-        self.response_edit.setText(guess_response(path) if self._reader() in RESPONSE_READERS
-                                   else "")
+        self._guess_response(path)
         if not self._is_table() or self._table_key is not None:
             return
         try:
@@ -785,7 +813,7 @@ class AddDataDialog(QDialog):
             self._read_key = None
             self._result = read_for(self.store, profile, path, reader,
                                     {k: v for k, v in self._reader_options().items()
-                                     if k != "z_kind"})
+                                     if k not in ("z_kind", "value")})   # as the file is
             self.z_combo.blockSignals(True)         # unknown -> choose
             self.z_combo.setCurrentIndex(max(0, self.z_combo.findData(self._result.z_kind)))
             self.z_combo.blockSignals(False)
@@ -803,6 +831,8 @@ class AddDataDialog(QDialog):
             self._result = read_for(self.store, profile, path, reader, self._sample_options(),
                                     SAMPLE_ROWS if self._is_table() else None)
             self._read_key = self._key(profile)
+        if self.method_combo.currentData() == "ip" and self._result is not None:
+            no_ip_values(self._result, path)        # never a resistivity under an IP name
         return self._result
 
     def _key(self, profile) -> tuple:
@@ -1380,7 +1410,8 @@ class AddDataDialog(QDialog):
         if coarse and block is not None:
             options["block"] = list(block)
         if self._reader() in RESPONSE_READERS:
-            response = guess_response(path)         # each file's own, next to it
+            response = guess_response(              # each file's own, next to it
+                path, self.method_combo.currentData() == "ip")
             if response:
                 resp = Path(response)
                 options["response"] = (resp.name if resp.parent.resolve() ==
@@ -1629,12 +1660,22 @@ class AddDataDialog(QDialog):
         data fix it to ERT. ``propose`` False only enables the row. Silent: the preview
         follows in the same refresh."""
         readings = provenance.get("kind") in READINGS_KINDS
+        if readings and provenance.get("has_ip"):
+            readings = False                    # ERT or IP: the file holds both
         proposed = "ert" if readings else (provenance.get("method") or
-                                           ("srt" if quantity == "p_velocity" else "ert"))
+                                           ("srt" if quantity == "p_velocity" else
+                                            "ip" if quantity in IP_QUANTITIES else "ert"))
         self.method_combo.blockSignals(True)
         if propose or readings:
             self.method_combo.setCurrentIndex(max(0, self.method_combo.findData(proposed)))
         self.method_combo.setEnabled(not readings)
+        both = provenance.get("kind") in READINGS_KINDS and not readings
+        for row in range(self.method_combo.count()):    # readings with IP: ERT or IP only
+            item = self.method_combo.model().item(row)
+            if item is not None:
+                item.setEnabled(not both or self.method_combo.itemData(row) in ("ert", "ip"))
+        if both and self.method_combo.currentData() not in ("ert", "ip"):
+            self.method_combo.setCurrentIndex(self.method_combo.findData("ert"))
         self.method_combo.setToolTip(READINGS_METHOD_TIP if readings else METHOD_TIP)
         self.method_combo.blockSignals(False)
 

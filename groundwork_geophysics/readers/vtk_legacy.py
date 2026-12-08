@@ -23,6 +23,27 @@ from .textcols import decode_bytes
 _TRIANGLE, _QUAD = 5, 9
 
 
+#: an IP array's name (lower case, without a unit in brackets) -> quantity; "ip" is what
+#: pyGIMLi's ERTIPManager saves (chargeability in mV/V or phase in mrad: the file does not say)
+_IP_NAMES = {"ip": "ip", "chargeability": "chargeability",
+             "phase": "phase", "phi": "phase", "polarizability": "polarizability"}
+
+
+def _ip_array(name: str) -> tuple[str, str] | None:
+    """(quantity, unit) when ``name`` is an IP array: "ip", "Phase(mrad)",
+    "Chargeability (mV/V)"; the unit is the text in brackets, when there is one."""
+    base, _sep, rest = name.partition("(")
+    quantity = _IP_NAMES.get(base.strip().lower().replace("_", ""))
+    if quantity is None or "log" in rest.lower():       # a logarithm is not the value
+        return None
+    return quantity, rest.rstrip(") ").strip()
+
+
+def _is_resistivity(name: str) -> bool:
+    low = name.lower()
+    return "resist" in low or low.startswith("magnitude")
+
+
 def _is_velocity(name: str) -> bool:
     """A model's velocity array: not a bootstrap run's Top_/Bottom_Velocity bound."""
     low = name.lower()
@@ -103,7 +124,8 @@ class VtkLegacyReader(Reader):
             elif word == "CELL_DATA":
                 n_data = int(tk.next())
                 self._read_cell_data(tk, n_data, arrays)
-                break                                   # POINT_DATA etc. is not needed
+            # anything else (POINT_DATA and its arrays) is passed over word by word; cR2
+            # names both counts again before every array of cell values
         if points is None or cells is None or types is None:
             raise ValueError(f"{path.name}: POINTS, CELLS and CELL_TYPES sections are required")
         if len(types) != len(cells):
@@ -125,6 +147,13 @@ class VtkLegacyReader(Reader):
             raise ValueError(f"{path.name}: no CELL_DATA scalar arrays found")
         names = list(arrays)
         want = options.get("array")
+        ip = None
+        if want is None and options.get("value") == "ip":
+            found = [(n, _ip_array(n)) for n in names if _ip_array(n) is not None]
+            if not found:
+                raise ValueError(f"{path.name}: no IP values among its arrays "
+                                 f"({', '.join(names)})")
+            want, ip = found[0]
         if want is not None:
             if want not in arrays:
                 raise ValueError(f"{path.name}: array {want!r} not found; available: {', '.join(names)}")
@@ -134,7 +163,8 @@ class VtkLegacyReader(Reader):
             # bootstrap's Top_/Bottom_Velocity
             velocity = [n for n in names if _is_velocity(n)]
             # ResIPy also writes Resistivity(log10): prefer the linear array
-            resist = [n for n in names if "resist" in n.lower()]
+            # cR2 names the resistivity magnitude "Magnitude(ohm.m)"
+            resist = [n for n in names if _is_resistivity(n)]
             chosen = next((n for n in velocity if n.lower() == "velocity"),
                           velocity[0] if velocity else
                           next((n for n in resist if "log" not in n.lower()),
@@ -148,7 +178,7 @@ class VtkLegacyReader(Reader):
         axes = options.get("axes") or self._auto_axes(points, path.name)
         i, j = axes
         verts = points[:, [i, j]]
-        is_res = "resist" in chosen.lower() and "log" not in chosen.lower()
+        is_res = _is_resistivity(chosen) and "log" not in chosen.lower()
         is_vel = _is_velocity(chosen)
         cov_name = options.get("coverage_array")
         if cov_name is None and is_vel:         # ray coverage; not the 0/1 standardized one
@@ -168,7 +198,7 @@ class VtkLegacyReader(Reader):
             coverage = coverage_values(raw)
         else:
             cov_name = None
-        quantity, unit = (("resistivity", "ohm.m") if is_res else
+        quantity, unit = (ip if ip is not None else ("resistivity", "ohm.m") if is_res else
                           ("p_velocity", "m/s") if is_vel else (chosen, ""))
         mesh = SectionMesh(verts, conn, values, quantity=quantity, unit=unit,
                            coverage=coverage)

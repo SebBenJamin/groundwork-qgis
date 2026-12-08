@@ -65,7 +65,8 @@ def format_readout(s: float, z: float | None = None, depth: float | None = None,
             vals = f"meas {format_value(reading['measured'])}"
             if reading["calculated"] == reading["calculated"]:
                 vals += f" · calc {format_value(reading['calculated'])}"
-            text += f" ({abmn} · {vals} {unit_label('ohm.m')})"
+            unit = unit_label(reading.get("unit", "ohm.m"))
+            text += f" ({abmn} · {vals}{' ' + unit if unit else ''})"
         parts.append(text)
     if beyond:
         parts.append(BEYOND)

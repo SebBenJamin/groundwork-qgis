@@ -16,6 +16,12 @@ The measured value is ``rhoa``, else ``r * k``, else ``u / i * k``. Column units
 Electrode x is taken as given (2D pyGIMLi files keep the elevation in y); a 3D layout is
 refused; remote electrodes (far off the line) count as absent poles. The response (BERT
 ``response.vector``, a pyGIMLi saved response) has one calculated value per reading.
+
+With the option ``value="ip"`` the readings' IP column is read in place of the apparent
+resistivity: ``ip`` (pyGIMLi: apparent chargeability of time-domain data, phase of
+frequency-domain data; the file says which only by a unit, ``ip/mrad`` or ``ip/mV/V``),
+else ``ma`` (apparent chargeability) or ``phi`` (phase). The response file is then the IP
+response, in the same unit. Without a unit the values are shown as "IP" with no unit.
 """
 from __future__ import annotations
 
@@ -76,6 +82,22 @@ UNITS = {"rhoa": {"": 1.0, "ohmm": 1.0, "ohm.m": 1.0, "ohm*m": 1.0},
          "err": {"": 1.0, "%": 0.01},
          "u": {"": 1.0, "v": 1.0, "mv": 1e-3, "uv": 1e-6},
          "i": {"": 1.0, "a": 1.0, "ma": 1e-3, "ua": 1e-6}}
+#: IP columns, the first present counts: name -> (quantity, unit) when the token has no unit
+IP_COLUMNS = {"ip": ("ip", ""), "ma": ("chargeability", ""), "phi": ("phase", "")}
+#: an IP column's unit token -> (quantity, unit); values are kept as the file gives them
+IP_UNITS = {"mrad": ("phase", "mrad"), "rad": ("phase", "rad"), "deg": ("phase", "deg"),
+            "mv/v": ("chargeability", "mV/V"), "v/v": ("chargeability", "V/V"),
+            "ms": ("chargeability", "ms"), "%": ("polarizability", "%")}
+
+
+def _ip_column(tokens: list) -> tuple[int, str, str] | None:
+    """(column index, quantity, unit) of the readings' IP column, or None."""
+    for wanted, plain in IP_COLUMNS.items():
+        for k, tok in enumerate(tokens):
+            name, _sep, unit = tok.partition("/")
+            if name.lower() == wanted:
+                return (k, *IP_UNITS.get(unit.lower(), plain if not unit else (plain[0], unit)))
+    return None
 
 
 class BertDataReader(Reader):
@@ -106,7 +128,9 @@ class BertDataReader(Reader):
                            for ln in lines[2:2 + n_el]])
             i = 2 + n_el
             n_d = _count(lines[i])
-            tok_units = _tokens(lines[i + 1])
+            raw_tok = lines[i + 1].lstrip("#").split()
+            tok_units = [(name, "" if name in IP_COLUMNS else unit)     # ip/mV/V: one token
+                         for name, unit in (t.lower().partition("/")[::2] for t in raw_tok)]
             tok = [name for name, _u in tok_units]
             rows = [ln.split()[:len(tok)] for ln in lines[i + 2:i + 2 + n_d]]
             data = np.array([[float(v) for v in r] for r in rows])
@@ -153,7 +177,15 @@ class BertDataReader(Reader):
                 not (np.isfinite(pos["m"]) | np.isfinite(pos["n"])).all():
             raise ValueError(f"{path.name}: a reading has no current or no potential "
                              f"electrode on the line")
-        if "rhoa" in col:
+        ip = _ip_column(raw_tok)
+        want_ip = options.get("value") == "ip"
+        quantity, unit = "resistivity", "ohm.m"
+        if want_ip:
+            if ip is None:
+                raise ValueError(f"{path.name}: no IP values (a column ip, ma or phi) in "
+                                 f"'# {' '.join(tok)}'")
+            measured, quantity, unit = data[:, ip[0]], ip[1], ip[2]
+        elif "rhoa" in col:
             measured = col["rhoa"]
         elif "r" in col and "k" in col:
             measured = col["r"] * col["k"]
@@ -162,7 +194,7 @@ class BertDataReader(Reader):
         else:
             raise ValueError(f"{path.name}: no apparent resistivity (rhoa, or r and k, or "
                              f"u, i and k) in '# {' '.join(tok)}'")
-        error = col.get("err")
+        error = None if want_ip else col.get("err")      # err is the resistivity's error
         calculated = np.full(n_d, np.nan)
         response = options.get("response")
         if response:
@@ -182,16 +214,20 @@ class BertDataReader(Reader):
             calculated = calc
         readings = Readings(pos["a"], pos["b"], pos["m"], pos["n"], measured, calculated,
                             error=None if error is None else np.asarray(error, float),
-                            has_calculated=bool(response))
+                            has_calculated=bool(response), quantity=quantity, unit=unit)
         check(readings)
         shown = "misfit" if readings.has_calculated else "measured"
         mesh = readings_mesh(readings, shown)
         return ReaderResult(mesh, "depth", {
             "reader": self.name, "source_name": path.name,
-            "kind": "ert_misfit" if readings.has_calculated else "ert_measured",
+            "kind": ("ip" if want_ip else "ert")
+            + ("_misfit" if readings.has_calculated else "_measured"),
+            "has_ip": ip is not None,
             "n_readings": int(n_d), "n_electrodes": int(n_el),
             "response": str(response) if response else "",
-            "rms_percent": readings.rms_percent(), "chi2": readings.chi2(),
+            "rms_percent": None if want_ip else readings.rms_percent(),
+            "chi2": readings.chi2(),
+            **({"rms": readings.rms(), "rms_unit": unit} if want_ip else {}),
             # the electrode block's x in file order, None for a remote pole
             "electrode_x": [None if np.isnan(v) else float(v) for v in x],
         })

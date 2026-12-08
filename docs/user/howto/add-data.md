@@ -127,7 +127,7 @@ The dialog remembers the last table settings and column roles and offers them ag
 
 Two rows at the top of the dialog belong here:
 
-- **Method**: ERT, Seismic refraction, Seismic reflection or GPR. It is preselected from the file (a velocity file proposes Seismic refraction, a SEG-Y file Seismic reflection, a radar file GPR) and gives the dataset its type, for example *Seismic refraction Vp model*, which the plate's title block, colour bar and layer tooltip show. Stations made by the import are electrodes or geophones. Measured ERT data are always ERT.
+- **Method**: ERT, IP, Seismic refraction, Seismic reflection or GPR. It is preselected from the file (a velocity file proposes Seismic refraction, a SEG-Y file Seismic reflection, a radar file GPR) and gives the dataset its type, for example *Seismic refraction Vp model*, which the plate's title block, colour bar and layer tooltip show. Stations made by the import are electrodes or geophones. Measured ERT data are always ERT, unless the file also holds IP values: then **IP** reads those in place of the resistivity ([IP values](../formats/overview.md#ip-values)).
 - **Station set** appears when the profile has several sets.
 
 The new line and its points are drawn on the map while the dialog is open.

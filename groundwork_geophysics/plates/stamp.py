@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..core.dataset_info import dataset_info
+from ..core.dataset_info import dataset_info, rms_text
 from ..core.dataset_types import (FILL_KIND, is_fill_kind, is_trace_kind, method_label,
                                   method_of, station_words)
 
@@ -41,10 +41,7 @@ def _method(d) -> str:
 
 
 def _rms(d) -> str:
-    rms = (d.provenance or {}).get("rms_percent")
-    if isinstance(rms, (int, float)) and not isinstance(rms, bool):
-        return f"RMS {rms:.1f} %"
-    return ""
+    return rms_text(d.provenance)
 
 
 def _survey(datasets: list, fits: list, crs_authid: str, crs_description: str) -> str:

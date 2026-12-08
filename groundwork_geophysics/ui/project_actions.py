@@ -17,8 +17,8 @@ from qgis.core import (QgsLineSymbol, QgsMarkerSymbol, QgsPalLayerSettings, QgsP
                        QgsVectorLayer, QgsVectorLayerSimpleLabeling)
 
 from .. import readers
-from ..core.dataset_types import (READINGS_KINDS, TRACE_KINDS, is_radar_kind, is_trace_kind,
-                                  model_kind)
+from ..core.dataset_types import (IP_KINDS, IP_VALUE, NOT_IP_QUANTITIES, READINGS_KINDS,
+                                  TRACE_KINDS, is_radar_kind, is_trace_kind, model_kind)
 from ..core.model import (Dataset, Profile, StationSet, attach_positions, file_fingerprint,
                           profile_from_polyline, profile_from_positions)
 from ..core.placement import Placement
@@ -472,8 +472,12 @@ def add_model(store: ProjectStore, profile_id: str, station_set_id: str, path: P
     path = Path(path)
     opts = dict(options)
     opts["chainage_offset"] = float(opts.get("chainage_offset") or 0.0)
+    if kind in IP_KINDS and reader != readers.FALLBACK:    # a table's value is its column
+        opts.setdefault("value", IP_VALUE)      # the file's IP values, not its resistivity
     if result is None:
         result = read_for(store, store.profile(profile_id), path, reader, opts)
+    if kind in IP_KINDS:
+        no_ip_values(result, path)
     opts["z_kind"] = checked_z_kind(opts, result, path)
     mtime, sha1 = file_fingerprint(str(path))
     read_kind = result.provenance.get("kind")
@@ -584,6 +588,20 @@ def dataset_options(placement: Placement, profile: Profile, sets: list[StationSe
     return station_set_id, opts
 
 
+def no_ip_values(result, path) -> None:
+    """Raise when a file added as IP gave something else: a reader that knows no IP values
+    reads the resistivity, which must not stand under an IP name."""
+    data = result.traces if result.traces is not None else result.mesh
+    if result.traces is not None or data.quantity in NOT_IP_QUANTITIES or (
+            result.provenance.get("kind") in READINGS_KINDS
+            and result.provenance.get("kind") not in IP_KINDS):
+        raise ValueError(f"{Path(path).name}: no IP values were read from this file. Read "
+                         "here: the IP column of pyGIMLi/BERT data, the IP or phase array "
+                         "of a model VTK, the phase of ResIPy cR2 results, apparent "
+                         "polarizability in ZondRes2D data, and a table column set to "
+                         "Chargeability or Phase.")
+
+
 def add_data(store: ProjectStore, placement: Placement, path: Path, reader: str,
              options: dict, name: str, method: str, project: QgsProject,
              provider=None, station_set_id: str | None = None,
@@ -608,6 +626,8 @@ def add_data(store: ProjectStore, placement: Placement, path: Path, reader: str,
     if new_set is not None:
         station_set_id = new_set.id
     station_set_id, opts = dataset_options(placement, profile, sets, options, station_set_id)
+    if method == "ip" and reader != readers.FALLBACK:
+        opts.setdefault("value", IP_VALUE)
     if result is None:
         result = read_for(store, profile, path, reader, opts)
     changed = profile if created or placement.spacing is not None else None

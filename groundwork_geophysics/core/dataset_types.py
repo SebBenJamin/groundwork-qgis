@@ -22,14 +22,25 @@ TYPES: dict[str, DatasetType] = {t.code: t for t in (
     DatasetType("ert_model", "ERT", "model", "resistivity", "ohm.m", True),
     DatasetType("ert_measured", "ERT", "measured data", "resistivity", "ohm.m", True),
     DatasetType("ert_misfit", "ERT", "misfit", "misfit", "%", False),
+    # IP: the quantity and unit are the file's (chargeability in mV/V, phase in mrad,
+    # polarizability in %); the ones here stand for a file that does not say
+    DatasetType("ip_model", "IP", "model", "ip", "", False),
+    DatasetType("ip_measured", "IP", "measured data", "ip", "", False),
+    DatasetType("ip_misfit", "IP", "misfit", "misfit", "", False),
     DatasetType("srt_model", "Seismic refraction", "Vp model", "p_velocity", "m/s", False),
     DatasetType("refl_section", "Seismic reflection", "section", "amplitude", "", False),
     DatasetType("gpr_section", "GPR", "radargram", "amplitude", "", False),
     DatasetType("sounding_fill", "Soundings", "fill", "resistivity", "ohm.m", True),
 )}
 
-#: kinds of readings files (measured data, misfit): never a model, always ERT so far
-READINGS_KINDS = ("ert_measured", "ert_misfit")
+#: kinds of readings files (measured data, misfit): never a model; electrode methods only
+READINGS_KINDS = ("ert_measured", "ert_misfit", "ip_measured", "ip_misfit")
+#: kinds that show induced polarization
+IP_KINDS = ("ip_model", "ip_measured", "ip_misfit")
+#: the reader option asking for a file's IP values in place of its resistivity
+IP_VALUE = "ip"
+#: quantities a reader gives when it found no IP values (an IP dataset must not hold them)
+NOT_IP_QUANTITIES = ("resistivity", "p_velocity", "amplitude")
 #: the fill between a sounding entry's columns, made from the soundings (no file)
 FILL_KIND = "sounding_fill"
 #: kinds read as a trace section (traces x samples), not as a cell model
@@ -37,12 +48,14 @@ TRACE_KINDS = ("refl_section", "gpr_section")
 #: trace kinds that are radargrams: times in nanoseconds, hung with a time zero
 RADAR_KINDS = ("gpr_section",)
 #: station-set and dataset method choices: (label, code)
-METHODS: list[tuple[str, str]] = [("ERT", "ert"), ("Seismic refraction", "srt"),
+METHODS: list[tuple[str, str]] = [("ERT", "ert"), ("IP", "ip"), ("Seismic refraction", "srt"),
                                   ("Seismic reflection", "refl"), ("GPR", "gpr")]
-_MODEL_KINDS = {"ert": "ert_model", "srt": "srt_model", "refl": "refl_section",
+_MODEL_KINDS = {"ert": "ert_model", "ip": "ip_model", "srt": "srt_model", "refl": "refl_section",
                 "gpr": "gpr_section"}
 _QUANTITY_LABELS = {"resistivity": "Resistivity", "p_velocity": "P-wave velocity",
-                    "misfit": "Misfit", "amplitude": "Amplitude"}
+                    "misfit": "Misfit", "amplitude": "Amplitude", "ip": "IP",
+                    "chargeability": "Chargeability", "phase": "Phase",
+                    "polarizability": "Polarizability"}
 
 
 def type_label(kind: str) -> str:
