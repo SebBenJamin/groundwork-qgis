@@ -137,3 +137,43 @@ def test_remote_electrode_counts_as_a_pole(tmp_path):
     assert rd.b[1] == 4.0                                     # reading 2: B = electrode 5
     assert np.isnan(rd.b[2]) and np.isnan(rd.b[3])           # readings 3, 4: B = electrode 6
     assert np.nanmax(np.r_[rd.a, rd.m, rd.n]) <= 4.0
+
+
+FLAT = DATA.replace("0 10.0\n1 10.1\n2 10.2\n3 10.3\n4 10.4\n5 10.5\n",
+                    "0 10.0\n1 10.0\n2 10.0\n3 10.0\n4 10.0\n5 10.0\n")
+
+
+def test_comment_lines_before_the_electrode_count_are_passed_over(tmp_path):
+    text = "# A made-up line.\n# Measured on a Tuesday.\n" + DATA.replace("6\n", "6# sensors\n", 1)
+    p = _write(tmp_path, text, "line.ohm")
+    assert readers.detect(p)[0] == "bert_data"
+    assert np.allclose(readers.read(p).mesh.readings.measured, [100, 110, 120, 130, 140])
+
+
+def test_resistances_on_flat_ground_get_the_flat_geometric_factor(tmp_path):
+    text = FLAT.replace("# a b m n rhoa err", "# a b m n r err")
+    text = text.replace("1 4 2 3 100.0", "1 4 2 3 10.0")       # Wenner, a = 1: k = 2 pi
+    r = readers.read(_write(tmp_path, text))
+    assert r.mesh.readings.measured[0] == pytest.approx(10.0 * 2 * np.pi)
+    assert r.provenance["note"] == ("apparent resistivity worked out from r for electrodes "
+                                    "on flat ground")
+    ui = FLAT.replace("# a b m n rhoa err", "# a b m n u/mV i/mA")
+    ui = ui.replace("1 4 2 3 100.0 0.03", "1 4 2 3 50.0 5.0")
+    r = readers.read(_write(tmp_path, ui, "ui.data"))
+    assert r.mesh.readings.measured[0] == pytest.approx(10.0 * 2 * np.pi)
+    assert "from u and i" in r.provenance["note"]
+    assert "note" not in readers.read(_write(tmp_path, FLAT, "rhoa.data")).provenance
+
+
+def test_resistances_with_topography_are_refused_with_the_reason(tmp_path):
+    text = DATA.replace("# a b m n rhoa err", "# a b m n r err")
+    with pytest.raises(ValueError, match="not on one level, straight line.*rhoa or k"):
+        readers.read(_write(tmp_path, text))
+    with pytest.raises(ValueError, match="no measured value"):
+        readers.read(_write(tmp_path, DATA.replace("# a b m n rhoa err", "# a b m n w err")))
+
+
+def test_a_travel_time_file_is_called_one(tmp_path):
+    text = "3\n# x z\n0 0\n1 0\n2 0\n2\n# s g t\n1 2 0.01\n1 3 0.02\n"
+    with pytest.raises(ValueError, match="travel times"):
+        readers.read(_write(tmp_path, text, "shots.sgt"), reader="bert_data")

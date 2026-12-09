@@ -10,7 +10,8 @@ four columns where column 3 is log10 of column 2.
 cR2 (complex resistivity) writes the same file name with, per its manual, seven columns:
 ``x  z  magnitude  phase (mrad)  log10(magnitude)  log10(real conductivity)
 log10(imaginary conductivity)``; the last one is left out on rows where it has no value
-(a positive phase), so rows hold six or seven numbers. The magnitude is read as the
+(a positive phase), and both conductivities on some rows of real files, so rows hold five
+to seven numbers. The magnitude is read as the
 resistivity; with the option ``value="ip"`` the phase is read instead.
 """
 from __future__ import annotations
@@ -29,23 +30,25 @@ _NAME = re.compile(r"f(\d{3})_res\.dat", re.IGNORECASE)
 
 def _cr2_rows(path: Path, limit: int | None = None) -> np.ndarray | None:
     """(rows, 5) x, z, magnitude, phase, log10(magnitude) of a cR2 result, or None when the
-    file is not one: every row six or seven numbers, column 5 the log10 of column 3."""
-    rows = []
+    file is not one: every row five to seven numbers and not every row five (that is a 3D
+    R2 result), column 5 the log10 of column 3."""
+    rows, widths = [], set()
     try:
         with open(path, "r", encoding="latin-1") as fh:
             for line in fh:
                 cells = line.split()
                 if not cells:
                     continue
-                if len(cells) not in (6, 7):
+                if len(cells) not in (5, 6, 7):
                     return None
+                widths.add(len(cells))
                 rows.append([float(c) for c in cells[:5]])
                 if limit is not None and len(rows) >= limit:
                     break
     except (OSError, ValueError):
         return None
     arr = np.array(rows, dtype=float)
-    return arr if len(arr) and is_log10_pair(arr, 2, 4) else None
+    return arr if len(arr) and widths != {5} and is_log10_pair(arr, 2, 4) else None
 
 
 class R2ResReader(Reader):

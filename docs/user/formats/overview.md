@@ -101,7 +101,7 @@ A file with IP values gives two datasets on the same profile: its resistivity an
 - Depths are below the surface: the model hangs from the profile's heights.
 - The file gives the last layer no bottom. It is drawn as thick as the layers grow, as RES2DINV draws it.
 - The block sensitivity table at the end of the file is used to fade the weakly resolved parts.
-- Read so far: resistivity results without IP, as RES2DINV 3.54 writes them. A result with IP values is refused. The readings and the calculated apparent resistivities in the file are not shown yet.
+- Read so far: resistivity results without IP, as RES2DINV 3.54 and 3.58 write them, in the usual array formats and in the general array format, with or without topography. The file's own topography is not used: the model hangs from the profile's heights. A robust inversion's absolute error is shown as that, not as RMS. A result with IP values is refused. The readings and the calculated apparent resistivities in the file are not shown yet.
 
 ### Refrapy velocity model
 
@@ -112,7 +112,8 @@ A file with IP values gives two datasets on the same profile: its resistivity an
 ### pyGIMLi / BERT data
 
 - The unified data format: the electrode count and positions (`# x z`), then the readings (`# a b m n rhoa err …`), optionally topography.
-- The measured value is `rhoa`, else `r` × `k`, else `u` / `i` × `k`. Units in the column names (`err/%`, `u/mV`, `i/mA`) are applied.
+- The measured value is `rhoa`, else `r` × `k`, else `u` / `i` × `k`. Units in the column names (`err/%`, `u/mV`, `i/mA`) are applied. Comment lines before the electrode count are passed over.
+- A file with resistances (or voltage and current) and no geometric factor `k` gets the factor of electrodes on flat ground, said in Dataset Info. With topography, boreholes or any other layout such a file is refused: save it from pyGIMLi with `rhoa` or `k`.
 - With a **Response file** (one calculated value per reading, e.g. `response.vector`), the misfit comes in too. Add Data looks for one next to the data file.
 - Remote electrodes (far off the line) count as poles. A 3D electrode layout is refused.
 

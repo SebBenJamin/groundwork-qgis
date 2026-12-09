@@ -213,3 +213,20 @@ def test_ip_rms_is_worded_in_its_unit():
     assert rms_text({"rms_percent": None, "rms": 14.88, "rms_unit": "mrad"}) == "RMS 14.9 mrad"
     assert rms_text({"rms_percent": None, "rms": 2.0, "rms_unit": ""}) == "RMS 2.0"
     assert rms_text({}) == ""
+
+
+def test_cr2_result_rows_may_leave_both_conductivities_out(tmp_path):
+    p = tmp_path / "f001_res.dat"
+    rows = []
+    for k, (x, z) in enumerate([(0, 0), (1, 0), (2, 0), (0, -1), (1, -1), (2, -1)]):
+        mag = 100.0 + 10 * k
+        row = f"{x:.3f} {z:.3f} {mag:.5e} {-5.0 - k:.5f} {np.log10(mag):.5e}"
+        rows.append(row + ("" if k % 2 else " -2.0 -4.0"))          # five or seven numbers
+    p.write_text("\n".join(rows) + "\n")
+    r = readers.read(p)
+    assert r.provenance["software"] == "cR2" and len(r.mesh.cells) > 0
+    assert readers.read(p, value="ip").mesh.unit == "mrad"
+    three_d = tmp_path / "f002_res.dat"                              # every row five: 3D R2
+    three_d.write_text("".join(f"{x} 0.0 -1.0 100.0 2.0\n" for x in range(6)))
+    with pytest.raises(ValueError, match="3D R2 result"):
+        readers.read(three_d)

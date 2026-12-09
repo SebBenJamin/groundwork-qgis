@@ -200,3 +200,11 @@ def test_coverage_alpha_and_threshold():
     assert coverage_alpha(cov, -2.0, "fade").tolist() == [0.25, 1.0, 1.0, 1.0]
     assert coverage_alpha(cov, -2.0, "blank").tolist() == [0.0, 1.0, 1.0, 1.0]
     assert default_threshold(np.arange(11.0)) == 1.0
+
+
+def test_a_table_whose_columns_only_nearly_fit_is_no_zond_model(tmp_path):
+    p = tmp_path / "frequencies.csv"                 # 0.288 is near log10(1.902), by chance
+    p.write_text("L,N,f1,f2,f3\n47,1,0.288,1.902,2.368\n47,2,0.284,1.884,2.299\n"
+                 "47,3,0.264,1.764,2.161\n")
+    assert "zondres_xyz" not in readers.detect(p)
+    assert readers.detect(F / "zond_model.dat")[0] == "zondres_xyz"

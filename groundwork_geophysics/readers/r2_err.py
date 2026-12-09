@@ -120,7 +120,12 @@ class R2ErrReader(Reader):
         readings = Readings(*pos, observed, calculated, error=None if phase else error)
         check(readings)
         _check_r2_out(path, readings)
-        mesh = readings_mesh(readings, "misfit")
+        try:
+            mesh = readings_mesh(readings, "misfit")
+        except ValueError:
+            raise ValueError(f"{path.name}: the readings do not spread along a line (as with "
+                             "electrodes in boreholes), so no pseudosection can be drawn "
+                             "of them") from None
         return ReaderResult(mesh, "depth", {
             "reader": self.name, "source_name": path.name, "kind": "ert_misfit",
             "n_readings": int(len(table)), "rms_percent": readings.rms_percent(),

@@ -74,3 +74,58 @@ def test_what_cannot_be_read_is_said(tmp_path):
     no_table = tmp_path / "no_table.INV"
     no_table.write_bytes(text.replace("Block No.", "Blocks").encode())
     assert readers.read(no_table).mesh.coverage is None
+
+
+def _general(tmp_path, name="general.INV", edges="counted"):
+    """The made-up result in the general array format (array type 11) with topography:
+    seven electrodes 2 m apart, the block edges counted in electrode spacings from 1."""
+    lines = FILE.read_bytes().decode().split("\r\n")
+    at = lines.index("INVERSION RESULTS")
+    readings = [f"4  {x:.4f}  0.5  {x + 6:.4f}  0.6  {x + 2:.4f}  0.5  {x + 4:.4f}  0.4  30.0"
+                for x in (0.0, 2.0, 4.0, 6.0)]
+    head = ["Made-up line", "      2.0000", "11", "7",
+            "Type of measurement (0=resistivity,1=resistance)", "0", "4", "2", "0"]
+    body = lines[at:]
+    if edges == "counted":                       # 4 m is edge 3, 10 m edge 6
+        body = [f"      {float(ln.split(',')[0]) / 2 + 1:.4f},{ln.split(',')[1]}"
+                if ln.count(",") == 1 and ln.split(",")[1].strip()
+                and "." in ln.split(",")[0] else ln for ln in body]
+    elif edges == "off":                         # neither metres nor counted
+        body = [ln.replace("      4.0000,", "     40.0000,").replace("      6.0000,", "     42.0000,")
+                .replace("      8.0000,", "     44.0000,").replace("     10.0000,", "     46.0000,")
+                for ln in body]
+    text = "\r\n".join(head + readings + body)
+    text = text.replace("Block No.", "TOPOGRAPHICAL DATA\r\n2\r\n7\r\n 0.0 0.5\r\nBlock No.", 1)
+    text = text.replace("Total Time   RMS Error", "Total Time   % Abs. Error")
+    path = tmp_path / name
+    path.write_bytes(text.encode())
+    return path
+
+
+def test_a_general_array_result_with_topography_is_read(tmp_path):
+    path = _general(tmp_path)
+    assert readers.detect(path) == ["res2dinv_inv"]
+    r = readers.read(path)
+    boxes = r.mesh.vertices.reshape(13, 4, 2)
+    x0, x1 = boxes[:, :, 0].min(axis=1), boxes[:, :, 0].max(axis=1)
+    assert x0[:5].tolist() == [2, 4, 6, 8, 10] and x1[:5].tolist() == [4, 6, 8, 10, 12]
+    assert x0[10:].tolist() == [4, 6, 8]                    # as the same result in metres
+    assert r.mesh.values.tolist() == readers.read(FILE).mesh.values.tolist()
+    p = r.provenance
+    assert p["array_type"] == 11 and p["sub_array_type"] == 7 and p["n_readings"] == 4
+    assert p["block_edges"] == "electrode spacings"
+    assert "rms_percent" not in p and p["abs_error_percent"] == 4.1     # called what it is
+    assert "its own topography (7 points)" in p["note"]
+    from groundwork_geophysics.core.dataset_info import rms_text
+    assert rms_text(p) == "Abs. error 4.1 %"
+
+
+def test_a_general_array_result_in_metres_stays_in_metres(tmp_path):
+    r = readers.read(_general(tmp_path, edges="metres"))
+    assert "block_edges" not in r.provenance
+    assert r.mesh.vertices[:, 0].min() == 2 and r.mesh.vertices[:, 0].max() == 12
+
+
+def test_blocks_that_do_not_lie_on_the_electrodes_are_refused(tmp_path):
+    with pytest.raises(ValueError, match="do not lie on its electrodes"):
+        readers.read(_general(tmp_path, edges="off"))

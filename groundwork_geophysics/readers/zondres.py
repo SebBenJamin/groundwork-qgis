@@ -15,6 +15,11 @@ from .base import (Reader, ReaderResult, chosen_z_kind, is_log10_pair,
 from .textcols import read_columns, sniff_columns
 
 
+#: how close column 3 must be to log10 of column 4: the program writes the logarithm with
+#: decimals, so a rounding step; a looser match takes other tables for Zond models
+_LOG_TOLERANCE = 0.006
+
+
 class ZondResReader(Reader):
     name = "zondres_xyz"
     label = "ZondRes2D model (XYZ text)"
@@ -24,7 +29,7 @@ class ZondResReader(Reader):
         if probe is None:
             return False
         _header, arr = probe
-        return arr.shape[1] >= 4 and is_log10_pair(arr, 3, 2)
+        return arr.shape[1] >= 4 and is_log10_pair(arr, 3, 2, tol=_LOG_TOLERANCE)
 
     def read(self, path: Path, **options) -> ReaderResult:
         path = Path(path)

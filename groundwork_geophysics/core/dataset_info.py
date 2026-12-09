@@ -188,10 +188,12 @@ def provenance_line(profile_name: str, d) -> str:
 
 def rms_text(provenance) -> str:
     """The misfit RMS a file's read gave: "RMS 3.2 %" for resistivities, "RMS 14.9 mrad" for
-    IP values in their unit; "" when there is none."""
+    IP values in their unit, "Abs. error 1.1 %" when the file gives the absolute error of a
+    robust inversion; "" when there is none."""
     p = provenance or {}
-    for key, unit in (("rms_percent", "%"), ("rms", p.get("rms_unit") or "")):
+    for key, unit, word in (("rms_percent", "%", "RMS"), ("rms", p.get("rms_unit") or "", "RMS"),
+                            ("abs_error_percent", "%", "Abs. error")):
         rms = p.get(key)
         if isinstance(rms, (int, float)) and not isinstance(rms, bool):
-            return f"RMS {rms:.1f} {unit}".rstrip()
+            return f"{word} {rms:.1f} {unit}".rstrip()
     return ""

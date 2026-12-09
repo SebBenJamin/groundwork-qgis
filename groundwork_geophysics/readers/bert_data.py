@@ -11,7 +11,13 @@ Layout::
     <one row per reading>            electrodes are 1-based, 0 = absent (pole)
     [<number of topography points> ...]
 
-The measured value is ``rhoa``, else ``r * k``, else ``u / i * k``. Column units
+Comment lines before the electrode count are passed over. The measured value is ``rhoa``,
+else ``r * k``, else ``u / i * k``. A file with resistances (or voltage and current) and
+no geometric factor ``k`` gets the factor of electrodes on flat ground,
+``2 pi / (1/AM - 1/AN - 1/BM + 1/BN)``, said in the dataset's details; that holds only for
+electrodes on one level, straight line, so with topography or any other layout such a
+file is refused (pyGIMLi works the factor out numerically there). A file of travel times
+(columns ``s g t``) is refused as such. Column units
 (``err/%``, ``u/mV``, ``i/mA``) are applied; an unknown unit on a used column is an error.
 Electrode x is taken as given (2D pyGIMLi files keep the elevation in y); a 3D layout is
 refused; remote electrodes (far off the line) count as absent poles. The response (BERT
@@ -45,14 +51,25 @@ def _decode(path: Path) -> str:
 
 
 def _lines(text: str) -> list[str]:
-    """Non-empty lines; the token lines (starting with #) are kept, other comments dropped."""
+    """Non-empty lines; the token lines (starting with #) are kept, the comment lines
+    before the electrode count dropped."""
     out = []
     for line in text.splitlines():
         s = line.strip()
-        if not s:
+        if not s or (not out and s.startswith("#")):
             continue
         out.append(s)
     return out
+
+
+def _flat_factor(pos: dict) -> np.ndarray:
+    """Geometric factor of electrodes on flat ground (signed, as pyGIMLi's); an absent
+    electrode is at infinity."""
+    def inverse(e1, e2):
+        d = np.abs(pos[e1] - pos[e2])
+        return np.where(np.isfinite(d) & (d > 0), 1.0 / np.where(d > 0, d, 1.0), 0.0)
+    total = inverse("a", "m") - inverse("a", "n") - inverse("b", "m") + inverse("b", "n")
+    return 2.0 * np.pi / np.where(total != 0, total, np.nan)
 
 
 def _count(line: str) -> int | None:
@@ -149,6 +166,10 @@ class BertDataReader(Reader):
         if len(set(tok)) != len(tok):
             raise ValueError(f"{path.name}: a column name appears twice in "
                              f"'# {lines[i + 1].lstrip('#').strip()}'")
+        if {"s", "g"} <= set(tok) and "a" not in tok:
+            raise ValueError(f"{path.name}: this file holds travel times (shots s, "
+                             "geophones g), not ERT readings. Add the velocity model "
+                             "made from it.")
         for need in ("a", "b", "m", "n"):
             if need not in tok:
                 raise ValueError(f"{path.name}: no '{need}' column in '# {' '.join(tok)}'")
@@ -180,6 +201,10 @@ class BertDataReader(Reader):
         ip = _ip_column(raw_tok)
         want_ip = options.get("value") == "ip"
         quantity, unit = "resistivity", "ohm.m"
+        note = ""
+        resistance = col["r"] if "r" in col else (
+            col["u"] / np.where(col["i"] != 0, col["i"], np.nan)
+            if {"u", "i"} <= set(col) else None)
         if want_ip:
             if ip is None:
                 raise ValueError(f"{path.name}: no IP values (a column ip, ma or phi) in "
@@ -187,13 +212,22 @@ class BertDataReader(Reader):
             measured, quantity, unit = data[:, ip[0]], ip[1], ip[2]
         elif "rhoa" in col:
             measured = col["rhoa"]
-        elif "r" in col and "k" in col:
-            measured = col["r"] * col["k"]
-        elif {"u", "i", "k"} <= set(col):
-            measured = col["u"] / np.where(col["i"] != 0, col["i"], np.nan) * col["k"]
+        elif resistance is not None and "k" in col:
+            measured = resistance * col["k"]
+        elif resistance is not None:
+            level = all(np.ptp(el[:, k]) <= 1e-9 for k, t in enumerate(el_tok) if t != "x")
+            if not level:
+                raise ValueError(
+                    f"{path.name}: the file gives resistances and no apparent resistivity "
+                    "(rhoa) or geometric factor (k), and its electrodes are not on one "
+                    "level, straight line: the factor of such a layout is not worked out "
+                    "here. Save the data from pyGIMLi with rhoa or k.")
+            measured = resistance * _flat_factor(pos)
+            note = ("apparent resistivity worked out from "
+                    + ("r" if "r" in col else "u and i") + " for electrodes on flat ground")
         else:
-            raise ValueError(f"{path.name}: no apparent resistivity (rhoa, or r and k, or "
-                             f"u, i and k) in '# {' '.join(tok)}'")
+            raise ValueError(f"{path.name}: no measured value (rhoa, or r, or u and i) in "
+                             f"'# {' '.join(tok)}'")
         error = None if want_ip else col.get("err")      # err is the resistivity's error
         calculated = np.full(n_d, np.nan)
         response = options.get("response")
@@ -230,4 +264,5 @@ class BertDataReader(Reader):
             **({"rms": readings.rms(), "rms_unit": unit} if want_ip else {}),
             # the electrode block's x in file order, None for a remote pole
             "electrode_x": [None if np.isnan(v) else float(v) for v in x],
+            **({"note": note} if note else {}),
         })
