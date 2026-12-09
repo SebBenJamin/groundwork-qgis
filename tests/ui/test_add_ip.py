@@ -125,12 +125,12 @@ def test_no_ip_response_means_measured_ip_not_the_resistivity_response(qgis_app,
     assert dlg.response_edit.text() == ""
 
 
-def test_readings_with_ip_offer_ert_and_ip_only(qgis_app, fake_iface, store_with_model,
-                                                tmp_path):
+def test_readings_with_ip_offer_ert_ip_or_both_only(qgis_app, fake_iface, store_with_model,
+                                                    tmp_path):
     dlg = _dialog(fake_iface, store_with_model, _bert_ip(tmp_path))
     combo = dlg.method_combo
     allowed = {combo.itemData(i) for i in range(combo.count()) if combo.model().item(i).isEnabled()}
-    assert allowed == {"ert", "ip"}
+    assert allowed == {"ert", "ip", "ert+ip"}
     _st, _p, src = store_with_model
     dlg.set_file(src)                               # a model: every method again
     assert all(combo.model().item(i).isEnabled() for i in range(combo.count()))
@@ -153,3 +153,45 @@ def test_a_text_table_set_to_chargeability_is_added_as_ip(qgis_app, store_with_m
                   {"table": table, "columns": columns}, "IP table", None, kind="ip_model")
     assert d.kind == "ip_model" and (d.quantity, d.unit) == ("chargeability", "mV/V")
     assert "value" not in d.reader_options
+
+
+def test_ert_plus_ip_adds_both_datasets_in_one_go(qgis_app, fake_iface, store_with_model,
+                                                  tmp_path, warnings_shown):
+    data = _bert_ip(tmp_path)
+    (tmp_path / "line_response.vector").write_text("110\n121\n108\n143\n140\n")
+    (tmp_path / "line_ip_response.vector").write_text("6\n1\n-2\n6\n12\n")
+    st, p, _ = store_with_model
+    before = len(st.datasets(p.id))
+    dlg = _dialog(fake_iface, store_with_model, data, "ert+ip")
+    assert Path(dlg.response_edit.text()).name == "line_response.vector"
+    text = dlg.summary_label.text()
+    assert "line IP" in text and "line_ip_response.vector" in text
+    dlg.accept()
+    assert dlg.result() == 1, warnings_shown
+    assert len(st.datasets(p.id)) == before + 2
+    ert, ip = dlg.dataset, dlg.ip_dataset
+    assert ert.kind == "ert_misfit" and ert.reader_options["response"] == "line_response.vector"
+    assert "value" not in ert.reader_options and ert.name == "line"
+    assert ip.kind == "ip_misfit" and ip.name == "line IP" and ip.unit == "mrad"
+    assert ip.reader_options["value"] == "ip"
+    assert ip.reader_options["response"] == "line_ip_response.vector"
+    assert ip.station_set_id == ert.station_set_id
+
+
+def test_ert_plus_ip_without_responses_gives_two_measured_datasets(qgis_app, fake_iface,
+                                                                   store_with_model, tmp_path,
+                                                                   warnings_shown):
+    dlg = _dialog(fake_iface, store_with_model, _bert_ip(tmp_path), "ert+ip")
+    dlg.accept()
+    assert dlg.result() == 1, warnings_shown
+    assert (dlg.dataset.kind, dlg.ip_dataset.kind) == ("ert_measured", "ip_measured")
+
+
+def test_ert_plus_ip_on_a_file_without_ip_adds_nothing(qgis_app, fake_iface, store_with_model,
+                                                       warnings_shown):
+    st, p, src = store_with_model
+    before = len(st.datasets(p.id))
+    dlg = _dialog(fake_iface, store_with_model, src, "ert+ip")
+    assert "no IP values" in dlg.summary_label.text()
+    dlg.accept()
+    assert dlg.result() != 1 and len(st.datasets(p.id)) == before

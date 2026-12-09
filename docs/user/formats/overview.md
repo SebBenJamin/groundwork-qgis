@@ -42,7 +42,7 @@ The **Method** row in Add Data is preselected from the file (a velocity file pro
 
 ### IP values
 
-A file with IP values is added twice: once as ERT for the resistivity, once with **Method: IP** for the IP values. Both land on the same profile.
+A file with IP values gives two datasets on the same profile: its resistivity and its IP values. **Method: ERT + IP** adds both in one go; the second dataset gets the name with *IP* at its end. **Method: IP** adds the IP values alone, **ERT** the resistivity alone.
 
 | File | What is read under IP | Unit |
 |---|---|---|
@@ -52,6 +52,10 @@ A file with IP values is added twice: once as ERT for the resistivity, once with
 | ResIPy cR2 misfit `f001_err.dat` | observed and calculated phase | mrad |
 | ZondRes2D data `*.z2d` | apparent polarizability `eta_a` | % |
 | any text table | the value column, with the quantity set to Chargeability or Phase | as you set it |
+
+![A resistivity model and the IP model of the same line, one above the other](../../images/howto/ip-section.jpg)
+
+*A modelled line made for this picture with pyGIMLi, not field data.*
 
 - IP values are drawn on a linear colour scale, since they can be zero or negative.
 - An IP misfit is the difference calculated − measured in the file's unit, not a percentage.

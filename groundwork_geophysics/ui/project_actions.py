@@ -602,6 +602,20 @@ def no_ip_values(result, path) -> None:
                          "Chargeability or Phase.")
 
 
+def add_ip_beside(store: ProjectStore, dataset: Dataset, path: Path, name: str,
+                  provider=None, response: str = "") -> Dataset:
+    """The IP values of ``path``, the file ``dataset`` was read from, as a second dataset on
+    the same profile, placed the same way. ``response``: the IP response file ("" for the measured
+    values alone); the resistivity's response is never used. Raises ValueError when the
+    file holds no IP values."""
+    opts = {k: v for k, v in (dataset.reader_options or {}).items() if k != "response"}
+    if response:
+        opts["response"] = response
+    return add_model(store, dataset.profile_id, dataset.station_set_id,
+                     Path(path), dataset.reader, opts, name, provider,
+                     kind="ip_model")
+
+
 def add_data(store: ProjectStore, placement: Placement, path: Path, reader: str,
              options: dict, name: str, method: str, project: QgsProject,
              provider=None, station_set_id: str | None = None,

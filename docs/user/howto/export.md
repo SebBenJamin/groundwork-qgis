@@ -6,6 +6,8 @@ into Leapfrog, a CAD program, ParaView, Python or a spreadsheet.
 To pass the whole project to someone who works with QGIS and Groundwork, use
 [Package Project…](projects-and-profiles.md#pass-a-project-on) instead.
 
+![Export for Other Programs: a folder and four formats, Open Mining Format, DXF drawing, VTK files and CSV tables](../../images/howto/export-programs.png)
+
 ## In short
 
 1. **Groundwork → Export for Other Programs…**

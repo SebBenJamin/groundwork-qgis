@@ -32,6 +32,8 @@ again, and you need not pass it on with the project.
 **Groundwork → Package Project…** writes a copy of the whole project into one folder that
 opens on another computer:
 
+![Package Project: the project's files listed with their place in the package and their size](../../images/howto/package-project.png)
+
 - the QGIS project and the Groundwork file;
 - every model and data file the profiles link to, with the files read along with it (a
   model's response, a coordinate file, a radar header file), under `data/`, by profile;

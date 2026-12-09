@@ -54,8 +54,8 @@ from .fit_line import WARNING_STYLE, fit_line, show_fit
 from ..core.dataset_types import METHODS, READINGS_KINDS, station_words
 from .placement_widget import PlacementWidget
 from .positions_source import xy_to_store
-from .project_actions import (NotRefreshed, add_data, dataset_options, draft_profile,
-                              no_ip_values, read_for)
+from .project_actions import (NotRefreshed, add_data, add_ip_beside, dataset_options,
+                              draft_profile, no_ip_values, read_for)
 from .table_widgets import PreviewTable, TableOptionsBox
 
 CHOOSE_OTHER = "Choose another file, or another format above."
@@ -131,8 +131,13 @@ NAMED_STATIONS = ("{Words}: taken from the shot and geophone points saved next t
                   "{n}, about {spacing} m apart. Shown as a guess until real positions are "
                   "imported.")
 METHOD_TIP = ("Method of the data, and of the station set made from the positions. IP reads "
-              "the file's IP values (chargeability, phase) in place of its resistivity.")
+              "the file's IP values (chargeability, phase) in place of its resistivity; "
+              "ERT + IP adds both, as two datasets.")
 IP_QUANTITIES = ("chargeability", "phase", "polarizability", "ip")
+#: the Method choice that adds a file twice: its resistivity as ERT, its IP values as IP
+ERT_IP = "ert+ip"
+ERT_IP_TABLE = ("A table brings in one value column at a time: add it once as ERT and once "
+                "as IP.")
 READINGS_METHOD_TIP = "Measured ERT data: the method is ERT"
 ERROR_STYLE = "color: #b00020;"
 
@@ -356,6 +361,8 @@ class AddDataDialog(QDialog):
         self._profile_id = profile_id
         self._auto_name = ""
         self._auto_response = ""
+        self.ip_dataset = None                      # the second dataset of ERT + IP
+        self._ip_checked = None
         self._file = ""                             # the file set_file last showed
         self._soundings_file = False                # it holds soundings: imported elsewhere
         self._sounding_files: list[str] = []        # of several files, those with soundings
@@ -415,6 +422,8 @@ class AddDataDialog(QDialog):
         self.method_combo = QComboBox()
         for text, value in METHODS:
             self.method_combo.addItem(text, value)
+            if value == "ip":
+                self.method_combo.addItem("ERT + IP", ERT_IP)
         self.method_combo.setToolTip(METHOD_TIP)
         self.station_set_combo = QComboBox()
         self.station_set_combo.setObjectName("station_set_combo")
@@ -833,7 +842,48 @@ class AddDataDialog(QDialog):
             self._read_key = self._key(profile)
         if self.method_combo.currentData() == "ip" and self._result is not None:
             no_ip_values(self._result, path)        # never a resistivity under an IP name
+        if self._both() and self._result is not None:
+            self._check_ip(path, profile)
         return self._result
+
+    def _method(self) -> str:
+        """The method the data shown gets: ERT for ERT + IP (the IP values follow)."""
+        data = self.method_combo.currentData()
+        return "ert" if data == ERT_IP else data
+
+    def _both(self) -> bool:
+        return self.method_combo.currentData() == ERT_IP
+
+    def _ip_response(self, path: str) -> str:
+        """The IP response next to ``path`` as it is stored: its name when it lies beside
+        the data file; "" when there is none."""
+        if self._reader() not in RESPONSE_READERS:
+            return ""
+        found = guess_response(path, True)
+        return Path(found).name if found else ""
+
+    def _check_ip(self, path: str, profile=None) -> None:
+        """ERT + IP: the file's IP values must read before anything is added."""
+        if self._is_table() or self._is_traces():
+            raise ValueError(ERT_IP_TABLE if self._is_table() else
+                             f"{Path(path).name}: no IP values are read from this file.")
+        options = {k: v for k, v in self._reader_options().items() if k != "response"}
+        options["value"] = "ip"
+        if self._ip_response(path):
+            options["response"] = self._ip_response(path)
+        key = (path, self._reader(), json.dumps(options, sort_keys=True, default=str))
+        if key != self._ip_checked:
+            no_ip_values(read_for(self.store, profile, path, self._reader(), options), path)
+            self._ip_checked = key
+
+    def _add_ip(self, dataset, path: str, name: str) -> None:
+        """ERT + IP: the IP values of ``path`` as a second dataset beside ``dataset``."""
+        try:
+            self.ip_dataset = add_ip_beside(self.store, dataset, Path(path), f"{name} IP",
+                                            self.provider, self._ip_response(path))
+        except NotRefreshed as exc:                 # saved: never reported as a failure
+            self.ip_dataset = exc.saved
+            self._warn(str(exc))
 
     def _key(self, profile) -> tuple:
         """What the read depends on; a section's velocity and time zero only hang it."""
@@ -845,7 +895,7 @@ class AddDataDialog(QDialog):
     def _draft(self):
         """(profile, station sets, new station set) the placement gives; nothing saved."""
         return draft_profile(self.store, self.placement.placement(), self._name(),
-                             self.method_combo.currentData())
+                             self._method())
 
     # -- preview -----------------------------------------------------------------------------
     @_guarded
@@ -948,6 +998,12 @@ class AddDataDialog(QDialog):
             self.summary_label.setText(describe(result, z_kind,
                                                 SAMPLE_ROWS if table and self._more else 0,
                                                 self._reader_options()))
+            if self._both():                        # said before Add: two datasets are made
+                response = self._ip_response(self._path())
+                self.summary_label.setText(
+                    self.summary_label.text() + " · the IP values are added as a second "
+                    f"dataset, “{self._name()} IP”" + (
+                        f", with the misfit from {response}" if response else ""))
         if result.traces is not None and self._trace_box().hang_problems():
             self.missing_label.setText(" ".join(self._trace_box().hang_problems()))
         if several:                                 # the summary is the first file's
@@ -1445,16 +1501,20 @@ class AddDataDialog(QDialog):
                 # file placed by map positions is read on its own target's line)
                 shown = (self._preview_read() if path == self._path() and not self._on_map()
                          else None)
+                if self._both():                    # before anything of the file is saved
+                    self._check_ip(path)
                 try:
                     profile, dataset = add_data(
                         self.store, placement, Path(path), self._reader(),
                         self._file_options(path, box.cells_checked(i)),
                         readers.default_name(path, self._reader() or None),
-                        self.method_combo.currentData(), self.project, self.provider,
+                        self._method(), self.project, self.provider,
                         result=shown)
                 except NotRefreshed as exc:         # saved: never reported as a failure
                     profile, dataset = exc.saved
                     notes.append(str(exc))
+                if self._both():
+                    self._add_ip(dataset, path, dataset.name)
             except Exception as exc:                # noqa: BLE001 - one file must not stop all
                 failed.append(plain_error(exc, path, CHOOSE_OTHER, MISSING_FILE))
                 continue
@@ -1670,11 +1730,12 @@ class AddDataDialog(QDialog):
             self.method_combo.setCurrentIndex(max(0, self.method_combo.findData(proposed)))
         self.method_combo.setEnabled(not readings)
         both = provenance.get("kind") in READINGS_KINDS and not readings
-        for row in range(self.method_combo.count()):    # readings with IP: ERT or IP only
+        for row in range(self.method_combo.count()):    # readings with IP: ERT, IP or both
             item = self.method_combo.model().item(row)
             if item is not None:
-                item.setEnabled(not both or self.method_combo.itemData(row) in ("ert", "ip"))
-        if both and self.method_combo.currentData() not in ("ert", "ip"):
+                item.setEnabled(not both or self.method_combo.itemData(row) in
+                                ("ert", "ip", ERT_IP))
+        if both and self.method_combo.currentData() not in ("ert", "ip", ERT_IP):
             self.method_combo.setCurrentIndex(self.method_combo.findData("ert"))
         self.method_combo.setToolTip(READINGS_METHOD_TIP if readings else METHOD_TIP)
         self.method_combo.blockSignals(False)
@@ -1688,7 +1749,7 @@ class AddDataDialog(QDialog):
         if placement.profile_id is not None and self.provider is not None and \
                 self.provider.electrodes(placement.profile_id) is not None:
             return ""                               # its other data give them
-        word, words = station_words(self.method_combo.currentData() or "")
+        word, words = station_words(self._method() or "")
         if guess.size < 2:
             return NO_STATIONS_NOTE.format(word=word)
         text = NAMED_STATIONS if named else GUESSED_ELECTRODES
@@ -1732,16 +1793,20 @@ class AddDataDialog(QDialog):
                 self._whole_file_line()
                 placement = self.placement.placement()
             placement = self._fitted(placement)
+            if self._both():                        # before anything is saved
+                self._check_ip(path, self._draft()[0] if self._on_map() else None)
             try:
                 self.profile, self.dataset = add_data(
                     self.store, placement, Path(path), self._reader(),
-                    self._reader_options(), self._name(), self.method_combo.currentData(),
+                    self._reader_options(), self._name(), self._method(),
                     self.project, self.provider,
                     self.station_set_combo.currentData() if self._sets else None,
                     result=self._preview_read())
             except NotRefreshed as exc:             # saved: never reported as a failure
                 self.profile, self.dataset = exc.saved
                 self._warn(str(exc))
+            if self._both():
+                self._add_ip(self.dataset, path, self._name())
             # the preview read a sample: the whole file's count is known only now
             unplaced = unplaced_rows(self.dataset.provenance)
             if unplaced:

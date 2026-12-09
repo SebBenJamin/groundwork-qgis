@@ -13,7 +13,7 @@ models), processed **seismic reflection sections** from SEG-Y, **ground-penetrat
 (GPR)** from GSSI and pulseEKKO files and **TEM and VES soundings** as resistivity columns,
 on the same profiles, next to the same context.
 
-[![Version 0.18.1](https://img.shields.io/badge/version-0.18.1-2b7bb9)](https://github.com/SebBenJamin/groundwork-qgis/releases/latest)
+[![Version 0.19.0](https://img.shields.io/badge/version-0.19.0-2b7bb9)](https://github.com/SebBenJamin/groundwork-qgis/releases/latest)
 [![QGIS 4.2+](https://img.shields.io/badge/QGIS-4.2%2B-589632?logo=qgis&logoColor=white)](https://qgis.org)
 [![Licence GPL-2.0-or-later](https://img.shields.io/badge/licence-GPL--2.0--or--later-lightgrey)](LICENSE)
 ![Status: experimental](https://img.shields.io/badge/status-experimental-orange)
@@ -29,7 +29,7 @@ included as a demo.*
 | | |
 |---|---|
 | 🗺️ **Map and section, linked** | A section panel under the map. Move the mouse over the section and a cursor follows on the map, and the other way round. |
-| 📥 **Your files as they are** | ERT models from R2/ResIPy, ZondRes2D, pyGIMLi/BERT and VTK, plus measured data and misfit; seismic refraction velocity models from Refrapy and pyGIMLi, faded where no ray reached; processed seismic reflection sections from SEG-Y, in depth; radargrams from GSSI and pulseEKKO files, hung from the ground line. Any other text table works too: say which column is what, as in QGIS's own text import. Files are read where they lie and never changed. |
+| 📥 **Your files as they are** | ERT models from R2/ResIPy, RES2DINV, ZondRes2D, pyGIMLi/BERT and VTK, plus measured data and misfit; IP values (chargeability, phase) from the same files; seismic refraction velocity models from Refrapy and pyGIMLi, faded where no ray reached; processed seismic reflection sections from SEG-Y, in depth; radargrams from GSSI and pulseEKKO files, hung from the ground line. Any other text table works too: say which column is what, as in QGIS's own text import. Files are read where they lie and never changed. |
 | 📍 **On the real electrodes** | Models are placed on the surveyed electrode positions, even when only some were measured, with a report of how well they fit. Sections in local heights get a reference height. |
 | 📶 **TEM and VES soundings** | Imported once from Aarhus Workbench / SPIA, IPI2Win, IX1D or any table, then shown as resistivity columns on every profile nearby, in the borehole viewer and in 3D. Their elevations give a profile its ground line when nothing else does. Fill between them on a profile when you ask. |
 | 🪨 **Context on the section** | Boreholes as lithology columns with log curves, one or more geology (or soil, land use) maps as strips above the ground, a terrain line from a DEM, crossing lines and ties to crossing profiles. All styled through QGIS. |
@@ -47,7 +47,7 @@ columns. Aerial image: © GDI-Th, dl-de/by-2-0.*
 ## Get started
 
 1. **Install** QGIS 4.2 or newer (QGIS 3 is not supported).
-2. **Download** `groundwork_geophysics-0.18.1.zip` from the
+2. **Download** `groundwork_geophysics-0.19.0.zip` from the
    [latest release](https://github.com/SebBenJamin/groundwork-qgis/releases/latest), under
    **Assets** (not “Source code (zip)”).
 3. In QGIS choose **Plugins → Manage and Install Plugins… → Install from ZIP**, pick the zip
@@ -116,7 +116,7 @@ The same pages, in the repository:
   [Borehole tables](docs/user/formats/borehole-tables.md) ·
   [Plate templates](docs/user/formats/plate-templates.md)
 - [Troubleshooting](docs/user/troubleshooting.md)
-- [What changed in each release](docs/releases/), latest: [0.18.1](docs/releases/0.18.1.md)
+- [What changed in each release](docs/releases/), latest: [0.19.0](docs/releases/0.19.0.md)
 
 Your work is kept in one GeoPackage next to the QGIS project (`<project>_groundwork.gpkg`).
 
