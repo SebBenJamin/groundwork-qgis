@@ -437,3 +437,23 @@ def test_the_time_zero_column_is_only_for_radar(qgis_app):
     box.set_files(["a.csv", "b.csv"], [], False)
     assert box.table.isColumnHidden(box.TIME_ZERO)
     box.deleteLater()
+
+
+def test_a_flex_nx_file_takes_velocity_and_time_zero_from_the_file(
+        qgis_app, make_dialog, project_store, tmp_path, warnings_shown):
+    from gpr_files import write_nx
+    path = write_nx(tmp_path / "Scan 003.nx", _radargram().astype(np.float32) / 1000, 64.0,
+                    scans_per_unit=10.0)
+    st, prj = project_store
+    p = _profile(st)
+    dlg = make_dialog(st, p.id, project=prj)
+    dlg.set_file(path)
+    box = dlg.radar_box
+    assert dlg.format_combo.currentData() == "gssi_nx" and box.isVisible()
+    assert dlg.method_combo.currentData() == "gpr" and box.by_file.isChecked()
+    assert box.options()["time_zero"] == pytest.approx(2 * NS)          # stated by the file
+    assert box.options()["velocity"] == pytest.approx(299792458.0 / 10 ** 0.5)
+    dlg.accept()
+    assert dlg.result() == 1, warnings_shown
+    [d] = st.datasets(p.id)
+    assert d.kind == "gpr_section" and d.reader == "gssi_nx" and d.name == "Scan 003 (NX15)"

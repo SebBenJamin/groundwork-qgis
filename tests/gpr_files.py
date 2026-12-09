@@ -71,3 +71,39 @@ def write_pulseekko(path_dt1, amplitudes, window_ns, step_m=0.1, timezero_point=
     hd = path.with_suffix(".HD" if path.suffix.isupper() else ".hd")
     hd.write_text("\r\n".join(lines) + "\r\n", encoding="ascii")
     return path
+
+
+def write_nx(path, amplitudes, range_ns, scans_per_unit=400.0, units="m", dielectric=10.0,
+             position_s=-2e-9, channels=1, bits=32, antenna="NX15", marks=(), count=None,
+             numbers=None) -> Path:
+    """Write ``amplitudes`` (scans x samples) as a GSSI Flex NX file: a zip of JSON parts,
+    one message per scan with the scan as base64 of little-endian float32 (the layout is
+    described in ``readers.gssi_nx``). ``count``: the scan count the properties claim;
+    ``numbers``: the scan numbers, in the order the scans are written."""
+    import base64
+    import json
+    import zipfile
+    path = Path(path)
+    a = np.asarray(amplitudes, dtype="<f4")
+    n, ns = a.shape
+    head = {"class": "GStorageAssetPropertiesMsg", "Version": "1.0",
+            "TotalMsgCount": f"{n if count is None else count:020d}"}
+    props = {"class": "GStorageFilePropertiesMsg", "System": antenna, "AntennaType": antenna,
+             "NumberOfChannels": channels, "ChannelZeroPosition": position_s,
+             "Dielectric": dielectric, "BitsPerSample": bits, "SamplesPerScan": ns,
+             "ScansPerUnit": scans_per_unit, "SystemUnits": units, "ChannelZeroRange": range_ns}
+    numbers = list(range(n)) if numbers is None else list(numbers)
+    scans = [{"Message": {"class": "GRadarDataMessageArray", "messages": [
+        {"class": "GPosition3DMsg", "Matrix": []},
+        {"class": "GRadarDataMsg", "scanNumber": numbers[i],
+         "scanData": base64.b64encode(a[i].tobytes()).decode("ascii")}]}} for i in range(n)]
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(f"{path.stem}-META.json", json.dumps([head]))
+        z.writestr(f"{path.stem}-PROPERTIES.json", json.dumps([head, {"Message": props}]))
+        z.writestr(f"{path.stem}-RADARDATA.json", json.dumps([head] + scans))
+        if marks:
+            z.writestr(f"{path.stem}-MARKS.json", json.dumps([head, {"Message": {
+                "class": "GStorageFileMarksMsg", "DistanceMarkers": [],
+                "UserMarks": [{"Name": name, "Position": position, "TravelTime": time}
+                              for name, position, time in marks]}}]))
+    return path

@@ -75,7 +75,7 @@ spacing. Reading SEG-Y needs the free library segyio, which the dialog offers to
 
 ### (e) A radargram (GPR)
 
-Choose the GSSI `.DZT` file, or the `.DT1` or `.HD` file of a pulseEKKO line. Instead of ①
+Choose the GSSI `.DZT` or `.nx` file, or the `.DT1` or `.HD` file of a pulseEKKO line. Instead of ①
 and ②, a **Radargram** part asks for the radar velocity (or the dielectric constant), time
 zero, where time zero lies, and how the traces are placed: by the distances in the file, a
 trace spacing or a coordinate file. **From (m)** and **To (m)** show where the file's first and

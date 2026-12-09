@@ -64,7 +64,7 @@ SOUNDINGS_HINT = ("This file holds soundings. Import it under Groundwork › Con
 MISSING_FILE = "Check the path, or choose another file."
 Z_ITEMS = [("Choose…", None)] + list(VERTICAL_KINDS)
 FILE_FILTER = ("Model and data files (*.dat *.txt *.csv *.xyz *.vtk *.inv *.z2d *.data *.ohm "
-               "*.sgy *.segy *.dzt *.dt1 *.hd);;All files (*)")
+               "*.sgy *.segy *.dzt *.nx *.dt1 *.hd);;All files (*)")
 #: readers whose files hold readings and take a model-response file
 RESPONSE_READERS = ("bert_data",)
 #: response files looked for next to a data file
@@ -84,7 +84,7 @@ OUTSIDE_CRS = ("These positions lie outside the area where {crs} is used. Check 
 ADD_ANYWAY = " Add it anyway?"
 SEGY = "segy"
 #: readers of radar files (``radar_box.RadarBox``)
-RADAR_READERS = ("gssi_dzt", "pulseekko")
+RADAR_READERS = ("gssi_dzt", "gssi_nx", "pulseekko")
 #: the last radar settings that are not about one file: where time zero lies, how the traces
 #: are placed (never the velocity, time zero or height)
 RADAR_SETTINGS_KEY = f"{LEGACY_ID}/import/radar"
@@ -1081,10 +1081,8 @@ class AddDataDialog(QDialog):
         key = (str(path), path.stat().st_mtime if path.is_file() else None, self._reader())
         if key != self._radar_key:
             self._radar_key = self._radar_info = None
-            if self._reader() == "pulseekko":
-                from ..readers.pulseekko import inspect
-            else:
-                from ..readers.gssi_dzt import inspect
+            from ..readers.radar_info import module_of
+            inspect = module_of(self._reader()).inspect
             info = inspect(path)
             self.radar_box.set_info(info, str(path))
             if not self._radar_remembered:          # the last file's choices, once
@@ -1358,10 +1356,8 @@ class AddDataDialog(QDialog):
             return "A coordinate file is for one file: add this file on its own"
         if self.radar_box.position() == "file":
             try:
-                if self._reader() == "pulseekko":
-                    from ..readers.pulseekko import inspect
-                else:
-                    from ..readers.gssi_dzt import inspect
+                from ..readers.radar_info import module_of
+                inspect = module_of(self._reader()).inspect
                 info = inspect(Path(path))
             except (OSError, ValueError) as exc:
                 return str(exc)
@@ -1386,10 +1382,9 @@ class AddDataDialog(QDialog):
         cached = self._radar_zeros.get(path)
         if cached is None or cached[0] != key:
             try:
-                if self._reader() == "pulseekko":
-                    from ..readers.pulseekko import inspect, sample_traces
-                else:
-                    from ..readers.gssi_dzt import inspect, sample_traces
+                from ..readers.radar_info import module_of
+                radar = module_of(self._reader())
+                inspect, sample_traces = radar.inspect, radar.sample_traces
                 info = inspect(Path(path))
                 if info.time_zero is not None:
                     found = (float(info.time_zero), "file")

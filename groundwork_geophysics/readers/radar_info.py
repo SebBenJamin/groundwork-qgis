@@ -53,6 +53,17 @@ class RadarInfo:
 KIND, METHOD = "gpr_section", "gpr"
 
 
+#: the readers of radar files; each module has ``inspect`` and ``sample_traces``
+READERS = ("gssi_dzt", "gssi_nx", "pulseekko")
+
+
+def module_of(reader: str):
+    """The module of the radar reader named ``reader`` (the GSSI .dzt one for any other
+    name)."""
+    from importlib import import_module
+    return import_module(f".{reader if reader in READERS else READERS[0]}", __package__)
+
+
 def velocity_from_dielectric(dielectric) -> float | None:
     """The radar velocity (m/s) of a relative dielectric constant: c / sqrt(eps); None when the
     value is missing, not finite or below 1."""

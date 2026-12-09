@@ -1,4 +1,4 @@
-"""'Radargram': how a radar file (GSSI .dzt, pulseEKKO .dt1 + .hd) is hung (the radar velocity,
+"""'Radargram': how a radar file (GSSI .dzt and .nx, pulseEKKO .dt1 + .hd) is hung (the radar velocity,
 typed as a velocity or as a dielectric constant; time zero; where time zero lies) and how its
 traces are placed along the profile (the distances in the file, a trace spacing, or a
 coordinate file).

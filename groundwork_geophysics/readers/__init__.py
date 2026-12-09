@@ -67,6 +67,7 @@ def default_name(path, reader: str | None = None) -> str:
 def _register_builtins() -> None:
     from .bert_data import BertDataReader
     from .gssi_dzt import GssiDztReader
+    from .gssi_nx import GssiNxReader
     from .pulseekko import PulseEkkoReader
     from .r2_err import R2ErrReader
     from .r2_res import R2ResReader
@@ -78,7 +79,7 @@ def _register_builtins() -> None:
     from .zond_z2d import ZondZ2dModelReader, ZondZ2dReader
     from .zondres import ZondResReader
     # most specific first
-    for cls in (SegyReader, GssiDztReader, PulseEkkoReader, RefrapyXzvReader,
+    for cls in (SegyReader, GssiDztReader, GssiNxReader, PulseEkkoReader, RefrapyXzvReader,
                 Res2dinvInvReader, ZondZ2dReader, ZondZ2dModelReader, BertDataReader,
                 R2ErrReader, R2ResReader, VtkLegacyReader, ZondResReader):
         register(cls())

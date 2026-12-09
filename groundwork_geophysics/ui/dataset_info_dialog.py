@@ -222,10 +222,8 @@ class DatasetInfoDialog(QDialog):
         info, path = None, self._path()
         if os.path.isfile(path):
             try:
-                if self.dataset.reader == "pulseekko":
-                    from ..readers.pulseekko import inspect
-                else:
-                    from ..readers.gssi_dzt import inspect
+                from ..readers.radar_info import module_of
+                inspect = module_of(self.dataset.reader).inspect
                 info = inspect(path)
             except (OSError, ValueError):
                 info = None

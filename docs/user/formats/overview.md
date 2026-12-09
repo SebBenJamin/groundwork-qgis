@@ -35,6 +35,7 @@ Everything is 2D: one section along one profile line. 3D models and 3D electrode
 | [R2 / ResIPy misfit](#r2-resipy-misfit) | `f001_err.dat` | ERT, IP | misfit, observed and calculated readings |
 | [SEG-Y](#seg-y) | `*.sgy`, `*.segy` | seismic reflection | processed section, with the trace positions when the file has them |
 | [GSSI radar](#gssi-radar) | `*.DZT` | GPR | radargram, with the distances from the survey wheel |
+| [GSSI Flex NX radar](#gssi-flex-nx-radar) | `*.nx` | GPR | radargram, with the distances, the dielectric constant and time zero from the file |
 | [pulseEKKO radar](#pulseekko-radar) | `*.DT1` with `*.HD` | GPR | radargram, with the positions and time zero from the header |
 | [Any text table](#any-text-table) | `*.csv`, `*.txt`, `*.xyz`, … | any | model, with the columns you assign |
 
@@ -149,6 +150,18 @@ How a section is added, hung in depth and drawn is in
 - The header's dielectric constant is offered as the velocity, marked as an instrument
   setting. Time zero is estimated from the first arrival, for you to check.
 - Not read: files with several channels, GPS files (`.DZG`), marks.
+
+### GSSI Flex NX radar
+
+- The `.nx` files of GSSI's Flex NX systems (tested with NX15 scans), read by Groundwork itself. One
+  channel; the samples are kept as the file stores them.
+- Trace distances from the file's scans per metre. A file that counts in another unit or was
+  recorded without a wheel needs a trace spacing or a coordinate file.
+- Time zero is the one the file states. The file's dielectric constant is offered as the
+  velocity, marked as an instrument setting.
+- Marks set on the unit are listed in Dataset Info with their scan and time; they are not
+  drawn.
+- Not read: files with several channels, map positions.
 
 ### pulseEKKO radar
 
