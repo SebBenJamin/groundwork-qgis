@@ -714,3 +714,15 @@ def test_the_readout_gives_nothing_above_the_ground_line():
     assert placed.hit(1.0, 100.0 - 2.0) is None          # sample 2 of trace 1: above the ground
     assert placed.hit(1.0, 100.0 - 3.0)["sample"] == 3
     assert placed.hit(0.0, 100.0 - 2.0)["sample"] == 2
+
+
+def test_first_arrival_is_not_taken_from_a_disturbance_in_the_first_samples():
+    """A recorder's first samples can jump before the trace lies quiet and the direct wave
+    arrives; time zero is where the strongest arrival begins."""
+    a = np.zeros((50, 200), np.float32)
+    a[:, :4] = [120, -90, 60, 40]                    # above 5 % of the wave, but not the wave
+    a[:, 40:44] = [300, -500, 400, -100]
+    s = _section(a, step=1e-9)
+    assert first_arrival(s) == pytest.approx(40e-9, abs=1e-9)
+    a[:, 36:40] = [40, -60, 0, 80]                   # a precursor right before it belongs to it
+    assert first_arrival(_section(a, step=1e-9)) == pytest.approx(36e-9, abs=1e-9)

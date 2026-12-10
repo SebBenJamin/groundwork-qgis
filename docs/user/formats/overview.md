@@ -179,13 +179,17 @@ How a section is added, hung in depth and drawn is in
 - ImpulseRadar's pair of files with the same name: the text header `.iprh` and the samples
   `.iprb` (tested with Raptor-45 files). Choose either; the other must lie beside it.
   16-bit samples, kept as the file stores them.
-- Each file is one channel of an array and comes in as its own radargram; the channels of a
-  swath are not put together. The time window, the number of samples and traces, the antenna
-  frequency and the distance between traces are taken from the header, and time zero from its
-  zero level. A file recorded by time instead of by the wheel needs a trace spacing or a
-  coordinate file.
+- Each file is one channel of an array and comes in as its own radargram, never merged with
+  the others. The time window, the number of samples and traces, the antenna frequency and the
+  distance between traces are taken from the header, and time zero from its zero level. A file
+  recorded by time instead of by the wheel needs a trace spacing or a coordinate file.
+- Chosen together, the channels are listed swath by swath (the file's name without its
+  channel, such as `_A03`) with each antenna's offset from the header's `CH_X_OFFSET` in
+  **Beside line**. The header does not say which side is positive: Groundwork takes it as
+  left and says so in the dialog; check it against a known feature and change the sign if
+  needed. See [Array radar: swaths](../howto/gpr.md#array-radar-swaths).
 - No velocity is in the file: you type it.
-- Not read: map positions, the channels' offsets. Refused with the reason: a missing partner
+- Not read: map positions. Refused with the reason: a missing partner
   file, a header without samples or time window, a data file whose size does not fit whole
   traces, other sample sizes, fewer than two traces.
 
@@ -194,8 +198,14 @@ How a section is added, hung in depth and drawn is in
 - The `.dt` files an IDS GeoRadar array writes, and the processed copies the survey software
   makes of them (`.d00`), read by Groundwork itself (tested with files of a 7-channel array,
   raw and processed). The samples are kept as the file stores them.
-- Each file is one channel of an array and comes in as its own radargram; the channels are not
-  put together, and the GPS files beside them are not read. The time window and the distance
+- Each file is one channel of an array and comes in as its own radargram, never merged with
+  the others. Chosen together, the channels are listed swath by swath (a file `LA040034.dt` is
+  channel 4 of swath `LA0034`; the channel is the one the file's header states) with each
+  antenna's offset beside the line, from the header's antenna positions: in the 98 files of 14
+  swaths tested, the offsets agree with the median distance of the GPS positions from the
+  middle channel's track, positive to the left of the direction the traces run. The GPS files
+  beside the files are read only when you choose them as coordinate files in Add Data. See
+  [Array radar: swaths](../howto/gpr.md#array-radar-swaths). The time window and the distance
   between traces are taken from the file. A processed copy's start time ("Move start time")
   is taken as time zero and the filters the software applied are listed in Dataset Info; a
   raw file states no time zero. No velocity is in the file: you type it.

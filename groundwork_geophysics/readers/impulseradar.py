@@ -18,6 +18,8 @@ Keys read by name, in any order; others are ignored::
     DISTANCE INTERVAL  the distance between traces in m (TRIG SOURCE "wheel")
     ANTENNA            e.g. "450 MHz"
     CHANNELS           the channels of the array
+    CH_X_OFFSET        this channel's antenna across the array, in m (the real files' eight
+                       channels lie 0.084 m apart from -0.295 to +0.295 m; CH_Y_OFFSET is 0)
 
 The ``.iprb`` file holds the traces one after the other, each of SAMPLES little-endian 16-bit
 signed integers. The samples are kept as stored.
@@ -32,8 +34,8 @@ import numpy as np
 
 from ..core.trace_section import TraceSection
 from .base import Reader, ReaderResult
-from .radar_info import (NANOSECOND, RadarInfo, check_position, named_after, partner,
-                         provenance_of, trace_x)
+from .radar_info import (NANOSECOND, ArrayPlace, RadarInfo, check_position, named_after,
+                         partner, provenance_of, trace_x)
 
 SUFFIXES = (".iprb", ".iprh")
 _BYTES_PER_SAMPLE = 2
@@ -164,6 +166,34 @@ def inspect(path) -> RadarInfo:
     """What the header file says, with the trace count checked against the data file's size
     (no samples are read)."""
     return _scan(Path(path))[0]
+
+
+#: the end of an array file's name: "_A03" (the channel token), after the pass's name
+_CHANNEL_NAME = re.compile(r"^(.+?)[_\-. ][A-Za-z]{1,2}(\d{1,3})$")
+SIDE_NOTE = ("An ImpulseRadar header gives each antenna's CH_X_OFFSET but does not say which "
+             "side is positive; Groundwork takes positive as left of the direction of travel. "
+             "Check it against a known feature, or change the sign.")
+
+
+def array_place(path) -> ArrayPlace | None:
+    """Which channel of which swath the file is, when its header says it is one channel of an
+    array (CHANNELS above 1): the channel and the pass from the end of the file's name
+    ("Line_001_A03": channel 3 of "Line_001"; the header holds no channel number), the offset
+    from CH_X_OFFSET. None for a file that is no array channel or whose name has no such end.
+
+    The sign: the header does not say which side CH_X_OFFSET counts to, and the files seen
+    have no positions to compare with. The value is taken as stated (positive: left), and the
+    place carries a note saying so."""
+    data, head_path = _pair(Path(path))
+    head = read_header(head_path)
+    channels = _number(head, "CHANNELS", head_path.name, required=False)
+    found = _CHANNEL_NAME.match(data.stem)
+    if channels is None or channels < 2 or found is None:
+        return None
+    offset = _number(head, "CH_X_OFFSET", head_path.name, required=False)
+    return ArrayPlace(found.group(1), int(found.group(2)),
+                      None if offset is None else round(offset, 4),
+                      SIDE_NOTE if offset is not None else "")
 
 
 def sample_traces(path, limit: int = 2000) -> TraceSection:

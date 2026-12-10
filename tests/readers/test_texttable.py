@@ -116,3 +116,30 @@ def test_decimal_commas_are_read_as_numbers_alone(tmp_path, opts):
     p = tmp_path / "comma.txt"
     p.write_text("x;z;rho\n1,25;3,4;120,5\n1,5;3,5;-9999\n")
     _numbers_match_the_text_table(p, opts)
+
+
+def test_a_headerless_comma_list_is_data_not_names(tmp_path):
+    rows = ["457273.498, 4511178.093, 20.752,0, 1, 0,0,0,0,0",
+            "457273.556, 4511178.123, 20.751,0, 2, 0,0,0,0,0",
+            "457273.604, 4511178.150, 20.75131,0, 3, 0,0,0,0,0"]
+    path = tmp_path / "positions.sav"
+    path.write_text("\n".join(rows) + "\n")
+    opts = guess_options(path)
+    assert (opts.delimiter, opts.header, opts.skip) == ("comma", False, 0)
+    t = read_table(path, opts)
+    assert t.n_rows == 3 and t.n_columns == 10
+    assert t.numeric(0)[0] == 457273.498 and t.numeric(4).tolist() == [1, 2, 3]
+
+
+def test_other_headerless_numbers_and_decimal_commas_are_still_read_as_before(tmp_path):
+    plain = tmp_path / "plain.csv"
+    plain.write_text("1,2.5,3\n2,2.6,4\n")
+    assert guess_options(plain).header is False
+    commas = tmp_path / "decimal_comma.txt"          # blanks between cells, commas as decimals
+    commas.write_text("1,5 2,5 3,5\n2,5 3,5 4,5\n")
+    opts = guess_options(commas)
+    assert (opts.delimiter, opts.header) == ("detect", False)
+    named = tmp_path / "named.csv"
+    named.write_text("x, y, z\n1, 2, 3\n4, 5, 6\n")
+    opts = guess_options(named)
+    assert opts.header is True and read_table(named, opts).names == ["x", "y", "z"]

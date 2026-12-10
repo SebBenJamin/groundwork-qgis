@@ -111,11 +111,12 @@ def write_nx(path, amplitudes, range_ns, scans_per_unit=400.0, units="m", dielec
 
 def write_impulseradar(path_iprb, amplitudes, window_ns, zero_level=None, interval=0.04,
                        antenna="450 MHz", channels=8, trig="wheel", last_trace=None,
-                       extra_keys=True) -> Path:
+                       extra_keys=True, ch_x_offset=None) -> Path:
     """Write ``amplitudes`` (traces x samples, int16 values) as an ImpulseRadar channel: the
     ``.iprb`` (``path_iprb``) and the ``.iprh`` of the same name (upper case suffix when the
     .iprb's is), a text header with a byte order mark (the layout is described in
-    ``readers.impulseradar``). ``last_trace``: the trace count the header claims."""
+    ``readers.impulseradar``). ``last_trace``: the trace count the header claims;
+    ``ch_x_offset``: the channel's CH_X_OFFSET (m)."""
     path = Path(path_iprb)
     a = np.asarray(amplitudes)
     n, ns = a.shape
@@ -131,6 +132,8 @@ def write_impulseradar(path_iprb, amplitudes, window_ns, zero_level=None, interv
         lines.append(f"ZERO LEVEL:{zero_level}")
     if channels is not None:
         lines.append(f"CHANNELS:{channels}")
+    if ch_x_offset is not None:
+        lines += [f"CH_X_OFFSET:{ch_x_offset}", "CH_Y_OFFSET:0"]
     if extra_keys:
         lines += ["SOIL VELOCITY:100", "SOMETHING NEW:abc"]
     head = path.with_suffix(".IPRH" if path.suffix.isupper() else ".iprh")
@@ -140,13 +143,15 @@ def write_impulseradar(path_iprb, amplitudes, window_ns, zero_level=None, interv
 
 def write_ids_dt(path, amplitudes, window_s=90e-9, spacing=0.05, processed=False,
                  start_time_s=0.0, filters=(), blank_v0=False, count=None, tail=b"",
-                 odd_tag_at=None) -> Path:
+                 odd_tag_at=None, channel=1, offset=None) -> Path:
     """Write ``amplitudes`` (traces x 512, int16 values) as an IDS GeoRadar file: blocks of
     1,028 bytes (tag of 4 bytes, payload of 1,024), the header blocks and then one block
     tagged ``R`` per trace; ``processed`` gives the longer header of the survey software's
     copies, with one ``FO`` block per name in ``filters``. ``count``: the trace count the H
     block claims; ``tail``: bytes after the last block; ``odd_tag_at``: the trace whose block
-    gets another tag (the layout is described in ``readers.ids_dt``)."""
+    gets another tag; ``channel``: the channel the block AC1 states; ``offset``: the position
+    across the array (m) that the block ATR gives the channel's antennas, 6 cm either side of
+    it, none when not given (the layout is described in ``readers.ids_dt``)."""
     path = Path(path)
     a = np.asarray(amplitudes)
     n, ns = a.shape
@@ -172,7 +177,12 @@ def write_ids_dt(path, amplitudes, window_s=90e-9, spacing=0.05, processed=False
         heads += [block(b"FO0", block_text(" " + name)) for name in filters]
     else:
         heads += [block(b"GI", block_text("0")), block(b"AA", block_text("STREAM"))]
-    heads.append(block(b"AC1", struct.pack("<4i", 1, 1, 1, 1)))
+    heads.append(block(b"AC1", struct.pack("<4i", 1, channel, 1, channel)))
+    if offset is not None:
+        tx, rx = offset - 0.06, offset + 0.06
+        heads.append(block(b"ATR", block_text(
+            f"{tx:13.6E}    {0.0:13.6E}    {270.0:13.6E}  200   "
+            f"{rx:13.6E}    {0.0:13.6E}    {270.0:13.6E}  200")))
     ints = struct.pack("<11i", 1028, n if count is None else count, 512,
                        n if count is None else count, 512, -1, 1, 1, -1, -1, 0)
     heads.append(block(b"H00" if processed else b"H", ints + numbers.encode("ascii")))

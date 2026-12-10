@@ -520,11 +520,22 @@ def shown_down_to(placed: PlacedTraces, max_depth) -> PlacedTraces:
                    depths=depths[:k])
 
 
+#: samples in a row below the threshold that count as quiet before an arrival
+_QUIET_SAMPLES = 5
+
+
 def first_arrival(section: TraceSection, sample_limit: int = 2000, skip: int = 0) -> float:
     """An estimate of time zero (s; m for a depth section) from the mean trace of at most
-    ``sample_limit`` traces taken with a regular stride: the first sample where the absolute
-    mean trace, after removing its median, exceeds 5 % of its maximum; ``section.first`` when
-    no sample does. The first ``skip`` samples of every trace (not data) are left out."""
+    ``sample_limit`` traces taken with a regular stride: where the arrival that holds the
+    strongest sample of the absolute mean trace (its median removed) begins, i.e. the first
+    sample above 5 % of that maximum after the last quiet stretch (``_QUIET_SAMPLES`` samples
+    below it) before the maximum. Without a quiet stretch it is the first sample above 5 %;
+    ``section.first`` when no sample is. The first ``skip`` samples of every trace (not data)
+    are left out.
+
+    Going back from the strongest sample, and not forward from the start, keeps a short
+    disturbance in a recorder's first samples from being taken for the direct wave (raw files
+    of an array radar start with a few such samples, then lie quiet until the wave arrives)."""
     skip = min(section.n_samples, max(0, int(skip)))
     a = section.amplitudes[::max(1, math.ceil(section.n_traces / max(1, int(sample_limit))))]
     a = a[:, skip:]
@@ -545,7 +556,14 @@ def first_arrival(section: TraceSection, sample_limit: int = 2000, skip: int = 0
     top = float(m.max())
     if not top > 0:
         return section.first
-    return float(section.first + (skip + int(np.argmax(m > 0.05 * top))) * section.step)
+    loud = m > 0.05 * top
+    start, quiet = int(np.argmax(loud)), 0
+    for i in range(int(np.argmax(m)), -1, -1):
+        quiet = 0 if loud[i] else quiet + 1
+        if quiet >= _QUIET_SAMPLES:
+            start = i + quiet
+            break
+    return float(section.first + (skip + start) * section.step)
 
 
 #: AGC and trace balance divide by at least this share of the section's RMS: a muted or dead

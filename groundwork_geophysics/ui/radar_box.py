@@ -1,7 +1,8 @@
 """'Radargram': how a radar file (GSSI .dzt and .nx, pulseEKKO .dt1 + .hd) is hung (the radar velocity,
 typed as a velocity or as a dielectric constant; time zero; where time zero lies; how far the
 antenna ran beside the profile line, for the channels of an array) and how its traces are
-placed along the profile (the distances in the file, a trace spacing, or a coordinate file).
+placed along the profile (the distances in the file, a trace spacing, or a coordinate file; for
+several files at once a coordinate file beside each, named by a rule).
 
 The same public shape as ``segy_box.SegyBox``: used by Add Data, and by Dataset Info with its
 vertical rows only (``vertical_only``). The box knows the file only through its
@@ -56,6 +57,10 @@ TO_TIP = ("Where the file's last trace lies along the profile, in m: smaller tha
 NO_SPAN = "Enter From and To in metres along the profile."
 #: To smaller than From: From and To decide the direction, whatever "Distance 0 is at" says
 AGAINST_NOTE = "The file runs against the profile's direction."
+RULE_TIP = ("How the name of each file's coordinate file is made from the file's own name: what "
+            "is added to the end of it (.gps.sav gives LA040034.dt.gps.sav), or, written with "
+            "{stem}, what replaces its suffix ({stem}.csv gives LA040034.csv)")
+RULE_PLACEHOLDER = "added to the file's name, e.g. .gps.sav"
 SMOOTHING_TIP = ("Average the ground under the radargram over this length along the profile "
                  "before hanging it, so that steps of the elevation model do not show as "
                  "seams; 0 hangs it on the ground as sampled. The ground line itself is not "
@@ -89,6 +94,7 @@ def _dielectric_text(eps: float) -> str:
 
 class RadarBox(QGroupBox):
     changed = pyqtSignal()
+    rule_changed = pyqtSignal()                     # the name rule of the coordinate files
 
     def __init__(self, vertical_only: bool = False, parent=None):
         super().__init__(TITLE, parent)
@@ -104,6 +110,8 @@ class RadarBox(QGroupBox):
         self._span = None                           # (file length, From, To) offered, m
         self._span_typed = False                    # From or To typed by the user
         self._crs_chosen: QgsCoordinateReferenceSystem | None = None
+        self._several = self._array = False         # several files: a coordinate file beside each
+        self._rule_problem = ""                     # why no coordinate file is found, "" if one is
         prj = QgsProject.instance().crs()
         self._default_crs = prj if prj.isValid() else QgsCoordinateReferenceSystem()
         self._build()
@@ -158,6 +166,9 @@ class RadarBox(QGroupBox):
                                      lambda: self._busy)
         self.coords.chosen.connect(self._table_chosen)
         self.coords.changed.connect(self._edited)
+        self.rule_edit = line_edit("rule_edit", RULE_TIP, self._rule_edited)
+        self.rule_edit.setPlaceholderText(RULE_PLACEHOLDER)
+        self.rule_note = note("rule_note")
         self.crs_widget = QgsProjectionSelectionWidget()
         self.crs_widget.setObjectName("radar_crs")
         self.crs_widget.setToolTip("Coordinate reference system of the trace positions")
@@ -183,6 +194,8 @@ class RadarBox(QGroupBox):
                 ("fit", "", self.fit_check),
                 ("spacing", "Trace spacing (m)", row(self.spacing_edit)),
                 ("table_file", "Coordinate file", self.coords.file),
+                ("rule", "Each file's coordinate file", self.rule_edit),
+                ("rule_note", "", self.rule_note),
                 ("table_options", "", self.coords.options_box),
                 ("columns", "", self.coords.columns_row),
                 ("table_note", "", self.coords.note),
@@ -201,7 +214,7 @@ class RadarBox(QGroupBox):
         chain = (self.velocity_edit, self.dielectric_edit, self.time_zero_edit, self.zero_combo,
                  self.datum_edit, self.smoothing_edit, self.offset_spin, self.by_file, self.by_spacing,
                  self.by_table, self.from_edit, self.to_edit, self.fit_check, self.spacing_edit,
-                 self.coords.file, self.coords.number_combo, self.coords.easting_combo,
+                 self.coords.file, self.rule_edit, self.coords.number_combo, self.coords.easting_combo,
                  self.coords.northing_combo, self.crs_widget)
         for first, second in zip(chain, chain[1:]):
             QWidget.setTabOrder(first, second)
@@ -347,6 +360,29 @@ class RadarBox(QGroupBox):
             self._preset_crs()
         if o.get("positions_file"):
             self.coords.set_options(o)
+
+    def set_several(self, several: bool, array: bool = False) -> None:
+        """Several files are added together: a coordinate file is then named by a rule and
+        found beside each file. ``array``: they are channels of array swaths, whose offset
+        beside the line is each file's own (in the files table), not this box's. Silent."""
+        if (several, array) != (self._several, self._array):
+            self._several, self._array = several, array
+            self._sync()
+
+    def rule(self) -> str:
+        """The rule that names each file's coordinate file ("" when none)."""
+        return self.rule_edit.text().strip()
+
+    def set_rule(self, rule: str) -> None:
+        """Show ``rule`` (silent)."""
+        self.rule_edit.setText(rule)
+
+    def set_rule_state(self, note_text: str, found: bool, problem: str = "") -> None:
+        """What the rule gives for the file shown ("LA040034.dt.gps.sav"), and ``problem``:
+        why no coordinate file is found for it, "" when one is. Silent."""
+        self.rule_note.setText(note_text)
+        self._rule_problem = problem
+        self._sync()
 
     def set_zero(self, zero: str) -> None:
         i = self.zero_combo.findData(zero)
@@ -506,6 +542,9 @@ class RadarBox(QGroupBox):
         position = self.position()
         if position == "spacing":
             return [] if positive(self.spacing_edit.text()) is not None else [NO_SPACING]
+        if position == "table" and self._several:       # each file's row says its own
+            return self.coords.problems() + ([] if self.crs_widget.crs().isValid() else
+                                             [NO_CRS])
         if position == "table":
             out = self.coords.problems()
             return out + ([] if self.crs_widget.crs().isValid() else [NO_CRS])
@@ -630,6 +669,12 @@ class RadarBox(QGroupBox):
         self._crs_chosen = QgsCoordinateReferenceSystem(self.crs_widget.crs())
         self._edited()
 
+    def _rule_edited(self) -> None:
+        if self._busy:
+            return
+        self.rule_changed.emit()
+        self._edited()
+
     def _position_clicked(self, *_args) -> None:
         self._position_chosen = True
 
@@ -663,13 +708,16 @@ class RadarBox(QGroupBox):
             "velocity": True, "velocity_note": bool(self.velocity_note.text()),
             "time_zero": True, "time_zero_note": bool(self.time_zero_note.text()),
             "zero": True, "datum": self.zero() != "ground",
-            "smoothing": self.zero() == "ground", "offset": True,
+            "smoothing": self.zero() == "ground", "offset": not self._array,
             "position": place, "position_note": bool(self.position_note.text()),
             "span": fit, "length": fit and bool(self.length_label.text()),
             "direction": fit and bool(self.direction_note.text()),
             "fit": fit,
             "spacing": place and position == "spacing",
-            "table_file": place and position == "table",
+            "table_file": place and position == "table" and not self._several,
+            "rule": place and position == "table" and self._several,
+            "rule_note": place and position == "table" and self._several
+            and bool(self.rule_note.text()),
             "table_options": place and position == "table",
             "columns": place and position == "table",
             "table_note": place and position == "table",

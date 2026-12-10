@@ -23,9 +23,16 @@ What is read, and where it lies::
               the time is taken as the time of time zero after the first sample
     FO        text, one per filter applied, listed in a note
 
-Not read: the block ``ATR`` (the offsets of the array's antennas and 270 and 200, which is not
-told to be the antenna frequency), ``FC``, ``FX``, ``FQ`` and ``AC1`` (meanings not known).
-The samples are kept as stored.
+    AC1       four little-endian integers: 1, the channel, 1, the channel (in all 98 files
+              of 14 swaths the channel agrees with the one in the file's name)
+    ATR       text, eight numbers: for the file's transmitting and receiving antenna each the
+              position across the array in m, 0, 270 and 200 (the last two are not told to be
+              the antenna frequency); the channel lies midway between the two (the seven
+              channels: -0.36 to +0.36 m, 0.12 m apart; in every one of the 98 files this is the
+              median signed distance of the file's GPS positions from the track of the middle
+              channel, positive to the left of the direction the traces run)
+
+Not read: ``FC``, ``FX`` and ``FQ`` (meanings not known). The samples are kept as stored.
 """
 from __future__ import annotations
 
@@ -38,7 +45,8 @@ import numpy as np
 
 from ..core.trace_section import TraceSection
 from .base import Reader, ReaderResult
-from .radar_info import (NANOSECOND, RadarInfo, check_position, provenance_of, trace_x)
+from .radar_info import (NANOSECOND, ArrayPlace, RadarInfo, check_position, provenance_of,
+                         trace_x)
 
 BLOCK = 1028
 TAG = 4
@@ -177,6 +185,36 @@ def inspect(path) -> RadarInfo:
     """What the header blocks say, with the trace count checked against the file's size (no
     samples are read)."""
     return _scan(Path(path))[0]
+
+
+#: "LA040034": the channel (two digits) between the system's letters and the swath's number
+_CHANNEL_NAME = re.compile(r"^(\D*)(\d{2})(\d+)$")
+
+
+def array_place(path) -> ArrayPlace | None:
+    """Which channel of which swath the file is: the channel from the header block AC1 (its
+    two numbers must agree), else from the name; the swath from the name without the channel's
+    two digits ("LA040034": swath "LA0034", channel 4); the offset from the block ATR (the
+    middle of the transmitting and receiving antenna, positive to the left). None when no
+    channel is found or the name does not hold it; the offset is None when ATR is missing or
+    not eight numbers."""
+    path = Path(path)
+    blocks, _filters, _k = _head_blocks(path)
+    found = _CHANNEL_NAME.match(path.stem)
+    ac1 = blocks.get(b"AC1")
+    channel = None
+    if ac1 is not None and len(ac1) >= 16:
+        _one, first, _one2, second = struct.unpack("<4i", ac1[:16])
+        channel = first if first == second and first >= 1 else None
+    if channel is None and found is not None:
+        channel = int(found.group(2))
+    if channel is None or found is None or int(found.group(2)) != channel:
+        return None
+    numbers = _numbers(_text(_starting(blocks, b"ATR") or b""))
+    offset = None
+    if len(numbers) >= 8:
+        offset = round((numbers[0] + numbers[4]) / 2, 4)
+    return ArrayPlace(found.group(1) + found.group(3), channel, offset)
 
 
 def _samples(path: Path, info: RadarInfo, head: int, step: int = 1) -> np.ndarray:

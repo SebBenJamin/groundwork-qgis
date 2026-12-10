@@ -49,6 +49,19 @@ class RadarInfo:
     reserved: int = 0
 
 
+@dataclass(frozen=True)
+class ArrayPlace:
+    """Which channel of which swath an array radar's file is: ``swath`` names the pass (what
+    the files of one pass have in common), ``channel`` the antenna (counted from 1), ``offset``
+    how far that antenna sits beside the survey line in m, positive to the LEFT of the
+    direction the traces run (None when the file does not say). ``note``: a sentence for the
+    user when the file does not let the side be known."""
+    swath: str
+    channel: int
+    offset: float | None = None
+    note: str = ""
+
+
 #: the dataset kind and method a radar read gives (``core.dataset_types``)
 KIND, METHOD = "gpr_section", "gpr"
 
@@ -62,6 +75,19 @@ def module_of(reader: str):
     name)."""
     from importlib import import_module
     return import_module(f".{reader if reader in READERS else READERS[0]}", __package__)
+
+
+def array_place(reader: str, path) -> ArrayPlace | None:
+    """Which channel of which swath the file ``path`` of the radar reader ``reader`` is, from
+    the reader's own ``array_place``; None for a reader that has none, for a file that is not
+    one channel of an array, and for one that cannot be read."""
+    found = getattr(module_of(reader), "array_place", None)
+    if found is None:
+        return None
+    try:
+        return found(Path(path))
+    except (OSError, ValueError):
+        return None
 
 
 def velocity_from_dielectric(dielectric) -> float | None:

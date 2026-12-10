@@ -1,25 +1,40 @@
 """Add Data with several files: one row per file with the profile it goes to (guessed from
 its name, ``core.file_profiles``, and changeable), the coarser cells offered for an over-fine
 file, a radargram's own time zero, and whether the file is ready. The dialog's other
-settings are the first file's and apply to every file."""
+settings are the first file's and apply to every file.
+
+The channel files of an array radar are rows like any other, listed swath by swath, channel
+by channel: the Profile cell of every channel of a swath proposes the same target, and the
+"Beside line" cell holds how far that antenna sits beside the line (m, positive to the left
+of the line's direction): from the file's header, typed over by the user, or measured from
+the file's own coordinates (then it is shown and cannot be typed over)."""
 from __future__ import annotations
 
 from pathlib import Path
 
 from qgis.PyQt.QtCore import Qt, pyqtSignal
 from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QGroupBox,
-                                 QHBoxLayout, QHeaderView, QLabel, QTableWidget,
+                                 QHBoxLayout, QHeaderView, QLabel, QLineEdit, QTableWidget,
                                  QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..core.file_profiles import guess_profile
+from ..core.numbers import fmt, parse
+from ..readers.radar_info import ArrayPlace
 
 FILES_HINT = ("Format, columns and method are read from the first file and used for every "
               "file. Each file goes to the profile in its row.")
 CHOOSE_PROFILE = "Choose a profile…"
 NEW_PROFILE = "New profile from its coordinates"
 NEW_TIP = "A new profile through the file's own map coordinates, named after the file"
+NEW_SWATH = "New profile: {swath}"
+NEW_SWATH_TIP = ("A new profile along the middle channel of the swath, from its coordinate "
+                 "file; the other channels of the swath are placed on it by their own "
+                 "coordinates")
 READY = "Ready"
-COLUMNS = ("File", "Profile", "Read as cells of", "Time zero", "Status")
+COLUMNS = ("File", "Profile", "Beside line", "Read as cells of", "Time zero", "Status")
+BESIDE_TIP = ("How far this antenna sits beside the line, in m: positive to the left of the "
+              "line's direction. Empty: not known, the radargram is taken to lie on the line")
+BESIDE_PLACEHOLDER = "not known"
 MAX_TABLE_HEIGHT = 200
 
 
@@ -27,7 +42,7 @@ class FilesBox(QGroupBox):
     """The files chosen together, each with its target profile (an id, ``NEW`` or None)."""
     changed = pyqtSignal()
     NEW = "__new__"
-    TIME_ZERO, STATUS = 3, 4                # columns
+    BESIDE, CELLS, TIME_ZERO, STATUS = 2, 3, 4, 5           # columns
 
     def __init__(self, parent=None):
         super().__init__("Files", parent)
@@ -35,8 +50,16 @@ class FilesBox(QGroupBox):
         self._paths: list[str] = []
         self._profiles: list[tuple[str, str]] = []
         self._on_map = False
+        self._places: dict[str, ArrayPlace] = {}
+        self._typed: list[str] = []                 # the text each Beside line cell was given
         hint = QLabel(FILES_HINT)
         hint.setWordWrap(True)
+        self.summary_label = QLabel()
+        self.summary_label.setObjectName("files_summary")
+        self.summary_label.setWordWrap(True)
+        self.note_label = QLabel()
+        self.note_label.setObjectName("files_note")
+        self.note_label.setWordWrap(True)
         self.table = QTableWidget(0, len(COLUMNS))
         self.table.setObjectName("files_table")
         self.table.setHorizontalHeaderLabels(COLUMNS)
@@ -45,35 +68,70 @@ class FilesBox(QGroupBox):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)   # fitted to
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)   # its widgets
+        for column in (1, self.BESIDE, self.CELLS):         # fitted to their widgets
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(self.TIME_ZERO, QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(True)
         self.table.setColumnHidden(self.TIME_ZERO, True)    # radargrams only
+        self.table.setColumnHidden(self.BESIDE, True)       # array radars only
         layout = QVBoxLayout(self)
         layout.addWidget(hint)
+        layout.addWidget(self.summary_label)
+        layout.addWidget(self.note_label)
         layout.addWidget(self.table)
+        self.summary_label.hide()
+        self.note_label.hide()
 
     # -- filling -----------------------------------------------------------------------------
-    def set_files(self, paths: list[str], profiles: list[tuple[str, str]],
-                  on_map: bool) -> None:
-        """One row per file, its profile guessed from its name (a map file without one: a
-        new profile)."""
+    def set_files(self, paths: list[str], profiles: list[tuple[str, str]], on_map: bool,
+                  places: dict[str, ArrayPlace] | None = None) -> None:
+        """One row per file, in the order given, its profile guessed from its name (a map file
+        without one: a new profile). ``places``: the files that are channels of an array
+        swath; they are guessed from the swath's name, and their Beside line cell starts with
+        the offset the file states."""
         self._paths, self._profiles, self._on_map = [str(p) for p in paths], list(profiles), \
             on_map
+        self._places = dict(places or {})
+        self._typed = []
         self.table.setRowCount(len(self._paths))
         for row, path in enumerate(self._paths):
             item = QTableWidgetItem(Path(path).name)
             item.setToolTip(path)
             self.table.setItem(row, 0, item)
+            place = self._places.get(path)
             combo = QComboBox()
-            self._fill_combo(combo, guess_profile(Path(path).stem, self._profiles))
+            self._fill_combo(combo, guess_profile(place.swath if place else Path(path).stem,
+                                                  self._profiles), place)
             combo.currentIndexChanged.connect(lambda *_a: self.changed.emit())
             self.table.setCellWidget(row, 1, combo)
-            self.table.setCellWidget(row, 2, self._cells_cell())
+            self.table.setCellWidget(row, self.BESIDE, self._beside_cell(place))
+            self.table.setCellWidget(row, self.CELLS, self._cells_cell())
             self.table.setItem(row, self.TIME_ZERO, QTableWidgetItem(""))
             self.table.setItem(row, self.STATUS, QTableWidgetItem(""))
+        self.table.setColumnHidden(self.BESIDE, not self._places)
+        self.set_summary("")
+        self.set_note("")
         self._fit()
+
+    def _beside_cell(self, place: ArrayPlace | None) -> QWidget:
+        """The "Beside line" cell: the offset the file states, typed over by the user."""
+        edit = QLineEdit()
+        edit.setPlaceholderText(BESIDE_PLACEHOLDER)
+        edit.setToolTip(BESIDE_TIP)
+        edit.setMaximumWidth(80)
+        text = "" if place is None or place.offset is None else fmt(round(place.offset, 2), 2)
+        edit.setText(text)
+        self._typed.append(text)
+        edit.setEnabled(place is not None)
+        edit.editingFinished.connect(self._beside_edited)
+        return edit
+
+    def _beside_edited(self) -> None:
+        for row in range(self.table.rowCount()):
+            edit = self._beside(row)
+            if not edit.isReadOnly() and edit.text() != self._typed[row]:
+                self._typed[row] = edit.text()
+                self.changed.emit()
 
     def _cells_cell(self) -> QWidget:
         """The "Read as cells of" cell: a ticked check box, hidden until a size is offered.
@@ -90,17 +148,20 @@ class FilesBox(QGroupBox):
         return holder
 
     def _check(self, row: int) -> QCheckBox:
-        return self.table.cellWidget(row, 2).findChild(QCheckBox)
+        return self.table.cellWidget(row, self.CELLS).findChild(QCheckBox)
+
+    def _beside(self, row: int) -> QLineEdit:
+        return self.table.cellWidget(row, self.BESIDE)
 
     def _fit(self) -> None:
         """Columns wide enough for their combo boxes and check boxes; the table as tall as
         its rows (at most ``MAX_TABLE_HEIGHT``, then it scrolls)."""
         header = self.table.horizontalHeader()
-        for column in (1, 2):
+        for column in (1, self.BESIDE, self.CELLS):
             widths = [header.sectionSizeHint(column)]
             for row in range(self.table.rowCount()):
                 w = self.table.cellWidget(row, column)
-                if w is not None and column == 2:
+                if w is not None and column == self.CELLS:
                     w = self._check(row)
                 if w is not None and not w.isHidden():
                     widths.append(w.sizeHint().width() + 8)
@@ -109,13 +170,15 @@ class FilesBox(QGroupBox):
         self.table.setFixedHeight(min(MAX_TABLE_HEIGHT, header.sizeHint().height() + rows
                                       + 2 * self.table.frameWidth() + 6))
 
-    def _fill_combo(self, combo: QComboBox, target) -> None:
+    def _fill_combo(self, combo: QComboBox, target, place: ArrayPlace | None = None) -> None:
         combo.blockSignals(True)
         combo.clear()
         combo.addItem(CHOOSE_PROFILE, None)
         if self._on_map:
-            combo.addItem(NEW_PROFILE, self.NEW)
-            combo.setItemData(1, NEW_TIP, Qt.ItemDataRole.ToolTipRole)
+            combo.addItem(NEW_SWATH.format(swath=place.swath) if place else NEW_PROFILE,
+                          self.NEW)
+            combo.setItemData(1, NEW_SWATH_TIP if place else NEW_TIP,
+                              Qt.ItemDataRole.ToolTipRole)
         for pid, name in self._profiles:
             combo.addItem(name or pid, pid)
         if target is None and self._on_map:
@@ -131,7 +194,8 @@ class FilesBox(QGroupBox):
         for row in range(self.table.rowCount()):
             combo = self._combo(row)
             target = combo.currentData()
-            self._fill_combo(combo, None if target == self.NEW else target)
+            self._fill_combo(combo, None if target == self.NEW else target,
+                             self._places.get(self._paths[row]))
         self._fit()
 
     # -- reading -----------------------------------------------------------------------------
@@ -144,14 +208,22 @@ class FilesBox(QGroupBox):
     def targets(self) -> list[tuple[str, str | None]]:
         return [(path, self._combo(row).currentData()) for row, path in enumerate(self._paths)]
 
+    def place(self, row: int) -> ArrayPlace | None:
+        """The array channel the file of ``row`` is, None for an ordinary file."""
+        return self._places.get(self._paths[row])
+
+    def places(self) -> dict[str, ArrayPlace]:
+        return dict(self._places)
+
     def set_target(self, row: int, target) -> None:
         combo = self._combo(row)
         combo.setCurrentIndex(max(0, combo.findData(target)))
 
-    def set_status(self, row: int, text: str) -> None:
+    def set_status(self, row: int, text: str, tip: str = "") -> None:
+        """The row's status; ``tip``: more for the tooltip (the status text is always in it)."""
         item = self.table.item(row, self.STATUS)
         item.setText(text)
-        item.setToolTip(text)
+        item.setToolTip(f"{text}\n{tip}" if tip else text)
 
     def status(self, row: int) -> str:
         return self.table.item(row, self.STATUS).text()
@@ -159,6 +231,10 @@ class FilesBox(QGroupBox):
     def show_time_zero(self, shown: bool) -> None:
         """The "Time zero" column: for radargrams, each file's own."""
         self.table.setColumnHidden(self.TIME_ZERO, not shown)
+
+    def show_cells(self, shown: bool) -> None:
+        """The "Read as cells of" column: for text tables only."""
+        self.table.setColumnHidden(self.CELLS, not shown)
 
     def set_time_zero(self, row: int, text: str) -> None:
         item = self.table.item(row, self.TIME_ZERO)
@@ -169,6 +245,57 @@ class FilesBox(QGroupBox):
     def time_zero_text(self, row: int) -> str:
         return self.table.item(row, self.TIME_ZERO).text()
 
+    # -- beside the line ---------------------------------------------------------------------
+    def offset(self, row: int) -> float | None:
+        """The offset the Beside line cell gives (m, to 1 cm), None when it is empty or not a
+        number; None for a file that is not an array channel."""
+        edit = self._beside(row)
+        if self._paths[row] not in self._places or not edit.text().strip():
+            return None
+        try:
+            return round(parse(edit.text()), 2) + 0.0
+        except ValueError:
+            return None
+
+    def offset_problem(self, row: int) -> str:
+        """Why the cell cannot be read ("" when it is empty or a number)."""
+        edit = self._beside(row)
+        if self._paths[row] in self._places and edit.text().strip() and \
+                self.offset(row) is None:
+            return "Beside line is not a number"
+        return ""
+
+    def set_measured(self, row: int, value: float | None, tip: str = "") -> None:
+        """Show the offset measured from the file's coordinates (cannot be typed over), or
+        ``None``: the cell goes back to what the file states or the user typed."""
+        edit = self._beside(row)
+        if self._paths[row] not in self._places:
+            return
+        if value is None:
+            if edit.isReadOnly():
+                edit.setReadOnly(False)
+                edit.setFrame(True)
+                edit.setText(self._typed[row])
+                edit.setToolTip(BESIDE_TIP)
+            return
+        text = fmt(round(value, 2), 2)
+        if edit.isReadOnly() and edit.text() == text and edit.toolTip() == tip:
+            return
+        edit.setReadOnly(True)
+        edit.setFrame(False)                        # plain text: it cannot be typed over
+        edit.setText(text)
+        edit.setToolTip(tip)
+
+    def set_summary(self, text: str) -> None:
+        """What will happen in plain words, above the table."""
+        self.summary_label.setText(text)
+        self.summary_label.setVisible(bool(text))
+
+    def set_note(self, text: str) -> None:
+        self.note_label.setText(text)
+        self.note_label.setVisible(bool(text))
+
+    # -- cells -------------------------------------------------------------------------------
     def set_cells(self, row: int, text: str) -> None:
         """The coarser cells offered for the file ("" when none): a ticked box with the size."""
         check = self._check(row)

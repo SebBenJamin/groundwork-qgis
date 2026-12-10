@@ -129,9 +129,11 @@ def simplified(xy: np.ndarray, tolerance: float) -> np.ndarray:
     return pts.copy() if len(pts) < 3 else _douglas_peucker(pts, max(float(tolerance), 0.0))
 
 
-def line_from_cloud(xy: np.ndarray) -> tuple[np.ndarray, int]:
+def line_from_cloud(xy: np.ndarray, tolerance: float | None = None) -> tuple[np.ndarray, int]:
     """(line, number of bends) through the unique map positions of a model's cells, ordered
-    along the line and simplified. Raises ValueError when the positions cover an area."""
+    along the line and simplified: no position lies further from the line than ``tolerance``
+    (m; default half the median step between positions). Raises ValueError when the positions
+    cover an area."""
     pts = np.asarray(xy, dtype=float)[:, :2]
     pts = pts[np.isfinite(pts).all(axis=1)]
     pts = _merged(pts, SAME) if len(pts) else pts
@@ -149,5 +151,6 @@ def line_from_cloud(xy: np.ndarray) -> tuple[np.ndarray, int]:
     if steps.sum() > 3 * diagonal:
         raise ValueError("The model's map coordinates do not follow a line: this looks like "
                          "an area or a 3D model. Draw the profile line instead.")
-    line = _douglas_peucker(pts, 0.5 * float(np.median(steps)))
+    line = _douglas_peucker(pts, 0.5 * float(np.median(steps)) if tolerance is None
+                            else float(tolerance))
     return line, len(line) - 2

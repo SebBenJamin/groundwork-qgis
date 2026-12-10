@@ -22,7 +22,8 @@ depth below the ground.
 - Groundwork reads these formats itself, without an extra library: GSSI `.DZT`, GSSI Flex
   NX `.nx`, Sensors & Software pulseEKKO `.DT1` with its `.HD`, ImpulseRadar `.iprb` with its
   `.iprh` and IDS GeoRadar `.dt` / `.d00`. A file of the last two is one channel of an array
-  and comes in as a radargram of its own. See [What is covered](#what-is-covered).
+  and comes in as a radargram of its own; the channels of a swath are listed together in Add
+  Data ([Array radar: swaths](#array-radar-swaths)). See [What is covered](#what-is-covered).
 - Radar exported as SEG-Y also loads, as a [reflection section](reflection-sections.md).
 
 ## Add a radargram
@@ -223,6 +224,65 @@ The low frequency reaches deeper with coarser detail; the high frequency shows f
 near the surface and fades sooner. The same velocity and the same placement for both keep them
 comparable.
 
+## Array radar: swaths
+
+An array radar records one **swath** per pass: several antennas side by side, each channel in
+a file of its own. Groundwork keeps **one profile per swath and one radargram per channel on
+it**, each with how far its antenna sits beside the profile's line. Nothing is merged: every
+file stays a radargram of its own, and the files are never changed.
+
+Choose all the channel files of the swaths together in **Add Data…** (**Browse…**). When they
+are channels of an array, the **Files** table lists them swath by swath and channel by
+channel, and a line above it says what Add will do: *14 swaths, 98 radargrams: 14 new profiles
+from the coordinate files*.
+
+- **Which swath, which channel.** ImpulseRadar names them in the file name (`…_001_A03` is
+  channel 3 of swath `…_001`); IDS GeoRadar files carry the channel in their header and the
+  number of the swath in the name (`LA040034.dt` is channel 4 of swath `LA0034`). A file that
+  does not fit is an ordinary line and sits below the swaths.
+- **Profile.** Every channel of a swath proposes the same profile: an existing one whose name
+  matches the swath, else a new one named after the swath. You can change any row.
+- **Beside line** is how far that antenna sits beside the profile's line, in m, **positive to
+  the left of the line's direction**. It starts from the file's header. IDS GeoRadar states
+  the side; ImpulseRadar's header gives the position (`CH_X_OFFSET`) but not which side is
+  positive, so Groundwork takes it as left, says so above the table, and you check it against
+  a known feature and change the sign if needed. Type over it as you like; an empty cell
+  means the file does not say, and the radargram is taken to lie on the line. The offset
+  changes only the [time slices](#time-slices); the radargram is drawn the same.
+
+### With coordinate files
+
+Many array radars save, beside every channel file, a text table with the position of each
+trace (for IDS GeoRadar files `LA040034.dt.gps.sav`). Under **Traces are placed by**, choose
+**A coordinate file**:
+
+1. **Each file's coordinate file** shows how the file's name is made: what is added to the end
+   of the radar file's name (`.gps.sav`), or, with `{stem}`, what replaces its suffix
+   (`{stem}.csv`). Groundwork looks for it in the first file's folder and fills it in; change
+   it if it is wrong. The line below shows what it gives for the first file.
+2. Layout, trace number, easting and northing are chosen **once, on the first file**, and apply
+   to every file. A comma list without column names is read as data, not as names.
+3. A file whose coordinate file is missing says so in its **Status** and is left out when you
+   press **Add**; the others are added.
+
+With coordinates the Profile cell proposes **New profile: *swath***. The new profile runs
+along the track of the swath's **middle channel** (the one whose offset lies in the middle of
+the swath's; with no offsets, the middle channel number), thinned to within 5 mm. Every channel
+is placed by its **own** coordinates, projected onto that line, and its **Beside line** is
+measured from them: the median distance of its positions from the line, to the centimetre. A
+measured offset is shown and cannot be typed over; if the file's header states another one by
+more than 5 cm, the row's tooltip says so and the measured one is used.
+
+Tried on 98 channel files of 14 swaths, a time slice made this way matched the slice made at
+every trace's own GPS position closely (correlation 0.99, positions within 2 cm).
+
+### Without coordinates
+
+Without coordinate files there is no line to make a profile from, and Groundwork invents no
+positions: **New profile** is not offered and the **Status** says so. Make the profiles first
+(**Groundwork → New Profile…**), then choose the files; the channels of each swath go to the
+profile their name points to, with the header's offsets in **Beside line**.
+
 ## Time slices
 
 A time slice is a map of how strong the reflections are in one time window, made from many
@@ -236,9 +296,10 @@ A slice is a picture made from the radargrams, not data. The radargrams are not 
 1. Add the radargrams to their profiles, each with its **time zero**. The time window is
    counted from each radargram's own time zero, so a wrong one puts that radargram at another
    depth than its neighbours.
-2. For the channels of an array: put the channels of one pass on one profile, and type for each
-   how far its antenna ran beside the line, under **Antenna beside the line** in Add Data or
-   in [Dataset info](dataset-info.md). Positive is to the left of the line's direction: with
+2. For the channels of an array: put the channels of one pass on one profile with their
+   offsets beside the line ([Array radar: swaths](#array-radar-swaths) does this for many files
+   at once), or type for each how far its antenna ran beside the line, under **Antenna beside
+   the line** in Add Data or in [Dataset info](dataset-info.md). Positive is to the left of the line's direction: with
    the profile along the middle antenna and antennas 12 cm apart, the neighbours are 0.12 m
    and −0.12 m, the next ones 0.24 m and −0.24 m. The radargram is drawn the same in its
    section; only the slice uses the number.

@@ -59,6 +59,9 @@ Choose several files in **Browse…** (Ctrl or Shift while clicking). The dialog
   [Very fine models](#very-fine-models)); untick to keep every point.
 - **Time zero** (radar files only): each file's own, from its header or estimated from its
   traces. The velocity in the dialog is used for all.
+- **Beside line** (the channels of array radars only): how far each antenna sits beside the
+  line. See [Array radar: swaths](gpr.md#array-radar-swaths), which also covers one
+  coordinate file beside each radar file.
 - **Status** says whether the file is ready: a file with other columns than the first one, or
   without a profile, is not.
 
