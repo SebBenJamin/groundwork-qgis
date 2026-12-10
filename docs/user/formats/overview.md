@@ -37,6 +37,8 @@ Everything is 2D: one section along one profile line. 3D models and 3D electrode
 | [GSSI radar](#gssi-radar) | `*.DZT` | GPR | radargram, with the distances from the survey wheel |
 | [GSSI Flex NX radar](#gssi-flex-nx-radar) | `*.nx` | GPR | radargram, with the distances, the dielectric constant and time zero from the file |
 | [pulseEKKO radar](#pulseekko-radar) | `*.DT1` with `*.HD` | GPR | radargram, with the positions and time zero from the header |
+| [ImpulseRadar radar](#impulseradar-radar) | `*.iprb` with `*.iprh` | GPR | one channel as a radargram, with the distances and time zero from the header |
+| [IDS GeoRadar array file](#ids-georadar-array-file) | `*.dt`, `*.d00` | GPR | one channel as a radargram, with the distances from the file |
 | [Any text table](#any-text-table) | `*.csv`, `*.txt`, `*.xyz`, … | any | model, with the columns you assign |
 
 The **Method** row in Add Data is preselected from the file (a velocity file proposes Seismic refraction, a SEG-Y file Seismic reflection, a radar file GPR). Choose **IP** to read a file's IP values in place of its resistivity ([IP values](#ip-values)). How the file is placed on its profile line is in [Add data](../howto/add-data.md#where-the-line-runs).
@@ -171,6 +173,35 @@ How a section is added, hung in depth and drawn is in
 - Time zero from the header (*TIMEZERO AT POINT*); positions from the traces, else from the
   starting position and step size. No velocity is in the file: you type it.
 - Not read: the GPS fields of the traces, positions in other units than metres.
+
+### ImpulseRadar radar
+
+- ImpulseRadar's pair of files with the same name: the text header `.iprh` and the samples
+  `.iprb` (tested with Raptor-45 files). Choose either; the other must lie beside it.
+  16-bit samples, kept as the file stores them.
+- Each file is one channel of an array and comes in as its own radargram; the channels of a
+  swath are not put together. The time window, the number of samples and traces, the antenna
+  frequency and the distance between traces are taken from the header, and time zero from its
+  zero level. A file recorded by time instead of by the wheel needs a trace spacing or a
+  coordinate file.
+- No velocity is in the file: you type it.
+- Not read: map positions, the channels' offsets. Refused with the reason: a missing partner
+  file, a header without samples or time window, a data file whose size does not fit whole
+  traces, other sample sizes, fewer than two traces.
+
+### IDS GeoRadar array file
+
+- The `.dt` files an IDS GeoRadar array writes, and the processed copies the survey software
+  makes of them (`.d00`), read by Groundwork itself (tested with files of a 7-channel array,
+  raw and processed). The samples are kept as the file stores them.
+- Each file is one channel of an array and comes in as its own radargram; the channels are not
+  put together, and the GPS files beside them are not read. The time window and the distance
+  between traces are taken from the file. A processed copy's start time ("Move start time")
+  is taken as time zero and the filters the software applied are listed in Dataset Info; a
+  raw file states no time zero. No velocity is in the file: you type it.
+- Not read: map positions, the antenna frequency. Refused with the reason: files whose
+  first block is not the header block of these files, files without a time window or with
+  other trace layouts, blocks among the traces that are not traces, fewer than two traces.
 
 How a radargram is added, hung and shown is in
 [Ground-penetrating radar](../howto/gpr.md#what-is-covered).

@@ -54,7 +54,7 @@ KIND, METHOD = "gpr_section", "gpr"
 
 
 #: the readers of radar files; each module has ``inspect`` and ``sample_traces``
-READERS = ("gssi_dzt", "gssi_nx", "pulseekko")
+READERS = ("gssi_dzt", "gssi_nx", "pulseekko", "impulseradar", "ids_dt")
 
 
 def module_of(reader: str):

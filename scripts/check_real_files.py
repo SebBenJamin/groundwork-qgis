@@ -20,7 +20,7 @@ from groundwork_geophysics import readers  # noqa: E402
 ROOTS = [Path(p) for p in sys.argv[1:]]
 EXT = {".dat", ".vtk", ".inv", ".z2d", ".data", ".ohm", ".sgy", ".segy", ".dzt", ".nx", ".dt1",
        ".xyz", ".mdl", ".res", ".txt", ".csv", ".vector", ".rd3", ".rad", ".dzx", ".gpr",
-       ".iprb", ".mod2d", ".stg", ".tx0", ".bin", ".srt", ".sgt", ".vs", ".shm", ".tom", ".usf",
+       ".iprb", ".dt", ".d00", ".mod2d", ".stg", ".tx0", ".bin", ".srt", ".sgt", ".vs", ".shm", ".tom", ".usf",
        ".mod", ".err", ".out"}
 SKIP = ("pygimli_env", "whisper_env", "site-packages", "node_modules", ".git", "video")
 rows = []

@@ -64,7 +64,7 @@ SOUNDINGS_HINT = ("This file holds soundings. Import it under Groundwork › Con
 MISSING_FILE = "Check the path, or choose another file."
 Z_ITEMS = [("Choose…", None)] + list(VERTICAL_KINDS)
 FILE_FILTER = ("Model and data files (*.dat *.txt *.csv *.xyz *.vtk *.inv *.z2d *.data *.ohm "
-               "*.sgy *.segy *.dzt *.nx *.dt1 *.hd);;All files (*)")
+               "*.sgy *.segy *.dzt *.nx *.dt1 *.hd *.iprb *.iprh *.dt *.d00);;All files (*)")
 #: readers whose files hold readings and take a model-response file
 RESPONSE_READERS = ("bert_data",)
 #: response files looked for next to a data file
@@ -84,7 +84,7 @@ OUTSIDE_CRS = ("These positions lie outside the area where {crs} is used. Check 
 ADD_ANYWAY = " Add it anyway?"
 SEGY = "segy"
 #: readers of radar files (``radar_box.RadarBox``)
-RADAR_READERS = ("gssi_dzt", "gssi_nx", "pulseekko")
+RADAR_READERS = ("gssi_dzt", "gssi_nx", "pulseekko", "impulseradar", "ids_dt")
 #: the last radar settings that are not about one file: where time zero lies, how the traces
 #: are placed (never the velocity, time zero or height)
 RADAR_SETTINGS_KEY = f"{LEGACY_ID}/import/radar"
@@ -297,13 +297,15 @@ def _remember_radar(options: dict) -> None:
 
 def radar_file(path: str) -> str:
     """The file a radar dataset is read from: a pulseEKKO header (.hd) stands for the trace
-    file (.dt1) of the same name beside it; any other path as it is."""
+    file (.dt1) and an ImpulseRadar header (.iprh) for the data file (.iprb) of the same name
+    beside it; any other path as it is."""
     from ..readers.radar_info import partner
     p = Path(path)
-    if p.suffix.lower() == ".hd":
-        trace_file = partner(p, ".DT1")
-        if trace_file is not None:
-            return str(trace_file)
+    for header, data in ((".hd", ".DT1"), (".iprh", ".IPRB")):
+        if p.suffix.lower() == header:
+            data_file = partner(p, data)
+            if data_file is not None:
+                return str(data_file)
     return str(path)
 
 
@@ -589,12 +591,14 @@ class AddDataDialog(QDialog):
 
     def _radar_options(self, path: str) -> dict:
         """The radar box's options for ``path`` (the fit is a placement, not an option); a
-        pulseEKKO line names its header file, which is read with it."""
+        pulseEKKO line or an ImpulseRadar channel names its header file, which is read with
+        it."""
         from ..readers.radar_info import partner
         options = {k: v for k, v in self.radar_box.options().items()
                    if k not in ("fit_length", "span")}
-        if self._reader() == "pulseekko":
-            header = partner(Path(path), ".HD")
+        header_suffix = {"pulseekko": ".HD", "impulseradar": ".IPRH"}.get(self._reader())
+        if header_suffix:
+            header = partner(Path(path), header_suffix)
             if header is not None and header.parent == Path(path).parent:
                 options["header_file"] = header.name
         return options

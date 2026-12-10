@@ -107,3 +107,78 @@ def write_nx(path, amplitudes, range_ns, scans_per_unit=400.0, units="m", dielec
                 "UserMarks": [{"Name": name, "Position": position, "TravelTime": time}
                               for name, position, time in marks]}}]))
     return path
+
+
+def write_impulseradar(path_iprb, amplitudes, window_ns, zero_level=None, interval=0.04,
+                       antenna="450 MHz", channels=8, trig="wheel", last_trace=None,
+                       extra_keys=True) -> Path:
+    """Write ``amplitudes`` (traces x samples, int16 values) as an ImpulseRadar channel: the
+    ``.iprb`` (``path_iprb``) and the ``.iprh`` of the same name (upper case suffix when the
+    .iprb's is), a text header with a byte order mark (the layout is described in
+    ``readers.impulseradar``). ``last_trace``: the trace count the header claims."""
+    path = Path(path_iprb)
+    a = np.asarray(amplitudes)
+    n, ns = a.shape
+    path.write_bytes(a.astype("<i2").tobytes())
+    lines = ["HEADER VERSION:10", "DATA VERSION:16", "DATE:2024-08-15", "START TIME:10:13:50"]
+    if antenna:
+        lines.append(f"ANTENNA:{antenna}")
+    lines += [f"SAMPLES:{ns}", f"TIMEWINDOW:{window_ns:.3f}",
+              f"LAST TRACE:{n if last_trace is None else last_trace}", f"TRIG SOURCE:{trig}"]
+    if interval is not None:
+        lines.append(f"DISTANCE INTERVAL:{interval}")
+    if zero_level is not None:
+        lines.append(f"ZERO LEVEL:{zero_level}")
+    if channels is not None:
+        lines.append(f"CHANNELS:{channels}")
+    if extra_keys:
+        lines += ["SOIL VELOCITY:100", "SOMETHING NEW:abc"]
+    head = path.with_suffix(".IPRH" if path.suffix.isupper() else ".iprh")
+    head.write_bytes(b"\xef\xbb\xbf" + "\r\n".join(lines).encode("ascii") + b"\r\n")
+    return path
+
+
+def write_ids_dt(path, amplitudes, window_s=90e-9, spacing=0.05, processed=False,
+                 start_time_s=0.0, filters=(), blank_v0=False, count=None, tail=b"",
+                 odd_tag_at=None) -> Path:
+    """Write ``amplitudes`` (traces x 512, int16 values) as an IDS GeoRadar file: blocks of
+    1,028 bytes (tag of 4 bytes, payload of 1,024), the header blocks and then one block
+    tagged ``R`` per trace; ``processed`` gives the longer header of the survey software's
+    copies, with one ``FO`` block per name in ``filters``. ``count``: the trace count the H
+    block claims; ``tail``: bytes after the last block; ``odd_tag_at``: the trace whose block
+    gets another tag (the layout is described in ``readers.ids_dt``)."""
+    path = Path(path)
+    a = np.asarray(amplitudes)
+    n, ns = a.shape
+    assert ns == 512
+    numbers = "".join(f"{v:16.6E}" for v in (200.0, 1e8, window_s, window_s, 200.0, window_s,
+                                              spacing, spacing, spacing, 0.0087890625))
+
+    def block(tag, payload=b""):
+        return tag.ljust(4, b"\0") + payload.ljust(1024, b"\0")[:1024]
+
+    def text(value):
+        return block_text(f"{value:15.7E}")
+
+    def block_text(s):
+        return s.encode("ascii").ljust(1024, b" ")
+
+    suffix = "0" if processed else ""
+    v0 = struct.pack("<i", 1028) + (b"" if blank_v0 else numbers.encode("ascii"))
+    heads = [block(b"V0" + suffix.encode(), v0), block(b"FX" + suffix.encode(), text(0.0))]
+    heads.append(block(b"FC" + suffix.encode(), text(3.0517578e-4)))
+    heads.append(block(b"FT" + suffix.encode(), text(start_time_s)))
+    if processed:
+        heads += [block(b"FO0", block_text(" " + name)) for name in filters]
+    else:
+        heads += [block(b"GI", block_text("0")), block(b"AA", block_text("STREAM"))]
+    heads.append(block(b"AC1", struct.pack("<4i", 1, 1, 1, 1)))
+    ints = struct.pack("<11i", 1028, n if count is None else count, 512,
+                       n if count is None else count, 512, -1, 1, 1, -1, -1, 0)
+    heads.append(block(b"H00" if processed else b"H", ints + numbers.encode("ascii")))
+    with path.open("wb") as fh:
+        fh.write(b"".join(heads))
+        for i in range(n):
+            fh.write(block(b"X" if i == odd_tag_at else b"R", a[i].astype("<i2").tobytes()))
+        fh.write(tail)
+    return path

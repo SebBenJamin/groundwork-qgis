@@ -215,6 +215,8 @@ def _data_parts(path: Path, options: dict, folder: str) -> tuple[list, dict]:
     implied = []
     if path.suffix.lower() == ".dt1":
         implied.append(partner(path, ".hd"))
+    if path.suffix.lower() == ".iprb":
+        implied.append(partner(path, ".iprh"))
     if path.name.endswith("_xzv.txt"):
         implied.append(path.with_name(path.name[:-len("_xzv.txt")] + "_topography.txt"))
     for extra in implied:

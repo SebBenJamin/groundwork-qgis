@@ -457,3 +457,45 @@ def test_a_flex_nx_file_takes_velocity_and_time_zero_from_the_file(
     assert dlg.result() == 1, warnings_shown
     [d] = st.datasets(p.id)
     assert d.kind == "gpr_section" and d.reader == "gssi_nx" and d.name == "Scan 003 (NX15)"
+
+
+def test_an_impulseradar_channel_takes_time_zero_from_the_header_and_either_file(
+        qgis_app, make_dialog, project_store, tmp_path, warnings_shown):
+    from gpr_files import write_impulseradar
+    write_impulseradar(tmp_path / "Line_001_A03.iprb", _radargram(), 12.8, zero_level=10,
+                       interval=0.1)
+    st, prj = project_store
+    p = _profile(st)
+    dlg = make_dialog(st, p.id, project=prj)
+    dlg.set_files([tmp_path / "Line_001_A03.iprh"])        # the header stands for the pair
+    box = dlg.radar_box
+    assert dlg.format_combo.currentData() == "impulseradar" and box.isVisible()
+    assert dlg._file.lower().endswith("line_001_a03.iprb")
+    assert dlg.method_combo.currentData() == "gpr" and box.by_file.isChecked()
+    assert box.options()["time_zero"] == pytest.approx(10 * 0.2 * NS)    # stated by the file
+    _type(box.velocity_edit, "0,1")                        # the file states none
+    dlg.accept()
+    assert dlg.result() == 1, warnings_shown
+    [d] = st.datasets(p.id)
+    assert d.kind == "gpr_section" and d.reader == "impulseradar"
+    assert d.name == "Line_001_A03 (450MHz)"
+
+
+def test_an_ids_array_file_is_read_as_a_radargram_of_its_own(
+        qgis_app, make_dialog, project_store, tmp_path, warnings_shown):
+    from gpr_files import write_ids_dt
+    write_ids_dt(tmp_path / "LA030012.D00", _radargram(ns=512), processed=True,
+                 start_time_s=6.5e-9, filters=("Move start time",), spacing=0.1)
+    st, prj = project_store
+    p = _profile(st)
+    dlg = make_dialog(st, p.id, project=prj)
+    dlg.set_file(tmp_path / "LA030012.D00")
+    box = dlg.radar_box
+    assert dlg.format_combo.currentData() == "ids_dt" and box.isVisible()
+    assert dlg.method_combo.currentData() == "gpr" and box.by_file.isChecked()
+    assert box.options()["time_zero"] == pytest.approx(6.5 * NS)
+    _type(box.velocity_edit, "0,1")                        # the file states none
+    dlg.accept()
+    assert dlg.result() == 1, warnings_shown
+    [d] = st.datasets(p.id)
+    assert d.kind == "gpr_section" and d.reader == "ids_dt" and d.name == "LA030012"

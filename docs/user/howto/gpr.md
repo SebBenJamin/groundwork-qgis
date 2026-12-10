@@ -19,14 +19,16 @@ the mouse is the file's own number, with the trace, the time after time zero in 
 depth below the ground.
 
 - The data are never changed. The display options below change only the picture.
-- Groundwork reads three formats itself, without an extra library: GSSI `.DZT`, GSSI Flex
-  NX `.nx` and Sensors & Software pulseEKKO `.DT1` with its `.HD`. See [What is covered](#what-is-covered).
+- Groundwork reads these formats itself, without an extra library: GSSI `.DZT`, GSSI Flex
+  NX `.nx`, Sensors & Software pulseEKKO `.DT1` with its `.HD`, ImpulseRadar `.iprb` with its
+  `.iprh` and IDS GeoRadar `.dt` / `.d00`. A file of the last two is one channel of an array
+  and comes in as a radargram of its own. See [What is covered](#what-is-covered).
 - Radar exported as SEG-Y also loads, as a [reflection section](reflection-sections.md).
 
 ## Add a radargram
 
-**Groundwork → Add Data…** and choose the `.DZT` or `.nx` file, or the `.DT1` or `.HD` file
-of a pulseEKKO line. The dialog reads the header and shows the **Radargram** part; **Method** is
+**Groundwork → Add Data…** and choose the `.DZT`, `.nx`, `.dt` or `.d00` file, or the `.DT1` or
+`.HD` file of a pulseEKKO line, or the `.iprb` or `.iprh` file of an ImpulseRadar channel. The dialog reads the header and shows the **Radargram** part; **Method** is
 **GPR**. The line at the top of the part says what the file holds: traces, samples, the time
 window, the antenna, and the length from the distance wheel.
 
@@ -242,6 +244,8 @@ file and says why; it never guesses a layout.
 | GSSI `.DZT` | One channel, 8-, 16- or 32-bit samples; distance from the file's scans per metre, or a trace spacing for files recorded by time | Files with several channels, other sample sizes, a header without samples or time range, fewer than two whole scans |
 | GSSI Flex NX `.nx` | One channel, 32-bit samples; distance from the file's scans per metre; time zero and dielectric constant from the file | Files with several channels, other sample sizes, a file without time range or with a scan count that does not match its scans |
 | pulseEKKO `.DT1` + `.HD` | The pair of files with the same name (choose either); 2-byte samples; positions in metres; time zero from the header | A missing partner file, a header without traces, points or time window, other sample sizes, positions in other units |
+| ImpulseRadar `.iprb` + `.iprh` | The pair of files with the same name (choose either); one channel of an array as a radargram of its own; 16-bit samples; distance, antenna and time zero from the header | A missing partner file, a header without samples or time window, a data file whose size does not fit whole traces, other sample sizes |
+| IDS GeoRadar `.dt`, `.d00` | One channel of an array as a radargram of its own; 512 16-bit samples per trace; time window and distance from the file; a processed copy's start time as time zero | Files that are not in this layout, without a time window, with blocks among the traces that are not traces, fewer than two traces |
 
 Good to know:
 
