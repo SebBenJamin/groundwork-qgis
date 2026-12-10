@@ -21,7 +21,7 @@ import numpy as np
 
 from .. import readers
 from ..readers.errors import plain_error
-from ..readers.radar_info import GPS_CRS
+from ..readers.radar_info import GPS_CRS, array_place
 from ..core.channel_group import Channel, ChannelGroup, group_of
 from ..core.colors import ColorScale
 from ..core.context import ContextItems, borehole_key, is_column
@@ -969,6 +969,7 @@ class SectionDataProvider:
         #: remembered for stepping through channels holds only while it stands
         self._epoch = 0
         self._groups: dict[str, tuple] = {}     # profile id -> (epoch, channels, datasets)
+        self._numbers: dict[str, tuple] = {}    # dataset id -> (file, its channel number)
         self._drawn: tuple | None = None        # the panel's last snapshot (``snapshot_for``)
         self._stepped: set[str] = set()         # profiles whose channel changed since it
         self.on_change: list[Callable[[], None]] = []
@@ -1154,14 +1155,39 @@ class SectionDataProvider:
             return kept[1], kept[2]
         if datasets is None:
             datasets = self.store.datasets(profile_id)
-        group = group_of(datasets, self._channels.get(profile_id))
+        shown = self._channels.get(profile_id)
+        group = group_of(datasets, shown)
+        if group is not None:               # only an array's files are asked for their number
+            numbers = {d.id: self._channel_number(d) for d in datasets if is_radar_kind(d.kind)}
+            group = group_of(datasets, shown, numbers)
         by_id = {d.id: d for d in datasets}
         self._groups[profile_id] = (self._epoch, group, by_id)
         return group, by_id
 
+    def _channel_number(self, d: Dataset) -> int:
+        """The channel number ``d``'s file states (``radar_info.array_place``: an IDS file's
+        header, the end of an ImpulseRadar file's name), 0 when it states none (pulseEKKO, a
+        file that is no array channel) or cannot be read. Asked of the file once and kept:
+        the number is not stored with the dataset, so projects made before it was used have
+        it too. A file that is not there is asked again when it is."""
+        path = self.source_path(d) if d.source_path else ""
+        kept = self._numbers.get(d.id)
+        if kept is not None and kept[0] == path:
+            return kept[1]
+        if not path or not os.path.exists(path):
+            return 0
+        try:
+            place = array_place(d.reader, path)
+        except Exception:                       # a reader that fails otherwise: no number
+            place = None
+        number = max(int(place.channel), 0) if place is not None else 0
+        self._numbers[d.id] = (path, number)
+        return number
+
     def channels(self, profile_id: str) -> ChannelGroup | None:
-        """The channels of an array radar on ``profile_id`` (``core.channel_group``), from the
-        left of the line to the right, with the one shown; also while they are shown as
+        """The channels of an array radar on ``profile_id`` (``core.channel_group``), in the
+        order of the channel numbers their files state (from the left of the line to the
+        right where they state none), with the one shown; also while they are shown as
         separate layers. None when the profile's radargrams form no group."""
         return self._channel_info(profile_id)[0]
 

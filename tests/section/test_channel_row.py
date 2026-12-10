@@ -17,7 +17,7 @@ from groundwork_geophysics.section.layer_list import (CHANNELS_ROW, FIRST_CHANNE
                                                       PREVIOUS_CHANNEL_TIP, SEPARATE_TEXT,
                                                       LayerList, _ChannelRow, _LayerRow)
 from groundwork_geophysics.store.gpkg_store import ProjectStore
-from gpr_files import write_dzt
+from gpr_files import write_dzt, write_ids_dt, write_impulseradar, write_pulseekko
 
 NS = 1e-9
 #: dataset id -> how far the channel ran beside the line (m, + to the left); c3 on the line
@@ -677,3 +677,127 @@ def test_small_pictures_are_kept_beyond_four_and_big_ones_are_not(make_trace_lay
         display_render.preload(make_trace_layer(did=f"many{k}"))
     assert len(display_render._traces) == display_render._TRACE_CACHE_MOST
     display_render.clear_cache()
+
+
+# -- the channel numbers the files state ------------------------------------------------------
+def _numbered_store(tmp_path, write, reader, missing=()):
+    """A profile with five channels of an array whose files state their channel number:
+    channel 1 ran on the right (-0.24 m), channel 5 on the left, as the arrays seen do."""
+    from groundwork_geophysics import readers
+    store = ProjectStore.create(tmp_path / "p.gpkg", "EPSG:25832")
+    p, s = profile_from_stations("P1", "EPSG:25832", np.array([[0, 0, 500.0], [2.0, 0, 500.0]]))
+    store.save_profile(p)
+    store.save_station_set(s)
+    for k in range(1, 6):
+        offset = round(0.12 * (k - 3), 2)
+        path = write(tmp_path, k, offset)
+        mt, sha = file_fingerprint(path)
+        options = {"velocity": 1.0e8, "lateral_offset": offset}
+        store.save_dataset(Dataset(f"c{k}", p.id, s.id, "gpr_section", str(path), mt, sha,
+                                   reader, options, readers.read(path, reader=reader).provenance,
+                                   name=f"file {6 - k}"))       # the names say otherwise
+        if k in missing:
+            path.unlink()
+    return store, p
+
+
+def _ids(tmp_path, k, offset):
+    a = np.random.default_rng(k).integers(-300, 300, (40, 512)).astype(np.int16)
+    return write_ids_dt(tmp_path / f"LA0{k}0030.DT", a, channel=k, offset=offset)
+
+
+def _impulse(tmp_path, k, offset):
+    a = np.random.default_rng(k).integers(-300, 300, (40, 64)).astype(np.int16)
+    return write_impulseradar(tmp_path / f"Line_001_A0{k}.iprb", a, 64.0, channels=5,
+                              ch_x_offset=offset)
+
+
+@pytest.mark.parametrize("write, reader", [(_ids, "ids_dt"), (_impulse, "impulseradar")])
+def test_the_channels_follow_the_numbers_their_files_state(qgis_app, tmp_path, write, reader):
+    display_render.clear_cache()
+    store, p = _numbered_store(tmp_path, write, reader)
+    prov = SectionDataProvider(store)
+    group = prov.channel_group(p.id)
+    assert group.ids == ["c1", "c2", "c3", "c4", "c5"]  # not from the left: c5 is leftmost
+    assert [c.number for c in group.channels] == [1, 2, 3, 4, 5]
+    assert group.current.dataset_id == "c3"
+    assert prov.step_channel(p.id, 1) and prov.shown_channel(p.id).dataset_id == "c4"
+    assert prov.shown_channel(p.id).offset == 0.12
+    ll = LayerList()
+    ll.resize(280, 300)
+    ll.set_layers(prov, prov.layers(p.id))
+    row = ll._rows[CHANNELS_ROW]
+    assert row.position.text() == "Channel 4 of 5 · +0.12 m"
+    assert "Channel 4 as its file numbers it" in row.position.toolTip()
+    assert "0.12 m to the left of the line" in row.position.toolTip()
+    row.next_button.click()
+    assert row.position.text() == "Channel 5 of 5 · +0.24 m" and not row.next_button.isEnabled()
+    ll.deleteLater()
+
+
+def test_a_files_channel_number_is_asked_once(tmp_path, monkeypatch):
+    from groundwork_geophysics.section import data
+    store, p = _numbered_store(tmp_path, _ids, "ids_dt")
+    asked = []
+    real = data.array_place
+    monkeypatch.setattr(data, "array_place", lambda r, f: asked.append(f) or real(r, f))
+    prov = SectionDataProvider(store)
+    assert prov.channel_group(p.id).numbered and len(asked) == 5
+    prov.layers(p.id)
+    prov.step_channel(p.id, 1)
+    prov.notify_changed()
+    prov.layers(p.id)
+    assert prov.channel_group(p.id).numbered and len(asked) == 5
+
+
+def test_a_missing_file_leaves_the_order_from_left_to_right_until_it_is_back(tmp_path):
+    store, p = _numbered_store(tmp_path, _ids, "ids_dt", missing=(2,))
+    prov = SectionDataProvider(store)
+    group = prov.channels(p.id)
+    assert group.ids == ["c5", "c4", "c3", "c2", "c1"] and not group.numbered
+    _ids(tmp_path, 2, -0.12)
+    prov.notify_changed()
+    assert prov.channels(p.id).ids == ["c1", "c2", "c3", "c4", "c5"]
+
+
+def test_files_of_a_reader_that_fails_are_no_reason_to_fail(tmp_path, monkeypatch):
+    from groundwork_geophysics.section import data
+    store, p = _numbered_store(tmp_path, _ids, "ids_dt")
+
+    def broken(reader, path):
+        raise RuntimeError("no")
+    monkeypatch.setattr(data, "array_place", broken)
+    assert SectionDataProvider(store).channels(p.id).ids == ["c5", "c4", "c3", "c2", "c1"]
+
+
+def test_combinations_without_channel_numbers_keep_the_count_from_the_left(qgis_app, tmp_path):
+    """A pulseEKKO array states no channel numbers and has combinations at the same place:
+    each stays a channel of its own, from the left to the right, by name where they share a
+    place."""
+    from groundwork_geophysics import readers
+    display_render.clear_cache()
+    store = ProjectStore.create(tmp_path / "p.gpkg", "EPSG:25832")
+    p, s = profile_from_stations("P1", "EPSG:25832", np.array([[0, 0, 500.0], [2.0, 0, 500.0]]))
+    store.save_profile(p)
+    store.save_station_set(s)
+    places = {"a": (0.2, 0.4), "b": (0.4, 0.2), "c": (-0.2, -0.4), "d": (-0.4, -0.2)}
+    for k, (did, (rx, tx)) in enumerate(places.items()):
+        a = np.random.default_rng(k).normal(0, 100, (20, 64)).astype(np.float32)
+        path = write_pulseekko(tmp_path / f"line{k}.dt1", a, 64.0, bytes_per_point=4,
+                               rx_x=rx, tx_x=tx, time_of_day=3600.0)
+        mt, sha = file_fingerprint(path)
+        offset = -(rx + tx) / 2
+        store.save_dataset(Dataset(did, p.id, s.id, "gpr_section", str(path), mt, sha,
+                                   "pulseekko", {"lateral_offset": offset},
+                                   readers.read(path, reader="pulseekko").provenance,
+                                   name=f"line{k}"))
+    prov = SectionDataProvider(store)
+    group = prov.channel_group(p.id)
+    assert group.ids == ["c", "d", "a", "b"] and not group.numbered
+    ll = LayerList()
+    ll.resize(280, 300)
+    ll.set_layers(prov, prov.layers(p.id))
+    row = ll._rows[CHANNELS_ROW]
+    assert row.position.text() == "1 of 4 · +0.30 m"
+    assert "the files state no channel numbers" in row.position.toolTip()
+    ll.deleteLater()

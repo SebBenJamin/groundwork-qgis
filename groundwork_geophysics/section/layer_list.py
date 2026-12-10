@@ -88,11 +88,17 @@ PREVIOUS_CHANNEL_TIP = "Previous channel (Shift+Page Up)"
 NEXT_CHANNEL_TIP = "Next channel (Shift+Page Down)"
 FIRST_CHANNEL_TIP = "This is the first channel of this pass"
 LAST_CHANNEL_TIP = "This is the last channel of this pass"
+#: the files state no channel numbers: the place among the channels from left to right
 CHANNEL_POSITION = "{i} of {n} · {offset} m"
-CHANNEL_POSITION_TIP = ("Channel {i} of {n}, counted from the left of the line; it ran "
-                        "{beside}.\nStep through the channels with the arrows, the mouse wheel "
-                        "over this row, or Shift+Page Up and Shift+Page Down. The view and "
-                        "the display stay.")
+#: the files number the channels 1 to n / with a gap (a channel's file is not in the project)
+CHANNEL_NUMBER = "Channel {number} of {n} · {offset} m"
+CHANNEL_NUMBER_ALONE = "Channel {number} · {offset} m"
+CHANNEL_STEP_TIP = ("Step through the channels with the arrows, the mouse wheel over this "
+                    "row, or Shift+Page Up and Shift+Page Down. The view and the display stay.")
+CHANNEL_POSITION_TIP = ("Channel {i} of {n}, counted from the left of the line (the files "
+                        "state no channel numbers); it ran {beside}.\n" + CHANNEL_STEP_TIP)
+CHANNEL_NUMBER_TIP = ("Channel {number} as its file numbers it, {i} of {n} on this profile; "
+                      "it ran {beside}.\n" + CHANNEL_STEP_TIP)
 CHANNEL_ON_LINE = "on the line"
 CHANNEL_LEFT = "{d} m to the left of the line"
 CHANNEL_RIGHT = "{d} m to the right of the line"
@@ -183,10 +189,20 @@ def offset_text(offset: float) -> str:
 
 
 def channel_position_text(group) -> str:
-    """"4 of 7 · 0.00 m": which channel of its pass a group shows and how far it ran beside
-    the line."""
-    return CHANNEL_POSITION.format(i=group.shown + 1, n=len(group.channels),
-                                   offset=offset_text(group.current.offset))
+    """"Channel 4 of 7 · 0.00 m": which channel of its pass a group shows, by the number its
+    file states, and how far it ran beside the line; "Channel 4 · 0.00 m" when the numbers
+    have a gap, "4 of 7 · 0.00 m" (the place from left to right) when the files state none."""
+    text = (CHANNEL_NUMBER if group.complete else CHANNEL_NUMBER_ALONE if group.numbered
+            else CHANNEL_POSITION)
+    return text.format(i=group.shown + 1, n=len(group.channels), number=group.current.number,
+                       offset=offset_text(group.current.offset))
+
+
+def channel_position_tip(group) -> str:
+    """The tooltip of the position text: where the count comes from, and how to step."""
+    text = CHANNEL_NUMBER_TIP if group.numbered else CHANNEL_POSITION_TIP
+    return text.format(i=group.shown + 1, n=len(group.channels), number=group.current.number,
+                       beside=_beside_text(group.current.offset))
 
 
 def _beside_text(offset: float) -> str:
@@ -499,9 +515,7 @@ class _ChannelRow(_LayerRow):
         if self.position.minimumWidth() != widest + 4:
             self.position.setFixedWidth(widest + 4)
         self.position.setText(channel_position_text(group))
-        self.position.setToolTip(CHANNEL_POSITION_TIP.format(
-            i=group.shown + 1, n=len(group.channels),
-            beside=_beside_text(group.current.offset)))
+        self.position.setToolTip(channel_position_tip(group))
         for button, step, tip, end in (
                 (self.previous_button, -1, PREVIOUS_CHANNEL_TIP, FIRST_CHANNEL_TIP),
                 (self.next_button, 1, NEXT_CHANNEL_TIP, LAST_CHANNEL_TIP)):

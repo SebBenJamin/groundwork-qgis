@@ -328,9 +328,11 @@ profile their name points to, with the header's offsets in **Beside line**.
 
 A profile with the channels of a pass shows **one channel at a time**. In **Layers** the
 channels share one row: the tick and the name of the channel shown, the opacity and the look
-as on any row, and under them where the channel stands in its pass, such as *4 of 7 · 0.00 m*
-(counted from the left of the line to the right; the distance is how far the channel ran
-beside the line, + to the left).
+as on any row, and under them which channel it is, such as *Channel 4 of 7 · 0.00 m*. The
+channels are counted as their files number them (IDS GeoRadar and ImpulseRadar), so *Channel
+1* is the file's channel 1, whichever side of the line it ran on; the distance is how far the
+channel ran beside the line, + to the left. Where the files state no channel numbers
+(pulseEKKO arrays), the text reads *4 of 7* and counts from the left of the line to the right.
 
 Step to the next or the previous channel with
 
@@ -385,7 +387,7 @@ A slice is a picture made from the radargrams, not data. The radargrams are not 
 
 | Part | What you choose |
 |---|---|
-| Profiles | Whose radargrams go into the slice. The line below counts them |
+| Profiles | Whose radargrams go into the slice. **Select All** and **Deselect All** tick or untick every profile at once; the count beside them says how many are ticked |
 | Time Window | **From** and **To** in ns after time zero. When all radargrams have the same velocity, the line below gives the window as depth. **Number of slices** above 1 makes that many slices of the same thickness one after the other, each a layer of its own |
 | Grid | **Cell size**: all traces that fall into a cell are averaged; not below 1 cm. **Fill gaps up to**: empty cells this close to a cell with traces take the mean of their neighbours, so the strips between lines or channels close; 0 leaves them empty |
 | Picture | Three steps that only change the picture, all on at the start (below) |

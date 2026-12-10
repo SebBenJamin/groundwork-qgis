@@ -1,5 +1,6 @@
 """The channels of an array radar on one profile: when the radargrams form a group, the order
-of its channels, the one shown first, and stepping that stops at the ends of the pass."""
+of its channels (the files' channel numbers, else from left to right), the one shown first,
+and stepping that stops at the ends of the pass."""
 from dataclasses import dataclass, field
 
 from groundwork_geophysics.core.channel_group import (channels_of, default_index, group_of,
@@ -24,7 +25,7 @@ def _array():
             D("c4", "LA04", 0.12), D("c5", "LA05", 0.24)]
 
 
-def test_channels_run_from_the_left_of_the_line_to_the_right():
+def test_channels_without_numbers_run_from_the_left_of_the_line_to_the_right():
     channels = channels_of(_array())
     assert [c.dataset_id for c in channels] == ["c5", "c4", "c3", "c2", "c1"]
     assert [c.offset for c in channels] == [0.24, 0.12, 0.0, -0.12, -0.24]
@@ -84,3 +85,49 @@ def test_stepping_stops_at_the_first_and_the_last_channel():
     assert middle.showing("nothing") is middle
     assert middle.index_of("c2") == 3 and middle.index_of("m") is None
     assert middle.ids == ["c5", "c4", "c3", "c2", "c1"]
+
+
+# -- the channel numbers the files state ------------------------------------------------------
+NUMBERS = {"c1": 1, "c2": 2, "c3": 3, "c4": 4, "c5": 5}
+
+
+def test_channels_stand_in_the_order_of_their_files_numbers():
+    channels = channels_of(_array(), NUMBERS)           # channel 1 ran on the right here
+    assert [c.dataset_id for c in channels] == ["c1", "c2", "c3", "c4", "c5"]
+    assert [c.number for c in channels] == [1, 2, 3, 4, 5]
+    group = group_of(_array(), None, NUMBERS)
+    assert group.numbered and group.complete
+    assert group.current.dataset_id == "c3"             # still the one closest to the line
+    assert group.stepped(1).dataset_id == "c4" and group.stepped(-1).dataset_id == "c2"
+    # the numbers decide, not the names and not the side
+    turned = {"c1": 5, "c2": 4, "c3": 3, "c4": 2, "c5": 1}
+    assert group_of(_array(), None, turned).ids == ["c5", "c4", "c3", "c2", "c1"]
+
+
+def test_numbers_with_a_gap_still_give_the_order_but_no_count():
+    datasets = [d for d in _array() if d.id != "c2"]
+    group = group_of(datasets, None, NUMBERS)
+    assert group.ids == ["c1", "c3", "c4", "c5"]
+    assert group.numbered and not group.complete
+
+
+def test_a_file_without_a_number_leaves_the_order_from_left_to_right():
+    for numbers in (None, {}, {**NUMBERS, "c4": 0}, {k: v for k, v in NUMBERS.items() if k != "c1"},
+                    {**NUMBERS, "c2": None}):
+        group = group_of(_array(), None, numbers)
+        assert group.ids == ["c5", "c4", "c3", "c2", "c1"]
+        assert not group.numbered and not group.complete
+
+
+def test_two_files_with_the_same_number_leave_the_order_from_left_to_right():
+    group = group_of(_array(), None, {**NUMBERS, "c5": 1})
+    assert group.ids == ["c5", "c4", "c3", "c2", "c1"] and not group.numbered
+
+
+def test_combinations_at_the_same_place_stay_separate_in_a_stable_order():
+    # an array whose files state no channel number, two combinations at each place
+    datasets = [D("a", "line ch1 sq2", 0.3), D("b", "line ch2 sq1", 0.3),
+                D("c", "line ch3 sq4", -0.3), D("d", "line ch4 sq3", -0.3)]
+    for order in (datasets, datasets[::-1]):
+        group = group_of(order, None, {d.id: 0 for d in datasets})
+        assert group.ids == ["a", "b", "c", "d"] and not group.numbered

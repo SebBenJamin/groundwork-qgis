@@ -14,8 +14,8 @@ from qgis.core import QgsProject
 from qgis.gui import QgsCollapsibleGroupBox, QgsDoubleSpinBox, QgsSpinBox
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QGridLayout, QGroupBox,
-                                 QLabel, QListWidget, QListWidgetItem, QScrollArea,
-                                 QSizePolicy, QVBoxLayout, QWidget)
+                                 QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+                                 QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from ..core.numbers import fmt_count, fmt_trim
 from ..section.time_slices import (DEWOW_PERIODS, RadarProfile, SliceOptions, radar_profiles,
@@ -37,6 +37,8 @@ MAX_SLICES = 50
 DEFAULT_WINDOW = (10.0, 20.0)
 AUTOMATIC = "Automatic"
 NO_PROFILE = "Tick at least one profile."
+SELECT_ALL_TIP = "Tick every profile"
+DESELECT_ALL_TIP = "Untick every profile, to tick only the few that are wanted"
 NO_THICKNESS = "To must be later than From."
 DEWOW_TIP = ("The slow drift of each trace is taken off as a running mean over this time. "
              f"{AUTOMATIC}: {fmt_trim(DEWOW_PERIODS, 1)} periods of each radargram's antenna "
@@ -198,13 +200,39 @@ class TimeSlicesDialog(QDialog):
         row = max(16, self.profile_list.sizeHintForRow(0))
         frame = 2 * self.profile_list.frameWidth() + 4
         self.profile_list.setMinimumHeight(2 * row + frame)
-        self.profile_list.setMaximumHeight(max(2, min(6, len(self.profiles))) * row + frame)
+        self.profile_list.setMaximumHeight(max(2, min(8, len(self.profiles))) * row + frame)
         self.profile_list.itemChanged.connect(self._sync)
         self.count_label = QLabel()
         self.count_label.setObjectName("slice_count")
+        self.select_all = QPushButton("Select All")
+        self.select_all.setObjectName("slice_select_all")
+        self.select_all.setToolTip(SELECT_ALL_TIP)
+        self.select_all.clicked.connect(lambda: self._tick_all(True))
+        self.deselect_all = QPushButton("Deselect All")
+        self.deselect_all.setObjectName("slice_deselect_all")
+        self.deselect_all.setToolTip(DESELECT_ALL_TIP)
+        self.deselect_all.clicked.connect(lambda: self._tick_all(False))
+        ticks = QHBoxLayout()
+        ticks.addWidget(self.select_all)
+        ticks.addWidget(self.deselect_all)
+        ticks.addStretch(1)
+        ticks.addWidget(self.count_label)
         box.addWidget(self.profile_list, 1)
-        box.addWidget(self.count_label)
+        box.addLayout(ticks)
         return group
+
+    def _tick_all(self, on: bool) -> None:
+        """Tick or untick every profile at once (the texts are brought up to date once, not
+        for each profile)."""
+        state = Qt.CheckState.Checked if on else Qt.CheckState.Unchecked
+        self.profile_list.blockSignals(True)
+        try:
+            for i in range(self.profile_list.count()):
+                self.profile_list.item(i).setCheckState(state)
+        finally:
+            self.profile_list.blockSignals(False)
+        self.profile_list.viewport().update()
+        self._sync()
 
     def _window_group(self, saved: SliceSettings) -> QGroupBox:
         group = QGroupBox("Time Window")
@@ -250,6 +278,7 @@ class TimeSlicesDialog(QDialog):
         self.fill_spin.setObjectName("slice_fill")
         self.fill_spin.setRange(0, 50)
         self.fill_spin.setSuffix(" cells")
+        self.fill_spin.setMinimumWidth(self.fill_spin.fontMetrics().horizontalAdvance("50 cells") + 60)
         self.fill_spin.setSpecialValueText("Off")
         self.fill_spin.setClearValue(DEFAULT_FILL)
         self.fill_spin.setValue(saved.fill)

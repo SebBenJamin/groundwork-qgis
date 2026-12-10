@@ -278,6 +278,55 @@ def test_ok_waits_for_a_profile_and_a_window(world):
     dialog.deleteLater()
 
 
+def test_select_all_and_deselect_all_tick_every_profile_at_once(world, monkeypatch):
+    from qgis.PyQt.QtCore import Qt
+
+    from groundwork_geophysics.ui.time_slices_dialog import NO_PROFILE, TimeSlicesDialog
+    store, provider, project, a, b = world
+    dialog = TimeSlicesDialog(store, provider, project)
+    assert (dialog.select_all.text(), dialog.deselect_all.text()) == ("Select All",
+                                                                      "Deselect All")
+    assert dialog.select_all.toolTip() and dialog.deselect_all.toolTip()
+    synced = []
+    real = dialog._sync
+    monkeypatch.setattr(dialog, "_sync", lambda *args: synced.append(1) or real(*args))
+    dialog.deselect_all.click()
+    assert dialog.profile_ids() == [] and synced == [1]     # once, not once per profile
+    assert dialog.count_label.text() == "0 profiles, 0 radargrams"
+    assert not dialog.ok_button.isEnabled() and dialog.ok_button.toolTip() == NO_PROFILE
+    assert dialog.problem.text() == NO_PROFILE
+    dialog.profile_list.item(1).setCheckState(Qt.CheckState.Checked)
+    assert dialog.profile_ids() == [b.id] and dialog.ok_button.isEnabled()
+    dialog.select_all.click()
+    assert dialog.profile_ids() == [a.id, b.id] and dialog.ok_button.isEnabled()
+    assert dialog.count_label.text() == "2 profiles, 3 radargrams"
+    assert dialog.settings().unticked == []
+    dialog.deleteLater()
+
+
+def test_a_long_list_of_profiles_scrolls_and_keeps_the_dialog_small(world, monkeypatch):
+    import time as clock
+
+    from groundwork_geophysics.section.time_slices import RadarProfile
+    from groundwork_geophysics.ui import time_slices_dialog as tsd
+    store, provider, project, a, b = world
+    one = tsd.radar_profiles(store)[0]
+    many = [RadarProfile(**{**one.__dict__, "id": f"p{i}", "name": f"LA{i:04d}"})
+            for i in range(133)]
+    monkeypatch.setattr(tsd, "radar_profiles", lambda _store: many)
+    dialog = tsd.TimeSlicesDialog(store, provider, project)
+    dialog.show()
+    assert dialog.height() <= 580 and dialog.profile_list.count() == 133
+    assert dialog.profile_list.verticalScrollBar().maximum() > 0       # it scrolls
+    start = clock.perf_counter()
+    dialog.deselect_all.click()
+    dialog.select_all.click()
+    assert clock.perf_counter() - start < 0.5
+    assert len(dialog.profile_ids()) == 133
+    dialog.close()
+    dialog.deleteLater()
+
+
 def test_the_dialog_remembers_its_last_choice_in_the_project(world):
     from qgis.PyQt.QtCore import Qt
 
