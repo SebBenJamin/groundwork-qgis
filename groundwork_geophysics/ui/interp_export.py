@@ -1,7 +1,8 @@
 """Export interpretation features' 3D pieces to a GeoPackage or a DXF file (OGR).
 
-The geometry comes from the section-space truth (``to_3d`` over the profile's chainage),
-so any version can be exported, frozen ones included.
+The geometry comes from the section-space truth (``to_3d`` over the profile's chainage, or
+for a piece drawn on a channel of an array radar over where that channel ran), so any version
+can be exported, frozen ones included.
 """
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import os
 
 from osgeo import ogr, osr
 
+from ..core.interpretation import place_of
 from ..store.interp_store import _geom3d
 
 GPKG_LAYERS = {"line": ("lines_3d", ogr.wkbLineString25D),
@@ -17,7 +19,7 @@ GPKG_LAYERS = {"line": ("lines_3d", ogr.wkbLineString25D),
 FIELDS = ("feature_id", "name", "type", "confidence", "note", "profile_id", "version")
 
 
-def _rows(store, version_id: str, feature_ids, held_back=frozenset()):
+def _rows(store, version_id: str, feature_ids, held_back=frozenset(), places=None):
     feats = {f.id: f for f in store.features(version_id)}
     chainages = {p.id: p.chainage for p in store.profiles()}
     for p in store.pieces(version_id):
@@ -25,10 +27,9 @@ def _rows(store, version_id: str, feature_ids, held_back=frozenset()):
             continue
         if p.profile_id in held_back:
             continue
-        ch = chainages.get(p.profile_id)
-        if ch is None:
+        if p.profile_id not in chainages:
             continue
-        yield p, feats.get(p.feature_id), _geom3d(p, ch)
+        yield p, feats.get(p.feature_id), _geom3d(p, place_of(p, chainages, places))
 
 
 def _values(p, feat, version_name: str) -> dict:
@@ -76,10 +77,12 @@ def held_back_lines(store, version_id: str, feature_ids: set[str] | None,
 
 
 def export_pieces(store, version_id: str, feature_ids: set[str] | None, path: str,
-                  held_back=frozenset()) -> int:
+                  held_back=frozenset(), places=None) -> int:
     """Write the pieces of ``feature_ids`` (all when None) of ``version_id`` to ``path``
     (.gpkg or .dxf, overwritten), leaving out those on the profiles in ``held_back`` (no
-    heights yet); returns the number of pieces written."""
+    heights yet); returns the number of pieces written. ``places`` (channel dataset id ->
+    where it ran, ``SectionDataProvider.channel_places``) puts the pieces drawn on a channel
+    of an array radar beside the line, where that channel ran."""
     ext = os.path.splitext(path)[1].lower()
     if ext not in (".gpkg", ".dxf"):
         raise ValueError(f"export to .gpkg or .dxf, not {ext or 'no extension'}")
@@ -87,7 +90,7 @@ def export_pieces(store, version_id: str, feature_ids: set[str] | None, path: st
         raise ValueError("that is the project's Groundwork GeoPackage; choose another file")
     version = next((v for v in store.versions() if v.id == version_id), None)
     version_name = version.name if version is not None else ""
-    rows = list(_rows(store, version_id, feature_ids, held_back))
+    rows = list(_rows(store, version_id, feature_ids, held_back, places))
     driver = ogr.GetDriverByName("GPKG" if ext == ".gpkg" else "DXF")
     if os.path.exists(path):
         driver.DeleteDataSource(path)

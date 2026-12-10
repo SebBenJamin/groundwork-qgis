@@ -427,6 +427,8 @@ class SectionDock(QDockWidget):
                 self.provider.on_change.remove(self._on_provider_changed)
             if self._on_channel in self.provider.on_channel:
                 self.provider.on_channel.remove(self._on_channel)
+            if self._reload_interp_layers in self.provider.on_interp_rebuilt:
+                self.provider.on_interp_rebuilt.remove(self._reload_interp_layers)
         clear_sources(self.canvas)
         self._refresh_timer.stop()
         self._channel_timer.stop()
@@ -440,6 +442,7 @@ class SectionDock(QDockWidget):
             self._source = source if source is not None else _registered_source_for(provider)
             provider.on_change.append(self._on_provider_changed)
             provider.on_channel.append(self._on_channel)
+            provider.on_interp_rebuilt.append(self._reload_interp_layers)
             if self._source is not None:
                 self.canvas.setSources([self._source])
         self._fill_combo()
@@ -772,6 +775,8 @@ class SectionDock(QDockWidget):
     def _reload_interp_layers(self) -> None:
         """The map's interpretation layers read the rebuilt derived tables again."""
         from ..ui.interp_layers import reload_interp_layers
+        if sip.isdeleted(self) or self.provider is None:
+            return
         store = self.provider.store
         if store.has_interpretation():
             reload_interp_layers(store, QgsProject.instance())

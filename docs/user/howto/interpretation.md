@@ -175,6 +175,7 @@ Limits:
 ## Details on a click
 
 With **Pan**, click a piece for all its attributes, including [your own fields](#your-own-fields).
+A piece drawn on a channel of an array radar also says which, such as *Drawn on: Channel 4*.
 Where a borehole column lies under it too, the details offer **Open in borehole viewer**.
 
 ## On the map and in 3D
@@ -189,6 +190,10 @@ The project's Groundwork group gets a group **Interpretation** with:
 
 The 3D and footprint layers are made from what you draw and are rebuilt after every change:
 edit on the section, not in these layers.
+
+A piece drawn on a channel of an array radar lies beside the profile line, where that channel
+ran, and is paler in the section while another channel is shown; see
+[Interpreting on a channel](gpr.md#interpreting-on-a-channel).
 
 ### Style
 

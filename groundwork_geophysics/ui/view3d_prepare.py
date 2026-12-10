@@ -86,10 +86,10 @@ def _pending_pictures(store, provider, project, choice, topos: dict) -> list[Job
         if path.exists() and path.with_suffix(".glb").exists():
             continue
         if interp is not None:
-            pieces, features, symbols = interp
+            pieces, features, symbols = interp[:3]
             symbols = {k: ((v[0].clone(), v[1]) if isinstance(v, tuple) else v.clone())
                        for k, v in symbols.items()}
-            interp = (list(pieces), dict(features), symbols)
+            interp = (list(pieces), dict(features), symbols, *interp[3:])
         copies = [replace(la, style=replace(la.style)) for la in layers]
         mine = replace(profile, xy=profile.xy.copy(), metadata=dict(profile.metadata))
         jobs.append(Job3D("picture", path, profile.name, store.crs_authid, mine, None, None,

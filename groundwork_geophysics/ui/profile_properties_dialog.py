@@ -357,8 +357,7 @@ class ProfilePropertiesDialog(QDialog):
         if self.dock is not None and store.has_interpretation():
             self.dock.interp.changed()                # rebuilds the current version's layers
         elif store.has_interpretation():
-            store.rebuild_derived(store.current_version().id,
-                                  {p.id: p.chainage for p in store.profiles()})
+            self.provider.rebuild_interpretation()
         if store.has_field_notes():
             after_change(store, None, self.project)   # rebuilds the notes' map geometry
 

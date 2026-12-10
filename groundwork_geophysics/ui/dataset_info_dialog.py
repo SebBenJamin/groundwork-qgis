@@ -139,6 +139,9 @@ class DatasetInfoDialog(QDialog):
                             if d.id == dataset_id)
         #: True after OK saved new vertical settings (the section moved or is read again)
         self.moved = False
+        #: the radargram's distance beside the line was changed (OK): what was drawn on this
+        #: channel follows on the map
+        self.beside_changed = False
         self.segy_box = self.radar_box = self.traces_label = self.text_button = None
         self._text = ""
         self._time_zero_shown = None                # a radargram's time zero when not stored
@@ -357,6 +360,7 @@ class DatasetInfoDialog(QDialog):
             if self._time_zero_shown is not None:   # shown, not stored: no move by itself
                 old["time_zero"] = self._time_zero_shown
             moves = _hanging(options) != _hanging(old)
+            self.beside_changed = _beside(options) != _beside(old)
             if moves and self._drawings_here() and not self._apply_move():
                 return                          # nothing saved; the dialog stays open
             if moves:

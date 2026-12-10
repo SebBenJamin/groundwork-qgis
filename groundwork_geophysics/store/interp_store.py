@@ -5,6 +5,9 @@ opening (no schema bump). ``interp_versions`` holds exactly one unfrozen "Curren
 frozen versions are read-only copies. ``interp_features`` may carry fields the user added in
 QGIS; they are read into ``InterpFeature.extra`` and carried through copies and derived layers.
 The derived tables (3D pieces, footprints) are rebuilt from the pieces, never edited.
+``interp_pieces.channel_dataset`` (the channel of an array radar a piece was drawn on) came
+later: a store without the column reads every piece as belonging to no channel, and gets the
+column, empty, when the interpretation is next drawn on (``ensure_interpretation``).
 """
 from __future__ import annotations
 
@@ -15,7 +18,7 @@ import numpy as np
 from osgeo import ogr
 
 from ..core.interpretation import (InterpFeature, InterpPiece, InterpVersion, footprint, new_id,
-                                   normalise, to_3d)
+                                   normalise, place_of, to_3d)
 
 _S, _I = ogr.OFTString, ogr.OFTInteger
 VERSION_FIELDS = [("id", _S), ("name", _S), ("frozen", _I), ("created", _S), ("note", _S)]
@@ -25,6 +28,8 @@ FEATURE_FIELDS = [("id", _S), ("version_id", _S), ("type", _S), ("name", _S),
 PIECE_FIELDS = [("id", _S), ("version_id", _S), ("feature_id", _S), ("profile_id", _S),
                 ("kind", _S), ("axis", _S), ("vertices", _S), ("based_on_dataset", _S),
                 ("based_on_version", _S), ("created", _S), ("modified", _S)]
+#: columns of ``interp_pieces`` that a store made earlier may lack (read as "" then)
+PIECE_LATER = [("channel_dataset", _S)]
 DERIVED = {"interp_lines_3d": ogr.wkbLineString25D, "interp_polygons_3d": ogr.wkbPolygon25D,
            "interp_points_3d": ogr.wkbPoint25D, "interp_footprints": ogr.wkbLineString}
 DERIVED_KEYS = [("piece_id", _S), ("feature_id", _S), ("profile_id", _S), ("version_id", _S)]
@@ -63,6 +68,10 @@ class InterpStoreMixin:
                                  ("interp_pieces", PIECE_FIELDS)):
                 if ds.GetLayerByName(name) is None:
                     _make_layer(ds, name, fields)
+            pieces = ds.GetLayerByName("interp_pieces")
+            for name, kind in PIECE_LATER:      # a new, empty column: no row is touched
+                if pieces.GetLayerDefn().GetFieldIndex(name) < 0:
+                    pieces.CreateField(ogr.FieldDefn(name, kind))
             srs = _srs(self.crs_authid)
             for name, geom in DERIVED.items():
                 if ds.GetLayerByName(name) is None:
@@ -131,6 +140,9 @@ class InterpStoreMixin:
     @staticmethod
     def _piece_from(f) -> InterpPiece:
         kw = {n: (f[n] or "") for n, _ in PIECE_FIELDS if n != "vertices"}
+        defn = f.GetDefnRef()
+        for n, _ in PIECE_LATER:
+            kw[n] = (f[n] or "") if defn.GetFieldIndex(n) >= 0 else ""
         return InterpPiece(**kw, vertices=[tuple(v) for v in json.loads(f["vertices"] or "[]")])
 
     def pieces(self, version_id: str, profile_id: str | None = None) -> list[InterpPiece]:
@@ -147,6 +159,10 @@ class InterpStoreMixin:
         for n, _ in PIECE_FIELDS:
             f[n] = (json.dumps([[float(s), float(z)] for s, z in p.vertices])
                     if n == "vertices" else (getattr(p, n) or ""))
+        defn = lyr.GetLayerDefn()
+        for n, _ in PIECE_LATER:                # a store without the column keeps none
+            if defn.GetFieldIndex(n) >= 0:
+                f[n] = getattr(p, n) or ""
         lyr.CreateFeature(f)
 
     def save_piece(self, piece: InterpPiece) -> InterpPiece:
@@ -401,7 +417,12 @@ class InterpStoreMixin:
                            if f["type"]}, key=str.lower)
 
     # -- derived layers ----------------------------------------------------------------------
-    def rebuild_derived(self, version_id: str, chainage_by_profile: dict) -> None:
+    def rebuild_derived(self, version_id: str, chainage_by_profile: dict,
+                        places: dict | None = None) -> None:
+        """Write the map and 3D shapes of ``version_id``'s pieces anew: each along its
+        profile's line (``chainage_by_profile``), or, for a piece drawn on a channel of an
+        array radar that ``places`` knows (channel dataset id -> where it ran,
+        ``core.channel_place``), beside the line where that channel ran."""
         feats = {f.id: f for f in self.features(version_id)}
         pieces = self.pieces(version_id)
         with self._ds(write=True) as ds:
@@ -418,7 +439,9 @@ class InterpStoreMixin:
                 for name in DERIVED:
                     ds.ExecuteSQL(f"DELETE FROM {name}")
                 for p in pieces:
-                    ch = chainage_by_profile.get(p.profile_id)
+                    if p.profile_id not in chainage_by_profile:
+                        continue
+                    ch = place_of(p, chainage_by_profile, places)
                     if ch is None:
                         continue
                     target = {"line": "interp_lines_3d", "polygon": "interp_polygons_3d",

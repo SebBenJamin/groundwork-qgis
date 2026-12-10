@@ -364,7 +364,8 @@ class InterpController(QObject):
         # the derived (map/3D) layers always hold the current version; bound to this store
         self._sync = InterpSync(store, QgsProject.instance(), prov.notify_redraw,
                                 version_id=lambda: store.current_version().id,
-                                chainages=lambda: {p.id: p.chainage for p in store.profiles()})
+                                chainages=lambda: {p.id: p.chainage for p in store.profiles()},
+                                places=prov.channel_places)
 
     def _profile_changed(self, *_args) -> None:
         self._targets = None
@@ -423,9 +424,11 @@ class InterpController(QObject):
             version = store.current_version()
             dataset, dversion = self._based_on(profile_id)
             points = clamp_to_surface(points, self.surface())
-            piece = normalise(InterpPiece(new_id(), version.id, "", profile_id, kind, points,
-                                          based_on_dataset=dataset,
-                                          based_on_version=dversion))
+            # drawn on a channel of an array radar, the piece belongs to that channel
+            piece = normalise(InterpPiece(
+                new_id(), version.id, "", profile_id, kind, points, based_on_dataset=dataset,
+                based_on_version=dversion,
+                channel_dataset=self.dock.provider.drawing_channel(profile_id)))
             names = self._names_on_profile(store, version.id, profile_id)
             types = type_suggestions(store.used_types())
         except (*STORE_ERRORS, KeyError) as exc:
@@ -459,7 +462,7 @@ class InterpController(QObject):
         project = QgsProject.instance()
         add_interp_layers(store, project)
         self.ensure_sync()
-        store.rebuild_derived(store.current_version().id, self.chainages())
+        self.dock.provider.rebuild_interpretation(store.current_version().id)
         reload_interp_layers(store, project)
         self.dock.provider.notify_redraw()
 
@@ -914,7 +917,8 @@ class InterpController(QObject):
                 self.dock._reload_interp_layers()
             # a profile without heights is held back: its pieces have no real elevations
             held = {p.id for p in prov.store.profiles() if prov.is_local(p.id)}
-            n = export_pieces(prov.store, version, ids, path, held_back=held)
+            n = export_pieces(prov.store, version, ids, path, held_back=held,
+                              places=prov.channel_places(version))
         except (OSError, ValueError, RuntimeError) as exc:
             self.info(f"Export failed: {exc}")
             return 0

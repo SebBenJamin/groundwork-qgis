@@ -361,6 +361,33 @@ profile.
 Radargrams that all lie on the line (see
 [Two antennas on one line](#two-antennas-on-one-line)) are never put in one row.
 
+### Interpreting on a channel
+
+Many objects show in one or two channels only. So what you draw with the
+[interpretation tools](interpretation.md) while a channel is shown **belongs to that
+channel**:
+
+- **In the section** a piece has its full strength on its own channel and is paler on the
+  other channels of the pass, in the same style. Stepping through the channels, you see at
+  once which hyperbolas are marked on the channel in front of you and which on its
+  neighbours.
+- **On the map, in 3D and in the exports** the piece lies beside the profile line, where its
+  channel ran: at the positions of that channel's own traces when the radargram has
+  coordinates, else beside the line by the channel's distance. Mark the apex of a hyperbola
+  in every channel and the map shows a row of points across the swath.
+- Click a piece with **Pan**: its details say **Drawn on: Channel 4**, as the row names the
+  channel.
+
+With **Show Channels as Separate Layers** a piece has its full strength while its channel's
+row is ticked, and a new piece belongs to the channel that is ticked when it is the only one
+(with several ticked it belongs to none).
+
+Pieces drawn on a profile without channels, and pieces drawn before Groundwork kept the
+channel, belong to no channel: they are drawn at full strength on every channel and lie on
+the line. When a channel's radargram is removed from the profile, its pieces stay and are
+shown like that too. Nothing is linked from channel to channel or from profile to profile:
+each piece is its own.
+
 ## Time slices
 
 A time slice is a map of how strong the reflections are in one time window, made from many
@@ -430,7 +457,8 @@ What to keep in mind when reading a slice:
   and the line under the section states the velocity.
 - **[The 3D view](3d-view.md)** shows a radargram as a section picture under its profile.
 - **Interpretation**: draw reflectors and objects with the
-  [interpretation tools](interpretation.md), as on any section.
+  [interpretation tools](interpretation.md), as on any section. On the channels of an array
+  radar a piece [belongs to its channel](#interpreting-on-a-channel).
 
 ## What is covered
 

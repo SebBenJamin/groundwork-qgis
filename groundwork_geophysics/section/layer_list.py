@@ -93,6 +93,8 @@ CHANNEL_POSITION = "{i} of {n} · {offset} m"
 #: the files number the channels 1 to n / with a gap (a channel's file is not in the project)
 CHANNEL_NUMBER = "Channel {number} of {n} · {offset} m"
 CHANNEL_NUMBER_ALONE = "Channel {number} · {offset} m"
+#: a channel named alone (the details of a piece drawn on it)
+CHANNEL_NAME = "Channel {number}"
 CHANNEL_STEP_TIP = ("Step through the channels with the arrows, the mouse wheel over this "
                     "row, or Shift+Page Up and Shift+Page Down. The view and the display stay.")
 CHANNEL_POSITION_TIP = ("Channel {i} of {n}, counted from the left of the line (the files "
@@ -196,6 +198,16 @@ def channel_position_text(group) -> str:
             else CHANNEL_POSITION)
     return text.format(i=group.shown + 1, n=len(group.channels), number=group.current.number,
                        offset=offset_text(group.current.offset))
+
+
+def channel_name(group, dataset_id: str) -> str:
+    """"Channel 4": the channel ``dataset_id`` of ``group`` as its row names it, by the
+    number its file states, else by its place from the left of the line; "" when it is none
+    of the group's channels."""
+    i = group.index_of(dataset_id)
+    if i is None:
+        return ""
+    return CHANNEL_NAME.format(number=group.channels[i].number if group.numbered else i + 1)
 
 
 def channel_position_tip(group) -> str:
@@ -1098,6 +1110,8 @@ class LayerList(QWidget):
         dlg.exec()
         if dlg.moved:
             self.provider.notify_changed()
+        if dlg.result() and dlg.beside_changed:
+            self.provider.channel_moved(dataset_id)
         dlg.deleteLater()
 
     def file_missing(self, dataset_id: str) -> bool:

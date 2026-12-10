@@ -150,6 +150,24 @@ def borehole_point(dock, s: float, z: float):
                        dock._topo, right_extents(dock._ctx[0], per_px))
 
 
+#: the details line of a piece drawn on a channel of an array radar
+DRAWN_ON = "Drawn on"
+
+
+def drawn_on(provider, piece) -> str:
+    """"Channel 4": the channel of its profile's array radar ``piece`` was drawn on, named
+    as the channels' row names it; "" for a piece without a channel (also one whose channel
+    is no longer on the profile)."""
+    from .layer_list import channel_name
+    if not piece.channel_dataset:
+        return ""
+    try:
+        group = provider.channels(piece.profile_id)
+    except Exception:                       # an unreadable store: the details go on without
+        return ""
+    return "" if group is None else channel_name(group, piece.channel_dataset)
+
+
 def click_details(dock, s: float, z: float) -> list[str]:
     """What a click at (s, z) hits: a borehole column (full log) and interpretation pieces
     (all attributes, including the user's own fields)."""
@@ -183,6 +201,9 @@ def click_details(dock, s: float, z: float) -> list[str]:
                     lines.append("")
                 title = " · ".join(x for x in (feat.name, feat.type) if x) or "(unnamed)"
                 lines.append(f"Interpretation {title} ({hit.piece.kind})")
+                channel = drawn_on(dock.provider, hit.piece)
+                if channel:
+                    lines.append(f"  {DRAWN_ON}: {channel}")
                 for label, value in (("Confidence", feat.confidence), ("Note", feat.note),
                                      ("Author", feat.author), ("Modified", feat.modified)):
                     if value:

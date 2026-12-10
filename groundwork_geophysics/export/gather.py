@@ -13,7 +13,7 @@ import numpy as np
 from ..core.colors import ColorScale
 from ..core.context import is_column
 from ..core.dataset_types import FILL_KIND, quantity_label
-from ..core.interpretation import to_3d
+from ..core.interpretation import place_of, to_3d
 from .scene import LINES, ON_VERTICES, POINTS, SURFACE, Element, Scene, Table, Values
 
 PROFILES, STATIONS, MODELS = "Profiles", "Stations", "Models"
@@ -295,7 +295,8 @@ def _sounding(point, top: float, source: str) -> Element | None:
 # -- interpretation -------------------------------------------------------------------------
 def _interpretation(store, provider, profiles) -> list:
     """The current interpretation: per feature its lines and outlines (a polygon is its
-    closed outline) and its points, standing under their profiles."""
+    closed outline) and its points, standing under their profiles; a piece drawn on a
+    channel of an array radar stands beside the line, where that channel ran."""
     try:
         version = store.current_version()
         features = {f.id: f for f in store.features(version.id)}
@@ -303,13 +304,17 @@ def _interpretation(store, provider, profiles) -> list:
     except Exception:                       # noqa: BLE001 - a store without interpretation
         return []
     chainage = {p.id: p.chainage for p in profiles if not provider.is_local(p.id)}
+    try:
+        places = provider.channel_places(version.id)
+    except Exception:                       # noqa: BLE001 - then on the line, as without
+        places = {}
     names = {p.id: p.name or p.id for p in profiles}
     lines: dict = {}
     points: dict = {}
     for piece in pieces:
         if piece.profile_id not in chainage:
             continue                                # the profile is left out and named
-        xyz = to_3d(piece, chainage[piece.profile_id])
+        xyz = to_3d(piece, place_of(piece, chainage, places))
         (points if piece.kind == "point" else lines).setdefault(piece.feature_id, []).append(
             (names[piece.profile_id], piece.kind, xyz))
     out = []

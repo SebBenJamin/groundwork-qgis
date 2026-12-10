@@ -168,7 +168,8 @@ class WorkbenchProfileResults(QgsAbstractProfileResults):
                 from .interp_render import draw_interpretation
                 _guarded("interpretation", painter, draw_interpretation, rc, wt,
                          self.snapshot.interpretation, self.snapshot.interp_features,
-                         self.snapshot.interp_symbols, self.snapshot.interp_compare)
+                         self.snapshot.interp_symbols, self.snapshot.interp_compare,
+                         self.snapshot.pale_pieces())
             if self.snapshot.interp_crossings:
                 from .interp_render import draw_crossing_marks
                 _guarded("crossing interpretation", painter, draw_crossing_marks, rc, wt,

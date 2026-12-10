@@ -41,6 +41,8 @@ is and lists everything in the export. Send it along.
   VTK files. A logarithmic scale comes as a second set of values, "log10 …", next to the
   plain ones, because the format knows only linear scales.
 - An area drawn in the interpretation is written as its closed outline.
+- A piece drawn on a channel of an array radar is written beside the profile line, where its
+  channel ran ([Interpreting on a channel](gpr.md#interpreting-on-a-channel)).
 
 ## Contour lines in the drawing
 

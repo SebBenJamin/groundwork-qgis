@@ -918,8 +918,10 @@ def _interp_signature(interpretation) -> str:
     their names, symbols (the 2D style) and the attributes that drive them."""
     if not interpretation:
         return ""
-    pieces, features, symbols = interpretation
+    pieces, features, symbols = interpretation[:3]
     h = hashlib.sha1()
+    if len(interpretation) > 4 and interpretation[4]:       # the pieces drawn paler
+        h.update(repr(sorted(interpretation[4])).encode())
     for piece in pieces:
         feat = features.get(piece.feature_id)
         h.update(repr((piece.id, piece.kind, [(float(s), float(z)) for s, z in piece.vertices],
@@ -1087,7 +1089,10 @@ def _drop_picture(project, layer) -> None:
 
 def _interpretation(provider, profile_id: str):
     """(pieces, features, symbols) of the interpretation the section draws on the profile
-    (the version it shows; a compared version and crossing marks stay out), or None."""
+    (the version it shows; a compared version and crossing marks stay out), or None. On a
+    profile of an array radar with pieces drawn on other channels than the one shown, two
+    more: None (no compared version) and the ids of those pieces, drawn paler as in the
+    section (``interp_render.draw_interpretation``)."""
     try:
         snap = provider.snapshot(profile_id)
     except Exception as exc:
@@ -1095,6 +1100,9 @@ def _interpretation(provider, profile_id: str):
         return None
     if not snap.interpretation:
         return None
+    pale = snap.pale_pieces()
+    if pale:
+        return snap.interpretation, snap.interp_features, snap.interp_symbols, None, pale
     return snap.interpretation, snap.interp_features, snap.interp_symbols
 
 

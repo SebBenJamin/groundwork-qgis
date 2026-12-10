@@ -22,7 +22,8 @@ import numpy as np
 from .. import readers
 from ..readers.errors import plain_error
 from ..readers.radar_info import GPS_CRS, array_place
-from ..core.channel_group import Channel, ChannelGroup, group_of
+from ..core.channel_group import Channel, ChannelGroup, group_of, lateral_offset
+from ..core.channel_place import ChannelLine, ChannelTrack
 from ..core.colors import ColorScale
 from ..core.context import ContextItems, borehole_key, is_column
 from ..core.coverage import station_coverage
@@ -481,6 +482,12 @@ class SectionSnapshot:
     interp_crossings: list = field(default_factory=list)
     #: pieces of a frozen version drawn faintly behind, for comparison (mirrored too)
     interp_compare: list = field(default_factory=list)
+    #: piece id -> the dataset id of the channel of this profile's array radar the piece was
+    #: drawn on (only pieces that belong to one of its channels); ``pale_pieces`` says which
+    #: of them are drawn paler
+    interp_channels: dict = field(default_factory=dict)
+    #: the channel the profile's group shows (None: no group, or separate layers)
+    channel_shown: str | None = None
     #: where ``stations`` come from: "imported" (a station set), "readings", "spacing",
     #: "guessed" (derived, never stored) or "none"
     electrode_kind: str = "imported"
@@ -492,6 +499,18 @@ class SectionSnapshot:
     local_reason: str = ""
     #: says where the ground line comes from when it is the soundings' (``ground_note``)
     ground_note: str = ""
+
+    def pale_pieces(self) -> set:
+        """The ids of the pieces drawn paler: those drawn on a channel of the profile's
+        array radar that is not the one shown (channels as separate layers: whose layer is
+        not drawn). A piece without a channel is never among them."""
+        if not self.interp_channels:
+            return set()
+        if self.channel_shown is not None:
+            full = {self.channel_shown}
+        else:
+            full = {la.dataset.id for la in self.layers if la.style.visible}
+        return {pid for pid, channel in self.interp_channels.items() if channel not in full}
 
 
 def starts_hidden(d, datasets) -> bool:
@@ -965,12 +984,16 @@ class SectionDataProvider:
         #: (``set_shown_channel``); the dataset id is None when the profile's channels are
         #: shown as separate layers or form a group again (``set_channels_separate``)
         self.on_channel: list[Callable[[str, str | None], None]] = []
+        #: called after the interpretation's map and 3D shapes were written anew because a
+        #: channel was removed or moved beside the line (the map's layers read them again)
+        self.on_interp_rebuilt: list[Callable[[], None]] = []
         #: counts the change notices (``notify_changed``, ``notify_redraw``): what is
         #: remembered for stepping through channels holds only while it stands
         self._epoch = 0
         self._groups: dict[str, tuple] = {}     # profile id -> (epoch, channels, datasets)
         self._numbers: dict[str, tuple] = {}    # dataset id -> (file, its channel number)
         self._drawn: tuple | None = None        # the panel's last snapshot (``snapshot_for``)
+        self._tracks: dict[str, tuple] = {}     # dataset id -> (read key, ``ChannelTrack``)
         self._stepped: set[str] = set()         # profiles whose channel changed since it
         self.on_change: list[Callable[[], None]] = []
         #: called after the user changed a style (to keep the styles in the project)
@@ -1306,6 +1329,112 @@ class SectionDataProvider:
             if group.index_of(la.dataset.id) is not None and la.dataset.id in datasets:
                 la.style = self._member_style(group, datasets, datasets[la.dataset.id])
 
+    # -- the interpretation on the channels of an array radar ------------------------------------
+    def drawing_channel(self, profile_id: str) -> str:
+        """The dataset id of the channel a piece drawn on ``profile_id`` now belongs to: the
+        channel its group shows; with the channels as separate layers the one drawn, when
+        exactly one is. "" otherwise (no channels, none or several drawn): the piece then
+        belongs to no channel."""
+        group = self.channels(profile_id)
+        if group is None:
+            return ""
+        if profile_id not in self._separate:
+            return group.current.dataset_id
+        drawn = [c.dataset_id for c in group.channels if self.style(c.dataset_id).visible]
+        return drawn[0] if len(drawn) == 1 else ""
+
+    def piece_channels(self, profile_id: str, pieces) -> dict[str, str]:
+        """piece id -> the dataset id of its channel, for those of ``pieces`` drawn on a
+        channel the array radar of ``profile_id`` still has. A piece whose channel was
+        removed, or whose profile has no channels any more, is not among them: it counts as
+        one without a channel (its record keeps what it says)."""
+        if not any(p.channel_dataset for p in pieces):
+            return {}
+        group = self.channels(profile_id)
+        if group is None:
+            return {}
+        return {p.id: p.channel_dataset for p in pieces
+                if p.channel_dataset and group.index_of(p.channel_dataset) is not None}
+
+    def _channel_place(self, d: Dataset, profile: Profile):
+        """Where the channel ``d`` ran on the map, by distance along ``profile``
+        (``core.channel_place``): the positions of its own traces when the radargram is
+        placed by coordinates (kept until its file, options or line change), else the line
+        moved sideways by the channel's distance beside it; that also when the positions
+        cannot be read."""
+        try:
+            job = self._job(d, profile)
+            own = own_positions(d.reader_options or {}, job.path, d.reader,
+                                self.store.crs_authid) if is_map_dataset(d) else None
+            if own is not None:
+                kept = self._tracks.get(d.id)
+                if kept is not None and kept[0] == job.key:
+                    return kept[1]
+                section = self._read(d, profile).traces
+                xy = None if section is None else own(section.n_traces)
+                if xy is not None:
+                    track = ChannelTrack(section.x, xy)
+                    self._tracks[d.id] = (job.key, track)
+                    return track
+        except Exception:                       # noqa: BLE001 - the file is gone or unreadable
+            pass
+        return ChannelLine(profile.chainage, lateral_offset(d.reader_options))
+
+    def channel_places(self, version_id: str | None = None) -> dict:
+        """channel dataset id -> where that channel ran on the map, for the channels the
+        pieces of ``version_id`` (None: the current version) were drawn on. A channel is one
+        while its radargram is on the piece's profile and the profile has channels; a piece
+        of any other dataset lies on its profile's line as before."""
+        if version_id is None:
+            version_id = self._current_version()
+        if version_id is None:
+            return {}
+        wanted: dict[str, set] = {}
+        for piece in self.store.pieces(version_id):
+            if piece.channel_dataset:
+                wanted.setdefault(piece.profile_id, set()).add(piece.channel_dataset)
+        places = {}
+        for pid, ids in wanted.items():
+            group, datasets = self._channel_info(pid)
+            profile = self._profile(pid)
+            if group is None or profile is None:
+                continue
+            for dataset_id in ids:
+                if group.index_of(dataset_id) is not None and dataset_id in datasets:
+                    places[dataset_id] = self._channel_place(datasets[dataset_id], profile)
+        return places
+
+    def rebuild_interpretation(self, version_id: str | None = None) -> None:
+        """Write the map and 3D layers of the interpretation anew from the pieces of
+        ``version_id`` (None: the current version), each piece of a channel beside the line
+        where its channel ran."""
+        if version_id is None:
+            version_id = self._current_version()
+        if version_id is not None:
+            self.store.rebuild_derived(version_id, self._chainages(),
+                                       self.channel_places(version_id))
+
+    def _rebuild_and_tell(self) -> None:
+        self.rebuild_interpretation()
+        for callback in list(self.on_interp_rebuilt):
+            callback()
+
+    def channel_moved(self, dataset_id: str) -> None:
+        """The channel ``dataset_id`` runs elsewhere beside the line now (its sideways
+        distance was changed): what was drawn on it follows on the map and in 3D."""
+        self._tracks.pop(dataset_id, None)
+        self._groups.clear()
+        if self.channel_pieces(dataset_id):
+            self._rebuild_and_tell()
+
+    def channel_pieces(self, dataset_id: str) -> int:
+        """How many pieces of the current interpretation were drawn on the channel
+        ``dataset_id``."""
+        version = self._current_version()
+        if version is None:
+            return 0
+        return sum(1 for p in self.store.pieces(version) if p.channel_dataset == dataset_id)
+
     def snapshot_for(self, xy: np.ndarray, tol: float = 1.0) -> SectionSnapshot | None:
         """The snapshot for the curve ``xy`` (the store's CRS) as the section panel draws it;
         None when no profile matches the curve. After another channel was shown
@@ -1325,7 +1454,7 @@ class SectionDataProvider:
                           replace(la, style=_copy_style(self._member_style(
                               group, datasets, datasets[la.dataset.id])))
                           for la in snap.layers]
-                snap = replace(snap, layers=layers)
+                snap = replace(snap, layers=layers, channel_shown=group.current.dataset_id)
                 self._drawn = (drawn[0], drawn[1], snap)
             return snap
         match = self.match_curve(xy, tol)
@@ -1355,8 +1484,13 @@ class SectionDataProvider:
         """Delete ``dataset_id`` from the store (the model file stays), forget its style,
         its cached read and what is remembered for it in the cache folder (reads, picture
         levels), and tell the listeners."""
+        on_channel = self.channel_pieces(dataset_id)
         self.store.delete_dataset(dataset_id)
         _forget_files(self.store, dataset_id)
+        self._tracks.pop(dataset_id, None)
+        self._groups.clear()
+        if on_channel:      # its pieces stay, as pieces without a channel: back on the line
+            self._rebuild_and_tell()
         dropped = self._styles.pop(dataset_id, None) is not None
         for pid in [p for p, shown in self._channels.items() if shown == dataset_id]:
             del self._channels[pid]             # the group shows its middle channel again
@@ -1602,7 +1736,7 @@ class SectionDataProvider:
         ids = marked_ids(state)
         if dz != 0.0 and version is not None and ids:
             if self.store.shift_pieces(version, profile_id, dz, profile=profile, ids=ids):
-                self.store.rebuild_derived(version, self._chainages())
+                self.rebuild_interpretation(version)
         else:
             self.store.save_profile(profile)
         self.notify_changed()
@@ -1622,7 +1756,7 @@ class SectionDataProvider:
         self.store.save_pieces(copy.deepcopy(pieces), profile)
         version = self._current_version()
         if pieces and version is not None:
-            self.store.rebuild_derived(version, self._chainages())
+            self.rebuild_interpretation(version)
         self.notify_changed()
 
     def settle_local_interpretation(self, profile_id: str) -> int:
@@ -1663,7 +1797,7 @@ class SectionDataProvider:
             moved = self.store.rehang_pieces(version, profile_id, old.line, onto,
                                              profile=profile, ids=ids)
             if moved:
-                self.store.rebuild_derived(version, self._chainages())
+                self.rebuild_interpretation(version)
         self.notify_redraw()
         return moved
 
@@ -2761,6 +2895,9 @@ class SectionDataProvider:
 
     def _add_interpretation(self, snap: SectionSnapshot, profile_id: str, reverse: bool,
                             version: str | None = None, compare: bool = True) -> None:
+        """``compare``: the panel's snapshot (with its compared version); False for a plate
+        frame's, which draws the models its look names."""
+        panel = compare
         version = version or self.shown_interp_version()
         if version is None:
             return
@@ -2803,6 +2940,13 @@ class SectionDataProvider:
             crossings = [(length - s, marks) for s, marks in crossings]
         snap.interpretation, snap.interp_features = pieces, features
         snap.interp_crossings, snap.interp_compare = crossings, compare
+        snap.interp_channels = self.piece_channels(profile_id, pieces)
+        if snap.interp_channels:
+            shown = self.shown_channel(profile_id)
+            snap.channel_shown = None if shown is None or not panel else shown.dataset_id
+            if not panel and not set(self.channels(profile_id).ids) & {
+                    la.dataset.id for la in snap.layers if la.style.visible}:
+                snap.interp_channels = {}       # a plate without any channel: none is paler
 
     def identify(self, profile_id: str, s: float, z: float) -> list[dict]:
         """Values at forward profile chainage ``s`` (0 at the profile's first vertex) and
