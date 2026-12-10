@@ -137,3 +137,58 @@ def test_the_measured_offset_is_the_median_signed_distance_left_positive():
     # stated and measured: a side the other way round is a disagreement too
     assert array_swaths.disagrees(0.24, -0.24) and not array_swaths.disagrees(0.24, 0.27)
     assert not array_swaths.disagrees(None, 0.3)
+
+
+def test_files_of_one_pass_at_one_offset_are_each_a_record_of_their_own():
+    # two combinations share a sideways position: both stay, told apart by their names
+    def place(name, offset, label):
+        return ArrayPlace("Pass", 0, offset, variant=name, label=label, key="30 traces at 5 s")
+    places = {"p-ch3-sq2": place("p-ch3-sq2", 0.3, "antennas 1.8 m apart"),
+              "p-ch1-sq1": place("p-ch1-sq1", 0.9, "antennas 0.6 m apart"),
+              "p-ch3-sq1": place("p-ch3-sq1", 0.3, "antennas 0.6 m apart"),
+              "other.dt1": None,
+              "q-ch1-sq1": ArrayPlace("Pass", 0, 0.9, variant="q", key="31 traces at 5 s")}
+    order, grouped = array_swaths.arrange(places)
+    assert order == ["p-ch1-sq1", "p-ch3-sq1", "p-ch3-sq2", "other.dt1", "q-ch1-sq1"]
+    assert set(grouped) == {"p-ch1-sq1", "p-ch3-sq1", "p-ch3-sq2"}     # another count: another pass
+    group = places["p-ch1-sq1"].group
+    assert array_swaths.swath_members(grouped, group) == ["p-ch1-sq1", "p-ch3-sq1", "p-ch3-sq2"]
+    # the middle: the offset nearest the middle of 0.9 and 0.3, then the first by name
+    assert array_swaths.middle_channel(order[:3], grouped) == "p-ch3-sq1"
+
+
+def test_files_that_cannot_be_told_apart_do_not_make_a_pass():
+    a, b = ArrayPlace("S", 2, 0.0), ArrayPlace("S", 2, 0.0)
+    assert array_swaths.arrange({"a": a, "b": b}) == (["a", "b"], {})
+
+
+def _out_and_back(left):
+    out = np.c_[np.arange(0, 40, 0.1), np.zeros(400)]
+    back = np.c_[np.arange(40, 0, -0.1), np.full(400, 3.0)]
+    turn = np.c_[np.full(29, 40.0), np.linspace(0.1, 2.9, 29)]
+    track = np.vstack([out, turn, back])
+    head = np.gradient(track, axis=0)
+    head /= np.hypot(*head.T)[:, None]
+    return track, track + left * np.c_[-head[:, 1], head[:, 0]]
+
+
+def test_a_channels_offset_is_measured_in_recording_order_on_a_track_that_comes_back():
+    from groundwork_geophysics.core.chainage import Chainage
+    track, beside = _out_and_back(1.8)
+    line = track[::10]
+    assert array_swaths.measured_offset(line, beside) == pytest.approx(1.8, abs=0.02)
+    # the nearest point of the line would have said otherwise for most of the traces
+    assert abs(float(np.median(Chainage(line).project(beside)[1])) - 1.8) > 0.3
+    track, beside = _out_and_back(-0.9)
+    assert array_swaths.measured_offset(track[::10], beside) == pytest.approx(-0.9, abs=0.02)
+
+
+def test_the_offset_of_a_channel_is_where_most_of_its_traces_lie():
+    straight = np.r_[np.full(80, 1.2), np.linspace(-0.5, 2.0, 20)]       # 20 % elsewhere
+    assert array_swaths.central_offset(straight) == 1.2
+    # more than 20 % elsewhere (a turn on the spot): the most crowded place, not the median
+    wandering = np.r_[np.full(50, -1.2), np.linspace(-1.0, 3.0, 50)]
+    assert array_swaths.central_offset(wandering) == -1.2
+    assert array_swaths.central_offset([0.5, 0.5, 0.5]) == 0.5
+    with pytest.raises(ValueError):
+        array_swaths.central_offset([np.nan])

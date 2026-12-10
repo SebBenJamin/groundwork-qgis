@@ -169,10 +169,38 @@ How a section is added, hung in depth and drawn is in
 ### pulseEKKO radar
 
 - Sensors & Software's pair of files with the same name: the text header `.HD` and the traces
-  `.DT1`. Choose either; the other must lie beside it. 2-byte samples, positions in metres.
+  `.DT1`. Choose either; the other must lie beside it. Positions in metres.
+- Samples of 2 bytes (integers) or 4 bytes (floating-point numbers, tested with files of a
+  multi-channel pulseEKKO array). The sample size is the one the trace headers state when the
+  size of the file fits it. A header file that says another type (those array files say
+  `I*2` for their floats) is wrong about it: the trace headers and the size of the file decide
+  and a note in Dataset Info says so. A size the file does not fit (the traces say 4 bytes,
+  the size says 2), any other sample size and 4-byte samples that are not numbers are refused
+  with the reason.
 - Time zero from the header (*TIMEZERO AT POINT*); positions from the traces, else from the
   starting position and step size. No velocity is in the file: you type it.
-- Not read: the GPS fields of the traces, positions in other units than metres.
+- GPS positions: array radars write a GPS fix (longitude and latitude, WGS84) into each trace
+  header. When nearly every trace holds one, **Positions in the file (GPS)** is offered under
+  **Traces are placed by**; the positions are turned into the project's CRS and the traces
+  follow the track in the order they were recorded, so a pass that doubles back is placed
+  along its whole path. A trace without a fix lies between the fixes before and after it by
+  trace number, and a note says how many. Bytes that do not read as longitudes and latitudes
+  (older layouts) are not offered, and a note says that.
+- Array files: where the trace headers place a receiver and a transmitter across the array,
+  the file is one combination of an array. Its offset beside the line is minus the middle of
+  the two (positive to the left; the sign is taken from one array, and a new profile measures
+  the offset from the coordinates instead). The files of one pass are found by their number
+  of traces and the time of day of their first trace (else, and said so, by their names).
+  Several combinations of a pass can lie at the same offset: each stays a record of its own,
+  and the Files table adds the antennas' separation to the names where it differs. See
+  [Array radar: swaths](../howto/gpr.md#array-radar-swaths).
+- Two header words differ from the description: the "time window" word holds the sampling
+  interval in picoseconds (in every real file seen, of both kinds), which is consistent with
+  the header file's time window; only another number is noted. The "time zero adjustment" word
+  holds, in array files, one whole sample number in every trace: that is no adjustment and is
+  not noted; other numbers are noted and not applied.
+- Not read: positions in other units than metres, the NMEA lines in the `.GP2` files beside
+  array files (the GPS in the trace headers is used instead).
 
 ### ImpulseRadar radar
 

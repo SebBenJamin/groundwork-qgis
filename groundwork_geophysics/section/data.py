@@ -21,6 +21,7 @@ import numpy as np
 
 from .. import readers
 from ..readers.errors import plain_error
+from ..readers.radar_info import GPS_CRS
 from ..core.colors import ColorScale
 from ..core.context import ContextItems, borehole_key, is_column
 from ..core.coverage import station_coverage
@@ -105,14 +106,17 @@ def is_map_options(options: dict) -> bool:
     columns = options.get("columns")
     if isinstance(columns, dict) and columns.get("position") == "map":
         return True
-    return options.get("position") in ("map", "table")
+    return options.get("position") in ("map", "table", "gps")
 
 
 def map_crs_of(options: dict) -> str:
-    """The CRS of map-positioned reader options' coordinates ("" = the store's)."""
+    """The CRS of map-positioned reader options' coordinates ("" = the store's): the GPS
+    positions a radar file holds are always WGS84 longitude and latitude."""
     columns = options.get("columns")
     if isinstance(columns, dict) and columns.get("position") == "map":
         return str(columns.get("crs") or "")
+    if options.get("position") == "gps":
+        return GPS_CRS
     return str(options.get("crs") or "")
 
 
@@ -124,6 +128,53 @@ def is_map_dataset(d: Dataset) -> bool:
 def _map_crs(d: Dataset) -> str:
     """The CRS of a map dataset's coordinates ("" = the store's)."""
     return map_crs_of(d.reader_options)
+
+
+def own_positions(options: dict, path: str, reader: str | None, store_crs: str):
+    """``positions(n_traces) -> (n, 2) or None`` for a radargram placed by coordinates
+    (``position`` "table" or "gps"): the map position of each of its traces, in the store's CRS,
+    as the coordinate file or the file's own GPS gives it; the function is made here (on the
+    main thread) and may be called from any. None for a radargram placed otherwise. It returns
+    None, not an error, when the positions cannot be read: the slice then uses the profile's
+    line and the sideways offset."""
+    position = options.get("position")
+    if position not in ("table", "gps"):
+        return None
+    transform = None
+    file_crs = map_crs_of(options)
+    if file_crs and file_crs != store_crs:
+        from qgis.core import QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsProject
+        source = QgsCoordinateReferenceSystem(file_crs)
+        if not source.isValid():
+            return None
+        transform = QgsCoordinateTransform(source, QgsCoordinateReferenceSystem(store_crs),
+                                           QgsProject.instance())
+
+    def positions(n_traces: int):
+        try:
+            if position == "gps":
+                from ..readers.radar_info import module_of
+                xy = module_of(reader or "pulseekko").gps_positions(path)[0]
+            else:
+                from ..readers.segy import table_positions
+                table = Path(str(options.get("positions_file") or ""))
+                if not table.is_absolute():
+                    table = Path(path).parent / table
+                xy = table_positions(table, options.get("positions_table") or {},
+                                     options.get("positions_columns") or {},
+                                     np.arange(1, n_traces + 1))
+        except (OSError, ValueError, AttributeError):
+            return None
+        if len(xy) != n_traces:
+            return None
+        if transform is not None:
+            from qgis.core import QgsPointXY
+            xy = np.array([[q.x(), q.y()] for q in
+                           (transform.transform(QgsPointXY(e, n)) for e, n in xy)],
+                          dtype=float).reshape(-1, 2)
+        return xy
+
+    return positions
 
 
 def _past_ends(xy: np.ndarray, line: np.ndarray, tol: float = 1e-6) -> np.ndarray:
@@ -157,7 +208,10 @@ def xy_to_distance_on(profile: Profile, file_crs: str, store_crs: str) -> Callab
     """``xy_to_distance(easting, northing) -> (chainage, offset, beyond)`` for the free-text
     reader: map coordinates in ``file_crs`` ("" = the store's) projected onto ``profile``'s
     line in ``store_crs``; points past the line's ends are placed along its first/last
-    segment extended (``beyond`` marks them). Never stored."""
+    segment extended (``beyond`` marks them). Never stored. The function's ``in_order`` is the
+    same for the traces of a radargram or section, which are in the order they were recorded:
+    each is placed on the line next to the one before (``Chainage.project_in_order``), so a
+    line that comes back beside itself does not take a trace for one of the other stretch."""
     chainage = profile.chainage
     line = chainage.xy
     transform = None
@@ -180,18 +234,23 @@ def xy_to_distance_on(profile: Profile, file_crs: str, store_crs: str) -> Callab
             return s[inverse], offset[inverse], beyond[inverse]
         return _place(np.column_stack([e, n]))
 
-    def _place(xy):
+    def in_order(easting, northing):
+        e, n = np.asarray(easting, float).ravel(), np.asarray(northing, float).ravel()
+        return _place(np.column_stack([e, n]), True)
+
+    def _place(xy, ordered=False):
         if transform is not None:
             from qgis.core import QgsPointXY
             xy = np.array([[q.x(), q.y()] for q in
                            (transform.transform(QgsPointXY(e, n)) for e, n in xy)],
                           dtype=float).reshape(-1, 2)
-        s, offset = chainage.project(xy)
+        s, offset = chainage.project_in_order(xy) if ordered else chainage.project(xy)
         at_end = (s <= 1e-9) | (s >= chainage.length - 1e-9)
         beyond = at_end & _past_ends(xy, line)
         _extend_past_ends(xy, line, chainage.length, beyond, s, offset)
         return s, offset, beyond
 
+    xy_to_distance.in_order = in_order
     return xy_to_distance
 
 
@@ -853,10 +912,14 @@ class RadarRead:
     result: object = None
     dmap: object = None
     error: str = ""
+    #: ``positions(n_traces)``: where each trace was recorded, (n, 2) in the store's CRS, for a
+    #: radargram placed by coordinates (None otherwise): the slices use them in place of the
+    #: profile's line and the sideways offset
+    positions: object = None
 
 
 #: changes when what a remembered read holds changes
-CACHE_FORMAT = 2
+CACHE_FORMAT = 3
 
 
 def _cache_version() -> str:
@@ -1964,7 +2027,8 @@ class SectionDataProvider:
                     dmap = resolve(profile, sets, d, layout).map
                 hit = self._cache.get(d.id)
                 held = hit[1] if hit is not None and hit[0] == job.key else None
-                out.append(RadarRead(d, job, held, dmap))
+                out.append(RadarRead(d, job, held, dmap, positions=own_positions(
+                    d.reader_options or {}, job.path, d.reader, self.store.crs_authid)))
             except Exception as exc:            # named in the slice's report
                 out.append(RadarRead(d, None, None, None, self._error_text(d, exc)))
         return profile, out

@@ -238,8 +238,17 @@ from the coordinate files*.
 
 - **Which swath, which channel.** ImpulseRadar names them in the file name (`…_001_A03` is
   channel 3 of swath `…_001`); IDS GeoRadar files carry the channel in their header and the
-  number of the swath in the name (`LA040034.dt` is channel 4 of swath `LA0034`). A file that
-  does not fit is an ordinary line and sits below the swaths.
+  number of the swath in the name (`LA040034.dt` is channel 4 of swath `LA0034`). The traces
+  of a pulseEKKO array file say where its receiver and transmitter sit across the array; the
+  files of one pass are the ones with the same number of traces and the same time of day of the
+  first trace (without a time of day, the names alone, minus their `ch1`/`sq2` parts, and the
+  note above the table says which was used). A file that does not fit is an ordinary line and
+  sits below the swaths.
+- **Several files at one offset.** A pulseEKKO array records every combination of transmitter
+  and receiver, and two combinations can lie at the same sideways position. They are different
+  records: each stays a radargram of its own, nothing is merged or left out, and the table adds
+  the antennas' separation to the names (*antennas 1.8 m apart*) so you can untick the ones you
+  do not want.
 - **Profile.** Every channel of a swath proposes the same profile: an existing one whose name
   matches the swath, else a new one named after the swath. You can change any row.
 - **Beside line** is how far that antenna sits beside the profile's line, in m, **positive to
@@ -269,12 +278,43 @@ With coordinates the Profile cell proposes **New profile: *swath***. The new pro
 along the track of the swath's **middle channel** (the one whose offset lies in the middle of
 the swath's; with no offsets, the middle channel number), thinned to within 5 mm. Every channel
 is placed by its **own** coordinates, projected onto that line, and its **Beside line** is
-measured from them: the median distance of its positions from the line, to the centimetre. A
-measured offset is shown and cannot be typed over; if the file's header states another one by
+measured from them: the distance of its positions from the line (the usual one over the
+channel's traces), to the centimetre. A measured offset is shown and cannot be typed over; if the file's header states another one by
 more than 5 cm, the row's tooltip says so and the measured one is used.
 
 Tried on 98 channel files of 14 swaths, a time slice made this way matched the slice made at
 every trace's own GPS position closely (correlation 0.99, positions within 2 cm).
+
+### With the positions in the file (GPS)
+
+pulseEKKO array files hold a GPS fix in every trace header, shifted to the antenna of that
+file, and no coordinate file is needed. Under **Traces are placed by**, choose **Positions in
+the file (GPS)**; it is offered only when the files have them (a note under the choices says
+so). The positions are WGS84 and are turned into the project's CRS. Everything else is as with
+coordinate files: **New profile: *swath*** along the track of the middle combination, each file
+placed by its own positions, **Beside line** measured from them. A file without GPS says so
+in its **Status**. Traces without a fix are placed between the fixes by trace number, and the
+file's notes in Dataset Info say how many. The positions stay in the file: a packaged project
+reads them again without the dialog.
+
+### A pass that turns back
+
+A pass need not be a straight line. When it circles at the start, bends or comes back beside
+its outward path, the nearest point of the profile's line is often on the wrong stretch. The
+traces are therefore placed in the order they were recorded: each lies next to the one before,
+so the return strand is placed on the return strand. The line of a new profile is the track as
+walked (it runs the way the pass was walked, whatever its direction on the map), and an
+antenna's offset is the distance that most of its traces keep from it; where the antenna turned
+on the spot or ran round a loop, its place beside the line is not its offset and those traces
+do not count.
+
+A line with a bend or loop cannot give every trace's exact map position, because an antenna
+beside the line runs an inner or outer curve. Time slices therefore put each trace of a
+radargram **placed by coordinates** (a coordinate file or the GPS in the file) at its own
+position, and use the profile's line and the offset only for radargrams without positions.
+On a real pass that returned beside itself, the offset model was wrong by decimetres to
+metres at the turns; with each trace's own position the slice matched the one made at the true
+GPS positions (correlation 0.9998).
 
 ### Without coordinates
 
@@ -363,7 +403,7 @@ file and says why; it never guesses a layout.
 |---|---|---|
 | GSSI `.DZT` | One channel, 8-, 16- or 32-bit samples; distance from the file's scans per metre, or a trace spacing for files recorded by time | Files with several channels, other sample sizes, a header without samples or time range, fewer than two whole scans |
 | GSSI Flex NX `.nx` | One channel, 32-bit samples; distance from the file's scans per metre; time zero and dielectric constant from the file | Files with several channels, other sample sizes, a file without time range or with a scan count that does not match its scans |
-| pulseEKKO `.DT1` + `.HD` | The pair of files with the same name (choose either); 2-byte samples; positions in metres; time zero from the header | A missing partner file, a header without traces, points or time window, other sample sizes, positions in other units |
+| pulseEKKO `.DT1` + `.HD` | The pair of files with the same name (choose either); 2-byte integer or 4-byte floating-point samples (the trace headers and the file's size decide); positions in metres, or the GPS fixes in the trace headers; time zero from the header; the combinations of an array as radargrams of their own | A missing partner file, a header without traces, points or time window, other sample sizes or a size the file does not fit, positions in other units |
 | ImpulseRadar `.iprb` + `.iprh` | The pair of files with the same name (choose either); one channel of an array as a radargram of its own; 16-bit samples; distance, antenna and time zero from the header | A missing partner file, a header without samples or time window, a data file whose size does not fit whole traces, other sample sizes |
 | IDS GeoRadar `.dt`, `.d00` | One channel of an array as a radargram of its own; 512 16-bit samples per trace; time window and distance from the file; a processed copy's start time as time zero | Files that are not in this layout, without a time window, with blocks among the traces that are not traces, fewer than two traces |
 

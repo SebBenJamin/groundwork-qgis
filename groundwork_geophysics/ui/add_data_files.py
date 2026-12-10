@@ -94,8 +94,10 @@ class FilesBox(QGroupBox):
         self._places = dict(places or {})
         self._typed = []
         self.table.setRowCount(len(self._paths))
+        labels = self._labels()
         for row, path in enumerate(self._paths):
-            item = QTableWidgetItem(Path(path).name)
+            item = QTableWidgetItem(Path(path).name + (f"  ({labels[path]})"
+                                                       if path in labels else ""))
             item.setToolTip(path)
             self.table.setItem(row, 0, item)
             place = self._places.get(path)
@@ -112,6 +114,15 @@ class FilesBox(QGroupBox):
         self.set_summary("")
         self.set_note("")
         self._fit()
+
+    def _labels(self) -> dict[str, str]:
+        """What the table adds to the name of each file whose pass holds files that differ in
+        it (``ArrayPlace.label``: the antennas' separation): every file of that pass."""
+        by_group: dict[str, set] = {}
+        for place in self._places.values():
+            by_group.setdefault(place.group, set()).add(place.label)
+        return {path: place.label for path, place in self._places.items()
+                if place.label and len(by_group[place.group]) > 1}
 
     def _beside_cell(self, place: ArrayPlace | None) -> QWidget:
         """The "Beside line" cell: the offset the file states, typed over by the user."""

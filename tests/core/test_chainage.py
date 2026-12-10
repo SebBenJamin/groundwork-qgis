@@ -58,3 +58,66 @@ def test_projecting_many_points_works_in_chunks_with_the_same_result(monkeypatch
     parts = line.project(pts)
     np.testing.assert_array_equal(parts[0], whole[0])
     np.testing.assert_array_equal(parts[1], whole[1])
+
+
+# --- a path followed in order -----------------------------------------------------------------
+
+def _walk(points, left=0.0):
+    """A path along ``points`` (a dense polyline) with its antenna ``left`` metres to the left of
+    the direction of travel."""
+    pts = np.asarray(points, float)
+    head = np.gradient(pts, axis=0)
+    head /= np.hypot(*head.T)[:, None]
+    return pts + left * np.c_[-head[:, 1], head[:, 0]]
+
+
+def _dense(corners, step=0.1):
+    out = [np.asarray(corners[0], float)]
+    for a, b in zip(corners[:-1], corners[1:]):
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        k = max(1, int(np.ceil(np.hypot(*(b - a)) / step)))
+        out += [a + (b - a) * (i / k) for i in range(1, k + 1)]
+    return np.array(out)
+
+
+def test_an_ordinary_path_is_placed_as_the_nearest_point_places_it():
+    track = _dense([(0, 0), (30, 0), (50, 10), (70, 10)])
+    line = Chainage(track[::10])
+    for left in (0.0, 0.6, -1.2):
+        xy = _walk(track, left)
+        s, off = line.project(xy)
+        s2, off2 = line.project_in_order(xy)
+        assert np.allclose(s, s2, atol=1e-9) and np.allclose(off, off2, atol=1e-9)
+    # recorded against the line's direction, with a stretch of standing still at the start
+    xy = _walk(track, 0.6)[::-1]
+    xy = np.vstack([np.repeat(xy[:1], 15, axis=0), xy])
+    assert np.allclose(line.project(xy)[0], line.project_in_order(xy)[0], atol=1e-9)
+    assert np.allclose(line.project(xy)[1], line.project_in_order(xy)[1], atol=1e-9)
+
+
+def test_a_path_that_comes_back_beside_itself_keeps_to_its_own_stretch():
+    # out along y=0 and back along y=3, the antenna 1.8 m to the left of the direction of travel:
+    # on either stretch it lies nearer to the other one
+    track = _dense([(0, 0), (40, 0), (40, 3), (0, 3)])
+    line = Chainage(track[::10])
+    xy = _walk(track, 1.8)
+    s_true = np.r_[0.0, np.cumsum(np.hypot(*np.diff(track, axis=0).T))]
+    s_near, off_near = line.project(xy)
+    s, off = line.project_in_order(xy)
+    assert np.abs(s_near - s_true).max() > 30                  # the nearest point jumps
+    # (at the corner the antenna cuts the turn: there the place on the line differs a little)
+    assert np.mean(np.abs(s - s_true) > 0.5) < 0.1 and np.abs(s - s_true).max() < 5.0
+    assert np.median(off) == pytest.approx(1.8, abs=0.05)
+
+
+def test_a_loop_and_a_turn_on_the_spot_do_not_send_the_path_to_another_stretch():
+    angle = np.linspace(0, 2 * np.pi, 120)
+    loop = np.c_[20 + 4 * np.sin(angle), 4 - 4 * np.cos(angle)]
+    track = np.vstack([_dense([(0, 0), (20, 0)]), loop[1:], _dense([(20, 0), (40, 0)])[1:]])
+    line = Chainage(track[::5])
+    xy = _walk(track, 1.0)                                      # inside the loop
+    s_true = np.r_[0.0, np.cumsum(np.hypot(*np.diff(track, axis=0).T))]
+    s, off = line.project_in_order(xy)
+    assert np.all(np.diff(s) > -0.25)                           # never far back
+    assert np.abs(s - s_true).max() < 1.5
+    assert abs(np.median(off) - 1.0) < 0.1

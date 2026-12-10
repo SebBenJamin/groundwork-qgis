@@ -172,3 +172,45 @@ def test_what_the_dialog_is_told_about_the_radargrams(world):
 def test_a_project_without_radargrams_has_none(store_with_model):
     store, _p, _src = store_with_model
     assert sl.radar_profiles(store) == [] and not sl.has_radargrams(store)
+
+
+def test_a_radargram_placed_by_coordinates_has_each_trace_where_it_was_recorded(world):
+    store, provider, a, b = world
+    lines = sl.prepare(store, provider, [a.id])
+    # a1 is on the line, a2 two metres to its left; their traces are really somewhere else:
+    # a1 turns north half-way, which the line and the offset cannot say
+    xy = np.c_[np.r_[np.arange(5) + 0.5, np.full(5, 4.5)],
+               np.r_[np.full(5, 0.5), np.arange(1, 6) + 0.5]]
+    by_name = {line.name.split(": ")[-1]: line for line in lines}
+    by_name["a1"].read.positions = lambda n: xy[:n]
+    seen = {}
+    original = by_name["a1"].read.positions
+
+    def positions(n):
+        seen["n"] = n
+        return original(n)
+    by_name["a1"].read.positions = positions
+    grid = sl.compute(lines, WINDOW, PLAIN).grids[0]
+    assert seen["n"] == 10
+    assert cell(grid, 2.5, 0.5) == 100.0 and cell(grid, 4.5, 5.5) == 100.0
+    assert np.isnan(cell(grid, 8.5, 0.5))               # not where the line would put it
+    assert cell(grid, 8.5, 2.5) == 300.0                # a2 is as before: line and offset
+    # positions that cannot be read leave the line and the offset
+    by_name["a1"].read.positions = lambda n: None
+    again = sl.compute(lines, WINDOW, PLAIN).grids[0]
+    assert cell(again, 8.5, 0.5) == 100.0
+
+
+def test_the_own_positions_of_a_radargram_come_from_its_coordinate_file(tmp_path):
+    from groundwork_geophysics.readers.texttable import TableOptions
+    from groundwork_geophysics.section.data import own_positions
+    (tmp_path / "t.csv").write_text("100.0,200.0,1\n101.0,200.5,2\n102.0,201.0,3\n")
+    options = {"position": "table", "positions_file": "t.csv", "crs": "EPSG:25832",
+               "positions_table": TableOptions(delimiter="comma", header=False).to_dict(),
+               "positions_columns": {"number": 2, "easting": 0, "northing": 1}}
+    found = own_positions(options, str(tmp_path / "a.dt"), "ids_dt", "EPSG:25832")
+    assert np.allclose(found(3), [[100, 200], [101, 200.5], [102, 201]])
+    assert own_positions({**options, "positions_file": "missing.csv"}, str(tmp_path / "a.dt"),
+                         "ids_dt", "EPSG:25832")(3) is None
+    for other in ({"position": "file"}, {"position": "spacing", "spacing": 1.0}, {}):
+        assert own_positions(other, str(tmp_path / "a.dt"), "ids_dt", "EPSG:25832") is None

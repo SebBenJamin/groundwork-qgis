@@ -318,7 +318,9 @@ def _place(xy: np.ndarray, xy_to_distance, name: str, provenance: dict) -> np.nd
     if xy_to_distance is None:
         raise ValueError(f"{name}: a section with map positions needs a profile line to place "
                          "it on")
-    placed = xy_to_distance(xy[:, 0], xy[:, 1])
+    # traces are in recording order: a line that comes back near itself is followed in order
+    follow = getattr(xy_to_distance, "in_order", None) or xy_to_distance
+    placed = follow(xy[:, 0], xy[:, 1])
     offset = np.asarray(placed[1], dtype=float)
     beyond = np.asarray(placed[2], dtype=bool) if len(placed) > 2 else None
     provenance["max_offset"] = float(np.abs(offset).max()) if offset.size else 0.0

@@ -40,6 +40,11 @@ FROM_HEADER = "from the file's header (an instrument setting; check it)"
 ESTIMATED = "estimated from the first arrival (first break of the direct wave)"
 NO_WHEEL = "This file was recorded without a distance wheel."
 NO_WHEEL_TIP = "The file holds no distances: enter the trace spacing"
+GPS_TEXT = "Positions in the file (GPS)"
+GPS_TIP = ("The GPS positions the trace headers hold (longitude and latitude, WGS84), turned "
+           "into the project's CRS; a trace without a fix lies between the fixes by trace "
+           "number")
+GPS_NOTE = "The file holds GPS positions: choose {text} to place the traces by them."
 NO_VELOCITY = "Enter the velocity or the dielectric constant."
 NO_TIME_ZERO = "Enter time zero in ns."
 FACTS_LENGTH = "{length} m from the distance wheel"
@@ -144,9 +149,11 @@ class RadarBox(QGroupBox):
         self.offset_spin.setToolTip(OFFSET_TIP)
         self.offset_spin.valueChanged.connect(self._edited)
         group = QButtonGroup(self)
-        self.by_file, self.by_spacing, self.by_table = (
-            QRadioButton(t) for t in ("Distance in the file", "Trace spacing", "A coordinate file"))
-        for r in (self.by_file, self.by_spacing, self.by_table):
+        self.by_file, self.by_spacing, self.by_table, self.by_gps = (
+            QRadioButton(t) for t in ("Distance in the file", "Trace spacing", "A coordinate file",
+                                      GPS_TEXT))
+        self.by_gps.setToolTip(GPS_TIP)
+        for r in (self.by_file, self.by_spacing, self.by_table, self.by_gps):
             group.addButton(r)
             r.toggled.connect(lambda on: on and self._edited())
             r.clicked.connect(self._position_clicked)
@@ -186,7 +193,7 @@ class RadarBox(QGroupBox):
                 ("smoothing", "Smooth the ground over (m)", row(self.smoothing_edit)),
                 ("offset", "Antenna beside the line", row(self.offset_spin)),
                 ("position", "Traces are placed by",
-                 row(self.by_file, self.by_spacing, self.by_table)),
+                 row(self.by_file, self.by_spacing, self.by_table, self.by_gps)),
                 ("position_note", "", self.position_note),
                 ("span", "From (m)", row(self.from_edit, QLabel("To (m)"), self.to_edit)),
                 ("direction", "", self.direction_note),
@@ -213,7 +220,7 @@ class RadarBox(QGroupBox):
             self._rows[name] = (label, widget)
         chain = (self.velocity_edit, self.dielectric_edit, self.time_zero_edit, self.zero_combo,
                  self.datum_edit, self.smoothing_edit, self.offset_spin, self.by_file, self.by_spacing,
-                 self.by_table, self.from_edit, self.to_edit, self.fit_check, self.spacing_edit,
+                 self.by_table, self.by_gps, self.from_edit, self.to_edit, self.fit_check, self.spacing_edit,
                  self.coords.file, self.rule_edit, self.coords.number_combo, self.coords.easting_combo,
                  self.coords.northing_combo, self.crs_widget)
         for first, second in zip(chain, chain[1:]):
@@ -260,6 +267,10 @@ class RadarBox(QGroupBox):
             wheel = info.length is not None or info.trace_step is not None
             self.by_file.setEnabled(wheel)
             self.by_file.setToolTip("" if wheel else NO_WHEEL_TIP)
+            gps = bool(info.positions.get("gps"))
+            self.by_gps.setEnabled(gps)
+            if not gps and self.by_gps.isChecked():
+                self.by_file.setChecked(True)
             if not wheel and self.by_file.isChecked():
                 self.by_spacing.setChecked(True)
             elif wheel and not self._position_chosen:
@@ -352,7 +363,10 @@ class RadarBox(QGroupBox):
             self.by_spacing.setChecked(True)
         elif position == "table":
             self.by_table.setChecked(True)
-        self._position_chosen = self._position_chosen or position in ("file", "spacing", "table")
+        elif position == "gps" and self.by_gps.isEnabled():
+            self.by_gps.setChecked(True)
+        self._position_chosen = self._position_chosen or position in (
+            "file", "spacing", "table", "gps")
         if o.get("spacing") is not None:
             self.spacing_edit.setText(show(float(o["spacing"]), 3))
         if o.get("crs"):
@@ -439,6 +453,8 @@ class RadarBox(QGroupBox):
     def position(self) -> str:
         if self.by_file.isChecked():
             return "file"
+        if self.by_gps.isChecked():
+            return "gps"
         return "table" if self.by_table.isChecked() else "spacing"
 
     def warnings(self) -> list[str]:
@@ -697,7 +713,11 @@ class RadarBox(QGroupBox):
         place = not self.vertical_only
         position = self.position()
         no_wheel = self.info is not None and not self.by_file.isEnabled()
-        self.position_note.setText(NO_WHEEL if place and no_wheel else "")
+        gps_offered = self.info is not None and bool(self.info.positions.get("gps"))
+        self.position_note.setText(
+            NO_WHEEL if place and no_wheel else
+            GPS_NOTE.format(text=GPS_TEXT) if place and gps_offered and position != "gps"
+            else "")
         fit = self._fit_shown()
         self.length_label.setText(self._length_text() if fit else "")
         span = self.span() if fit else None
@@ -728,6 +748,7 @@ class RadarBox(QGroupBox):
             widget.setVisible(on)
         for w in (self.by_file, self.by_spacing, self.by_table):
             w.setVisible(place)
+        self.by_gps.setVisible(place and gps_offered)
         self.coords.note.setText(self.coords.note_text(
             self.info.n_traces if self.info is not None else None)
             if shown["table_note"] else "")

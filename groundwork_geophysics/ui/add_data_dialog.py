@@ -30,7 +30,7 @@ from .. import libs, readers
 from ..core import array_swaths
 from ..core.coverage import overhang_message
 from ..core.layout import model_stations
-from ..core.lines import line_from_cloud
+from ..core.lines import line_from_cloud, line_from_track
 from ..core.model import Dataset
 from ..core.numbers import fmt, fmt_count, fmt_sig, fmt_trim
 from ..core.trace_section import Velocity, depth_at, first_arrival
@@ -148,7 +148,7 @@ MAKE_PROFILE_FIRST = "Choose a profile; a line is needed, so make the profile fi
 SWATH_NO_LINE = "No line for the swath {swath}: {why}"
 STATED_DISAGREES = ("The file states {stated} m beside the line; its coordinates put it "
                     "{measured} m beside the line. The measured value is used.")
-MEASURED_TIP = "Measured from the file's coordinates: its median distance from the line."
+MEASURED_TIP = "Measured from the file's coordinates: its usual distance from the line."
 
 
 def _holds_soundings(path) -> bool:
@@ -412,6 +412,7 @@ class AddDataDialog(QDialog):
         #                                             rule was looked for in its folder
         self._coords: dict = {}                     # path -> (key, positions (store CRS) or why)
         self._swath_lines: dict = {}                # swath -> (key, (line, middle file) or why)
+        self._gps: dict = {}                        # file -> (key, (positions, why)) of its GPS
         self._n_traces: dict = {}                   # path -> (mtime, trace count or why)
 
         self.file_edit = QLineEdit()
@@ -578,7 +579,7 @@ class AddDataDialog(QDialog):
 
     def _on_map(self) -> bool:
         if self._is_radar():
-            return self.radar_box.position() == "table"
+            return self.radar_box.position() in ("table", "gps")
         if self._is_segy():
             return self.segy_box.position() in ("map", "table")
         return self._is_table() and self.columns_group.columns().position == "map"
@@ -741,7 +742,7 @@ class AddDataDialog(QDialog):
         self._files = paths if len(paths) > 1 else []
         self._sounding_files = [p for p in self._files if _holds_soundings(p)]
         self._rule_for = None
-        self._coords, self._swath_lines = {}, {}
+        self._coords, self._swath_lines, self._gps = {}, {}, {}
         if self._files:
             self._file_blocks = {}
             on_map = False                          # known once the first file is read
@@ -1155,22 +1156,28 @@ class AddDataDialog(QDialog):
         """The line through a radargram's coordinate file, in the store's CRS, for the
         placement's "file" source."""
         o = self.radar_box.options()
-        where = {k: o.get(k) for k in ("positions_file", "positions_table",
+        where = {k: o.get(k) for k in ("position", "positions_file", "positions_table",
                                        "positions_columns", "crs")}
         key = ("radar", self._path(), json.dumps(where, sort_keys=True))
         if key != self._line_key:
             self._line, self._line_error = None, ""
             try:
-                if not o.get("positions_file") or self._radar_info is None:
-                    raise ValueError("Choose the coordinate file with the trace positions.")
-                table = Path(o["positions_file"])
-                if not table.is_absolute():
-                    table = Path(self._path()).parent / table
-                xy = segy.table_positions(table, o.get("positions_table") or {},
-                                          o.get("positions_columns") or {},
-                                          np.arange(1, self._radar_info.n_traces + 1))
-                self._line = line_from_cloud(xy_to_store(xy, o.get("crs", ""),
-                                                         self.store.crs_authid, self.project))
+                if o.get("position") == "gps":
+                    xy, why = self._coordinates(self._path())
+                    if xy is None:
+                        raise ValueError(why)
+                else:
+                    if not o.get("positions_file") or self._radar_info is None:
+                        raise ValueError("Choose the coordinate file with the trace positions.")
+                    table = Path(o["positions_file"])
+                    if not table.is_absolute():
+                        table = Path(self._path()).parent / table
+                    xy = xy_to_store(segy.table_positions(
+                        table, o.get("positions_table") or {}, o.get("positions_columns") or {},
+                        np.arange(1, self._radar_info.n_traces + 1)),
+                        o.get("crs", ""), self.store.crs_authid, self.project)
+                # the traces are in recording order: a track that comes back is still a line
+                self._line = line_from_track(xy)
             except ValueError as exc:
                 self._line_error = str(exc)
             self._line_key = key
@@ -1380,6 +1387,8 @@ class AddDataDialog(QDialog):
         coordinate file beside it that the rule names and the layout and columns of the box;
         ``(None, why)`` when the file has none or it cannot be used. Kept per file and layout."""
         o = self.radar_box.options()
+        if o.get("position") == "gps":
+            return self._gps_coordinates(path)
         rule = self.radar_box.rule()
         table = coordinate_files.find(rule, Path(path))
         if table is None:
@@ -1404,6 +1413,30 @@ class AddDataDialog(QDialog):
             self._coords[path] = cached
         return cached[1]
 
+    def _gps_coordinates(self, path: str):
+        """``(positions, "")`` of each trace of the radar file in the store's CRS, from the
+        GPS positions its trace headers hold (WGS84, reprojected); ``(None, why)`` when it has
+        none. Kept per file and project CRS."""
+        from ..readers.radar_info import GPS_CRS, module_of
+        try:
+            key = (Path(path).stat().st_mtime, self.store.crs_authid)
+            cached = self._gps.get(path)
+            if cached is None or cached[0] != key:
+                gps_positions = getattr(module_of(self._reader()), "gps_positions", None)
+                try:
+                    if gps_positions is None:
+                        raise ValueError(f"{Path(path).name}: files of this format hold no GPS "
+                                         "positions.")
+                    lonlat, _missing = gps_positions(Path(path))
+                    cached = (key, (xy_to_store(lonlat, GPS_CRS, self.store.crs_authid,
+                                                self.project), ""))
+                except ValueError as exc:
+                    cached = (key, (None, str(exc)))
+                self._gps[path] = cached
+        except OSError as exc:
+            return None, str(exc)
+        return cached[1]
+
     def _swath_line(self, swath: str):
         """``(line, middle file)`` of a swath: the track of its middle channel (the channel
         whose offset lies in the middle of the swath's; one with no usable coordinate file is
@@ -1416,11 +1449,12 @@ class AddDataDialog(QDialog):
         if middle is None:
             raise ValueError(self._coordinates(members[0])[1])
         xy = self._coordinates(middle)[0]
-        key = (middle, self._coords[middle][0])
+        key = (middle, self._coords[middle][0] if middle in self._coords else
+               self._gps[middle][0])
         cached = self._swath_lines.get(swath)
         if cached is None or cached[0] != key:
             try:
-                cached = (key, (line_from_cloud(xy, array_swaths.TRACK_TOLERANCE)[0], middle))
+                cached = (key, (line_from_track(xy, array_swaths.TRACK_TOLERANCE)[0], middle))
             except ValueError as exc:
                 cached = (key, str(exc))
             self._swath_lines[swath] = cached
@@ -1436,14 +1470,16 @@ class AddDataDialog(QDialog):
         if xy is None:
             return None, "", why
         try:
-            line, _middle = self._swath_line(place.swath)
+            line, middle = self._swath_line(place.group)
             offset = array_swaths.measured_offset(line, xy)
         except ValueError as exc:
             return None, "", SWATH_NO_LINE.format(swath=place.swath, why=exc)
         tip = MEASURED_TIP
-        if array_swaths.disagrees(place.offset, offset):
-            tip += " " + STATED_DISAGREES.format(stated=fmt(place.offset, 2),
-                                                 measured=fmt(offset, 2))
+        # the line is the track of the middle file: its stated offset is the line's own
+        line_at = self.files_box.places()[middle].offset or 0.0
+        stated = None if place.offset is None else round(place.offset - line_at, 2)
+        if array_swaths.disagrees(stated, offset):
+            tip += " " + STATED_DISAGREES.format(stated=fmt(stated, 2), measured=fmt(offset, 2))
         return offset, tip, ""
 
     # -- several files -----------------------------------------------------------------------
@@ -1482,15 +1518,17 @@ class AddDataDialog(QDialog):
             box.set_note("")
             return
         grouped = [i for i, (path, _t) in enumerate(rows) if path in places]
-        swaths = {places[rows[i][0]].swath for i in grouped}
-        new = {places[rows[i][0]].swath for i in grouped if rows[i][1] == FilesBox.NEW}
+        swaths = {places[rows[i][0]].group for i in grouped}
+        new = {places[rows[i][0]].group for i in grouped if rows[i][1] == FilesBox.NEW}
         other_new = sum(1 for path, t in rows if path not in places and t == FilesBox.NEW)
         existing = [i for i in grouped if rows[i][1] not in (None, FilesBox.NEW)]
         homeless = sum(1 for i in grouped if rows[i][1] is None)
         text = f"{_count(len(swaths), 'swath')}, {_count(len(grouped), 'radargram')}"
         parts = []
         if new:
-            parts.append(f"{_count(len(new), 'new profile')} from the coordinate files")
+            source = "the files' GPS positions" if self.radar_box.position() == "gps" \
+                else "the coordinate files"
+            parts.append(f"{_count(len(new), 'new profile')} from {source}")
         if existing:
             parts.append(("all" if len(existing) == len(grouped) else str(len(existing)))
                          + " on existing profiles")
@@ -1565,11 +1603,12 @@ class AddDataDialog(QDialog):
         """Why one of several radar files cannot be added with the box's settings ("" when it
         can). Every file takes the box's velocity, and its own time zero."""
         table = self.radar_box.position() == "table"
+        gps = self.radar_box.position() == "gps"
         if table and coordinate_files.find(self.radar_box.rule(), Path(path)) is None:
             return self._coordinates(path)[1]       # no coordinate file for this file
         if not settings_ok or self.radar_box.problems():
             return "Complete the radargram settings first (above)"
-        if table:
+        if table or gps:
             xy, why = self._coordinates(path)
             if xy is None:
                 return why
@@ -1654,7 +1693,7 @@ class AddDataDialog(QDialog):
 
     def _file_placement(self, path: str, target) -> Placement:
         if target == FilesBox.NEW and self._is_radar():    # through the file's own positions
-            line, _bends = line_from_cloud(self._coordinates(path)[0],
+            line, _bends = line_from_track(self._coordinates(path)[0],
                                            array_swaths.TRACK_TOLERANCE)
             return Placement(line_xy=line)
         if target == FilesBox.NEW and self._is_segy():    # through the trace positions
@@ -1724,15 +1763,15 @@ class AddDataDialog(QDialog):
                 if place is not None:
                     offset = box.offset(i)
                 if place is not None and target == FilesBox.NEW:    # the swath's profile
-                    if place.swath not in made:
-                        made[place.swath] = create_profile(
-                            self.store, Placement(line_xy=self._swath_line(place.swath)[0]),
+                    if place.group not in made:
+                        made[place.group] = create_profile(
+                            self.store, Placement(line_xy=self._swath_line(place.group)[0]),
                             place.swath, self._method(), self.project, self.provider).id
                         new_swath = True
-                    placement = Placement(profile_id=made[place.swath], zero="station1")
+                    placement = Placement(profile_id=made[place.group], zero="station1")
                     xy, _why = self._coordinates(path)      # beside the line as measured
                     offset = array_swaths.measured_offset(
-                        self.store.profile(made[place.swath]).chainage.xy, xy)
+                        self.store.profile(made[place.group]).chainage.xy, xy)
                 else:
                     placement = self._file_placement(path, target)
                 # the file shown above was read whole for its preview: not read again (a

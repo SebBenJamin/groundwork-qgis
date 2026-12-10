@@ -355,3 +355,44 @@ def test_a_virtual_raster_travels_with_the_rasters_it_points_to(spread, tmp_path
     values = ds.GetRasterBand(1).ReadAsArray()
     ds = None
     assert values.shape == (4, 8) and values[0, 0] == 10.0 and values[0, 7] == 11.0
+
+
+def test_a_radargram_placed_by_its_gps_is_packaged_and_read_again_without_the_dialog(
+        spread, tmp_path):
+    from gpr_files import write_pulseekko
+    from groundwork_geophysics.core.model import Dataset, file_fingerprint, profile_from_polyline
+    from groundwork_geophysics.section.data import SectionDataProvider, run_job
+    from groundwork_geophysics.store.gpkg_store import ProjectStore
+    from groundwork_geophysics.ui.package_project import (layer_sources, make_plan,
+                                                          write_package)
+    project, st, provider, (work, inv, gis) = spread
+    n = 20
+    lonlat = np.c_[9.0 + 0.00002 * np.arange(n), np.full(n, 50.0)]      # east, 1.4 m apart
+    path = write_pulseekko(inv / "Site-ch1-sq1.dt1", np.zeros((n, 16), np.float32), 8.0,
+                           bytes_per_point=4, gps=lonlat, hd_data_type="I*2")
+    line = profile_from_polyline("GPR", st.crs_authid,
+                                 np.array([[500000.0, 5538630.7], [500026.0, 5538630.7]]))
+    st.save_profile(line)
+    mt, sha = file_fingerprint(path)
+    st.save_dataset(Dataset("g1", line.id, "", "gpr_section", str(path), mt, sha, "pulseekko",
+                            {"position": "gps", "velocity": 1e8, "time_zero": 0.0,
+                             "zero": "ground", "header_file": "Site-ch1-sq1.hd"}, {},
+                            name="g1"))
+    plan = make_plan(project, st, provider)
+    out = tmp_path / "out" / "site_package"
+    write_package(plan, out, layer_sources(plan, out))
+    data = out / "data" / "GPR"
+    assert (data / "Site-ch1-sq1.dt1").is_file() and (data / "Site-ch1-sq1.hd").is_file()
+    moved = tmp_path / "elsewhere" / "p"
+    moved.parent.mkdir()
+    shutil.move(str(out), str(moved))
+    packed = ProjectStore.open(moved / "site_groundwork.gpkg")
+    (profile,) = [p for p in packed.profiles() if p.name == "GPR"]
+    reads = SectionDataProvider(packed).radar_reads(profile.id)[1]
+    (read,) = reads
+    assert read.error == "" and read.positions is not None
+    result = run_job(read.job)
+    assert result.traces.amplitudes.dtype == np.float32 and result.traces.n_traces == n
+    xy = read.positions(n)                       # the file's own GPS, in the packed store's CRS
+    assert xy[0] == pytest.approx([500000.0, 5538630.7], abs=0.02)
+    assert np.hypot(*np.diff(xy, axis=0).T) == pytest.approx(1.43, abs=0.02)

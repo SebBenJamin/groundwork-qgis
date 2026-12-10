@@ -3,7 +3,7 @@
 Everything is in SI units: times in seconds, distances in metres, velocity in m/s. The readers
 fill ``RadarInfo`` from the file alone; nothing here is estimated from the samples (time zero
 from the data is ``core.trace_section.first_arrival``'s job). The trace positions a read asks
-for (``position`` "file", "spacing" or "table") are worked out here for both readers.
+for (``position`` "file", "spacing", "table" or "gps") are worked out here for all readers.
 """
 from __future__ import annotations
 
@@ -15,8 +15,11 @@ import numpy as np
 
 from ..core.trace_section import C_M_PER_NS
 
-#: how a read places the traces: the file's own distances, a spacing, or a coordinate file
-POSITIONS = ("file", "spacing", "table")
+#: how a read places the traces: the file's own distances, a spacing, a coordinate file, or
+#: the GPS positions the file's trace headers hold
+POSITIONS = ("file", "spacing", "table", "gps")
+#: the CRS of the GPS positions a file holds (longitude, latitude)
+GPS_CRS = "EPSG:4326"
 #: the speed of light in m/s
 LIGHT = C_M_PER_NS * 1e9
 NANOSECOND = 1e-9
@@ -52,14 +55,30 @@ class RadarInfo:
 @dataclass(frozen=True)
 class ArrayPlace:
     """Which channel of which swath an array radar's file is: ``swath`` names the pass (what
-    the files of one pass have in common), ``channel`` the antenna (counted from 1), ``offset``
-    how far that antenna sits beside the survey line in m, positive to the LEFT of the
-    direction the traces run (None when the file does not say). ``note``: a sentence for the
-    user when the file does not let the side be known."""
+    the files of one pass have in common), ``channel`` the antenna (counted from 1; 0 when the
+    file has no number of it), ``offset`` how far that antenna sits beside the survey line in
+    m, positive to the LEFT of the direction the traces run (None when the file does not
+    say). ``note``: a sentence for the user when the file does not let the side be known, or
+    how the pass was found.
+
+    Several files of a pass can be one channel or lie at one offset (the transmitter and
+    receiver combinations of a pulseEKKO array): ``variant`` tells them apart (what the file
+    adds to the pass) and ``label`` is what the table shows beside the file's name where the
+    files of the pass differ in it. ``key``: what identifies the pass when the swath's name is
+    not all of it (the contents the files share); files are one pass when ``group`` is the
+    same."""
     swath: str
     channel: int
     offset: float | None = None
     note: str = ""
+    variant: str = ""
+    label: str = ""
+    key: str = ""
+
+    @property
+    def group(self) -> str:
+        """What the files of one pass have in common."""
+        return self.key + "\n" + self.swath if self.key else self.swath
 
 
 #: the dataset kind and method a radar read gives (``core.dataset_types``)
@@ -125,11 +144,14 @@ def check_position(options: dict, name: str) -> str:
     return position
 
 
-def trace_x(path: Path, options: dict, file_x, n: int, provenance: dict) -> np.ndarray:
+def trace_x(path: Path, options: dict, file_x, n: int, provenance: dict,
+            gps=None) -> np.ndarray:
     """Distance of each of ``n`` traces as ``options`` ask: ``position`` "file" (``file_x``,
     the file's own distances, None when the file has none), "spacing" (``spacing`` m apart
-    from 0) or "table" (the coordinate file, as the SEG-Y reader reads it; trace numbers
-    1..n; ``xy_to_distance`` puts the positions on the line)."""
+    from 0), "table" (the coordinate file, as the SEG-Y reader reads it; trace numbers
+    1..n) or "gps" (``gps()``: longitude and latitude of each trace, as the reader gets
+    them from the file; a reader with none gives no ``gps``); ``xy_to_distance`` puts the
+    positions on the line, the traces in the order they were recorded."""
     name = path.name
     position = check_position(options, name)
     provenance["position"] = position
@@ -140,7 +162,12 @@ def trace_x(path: Path, options: dict, file_x, n: int, provenance: dict) -> np.n
     if position == "spacing":
         return np.arange(n, dtype=np.float64) * _positive(options.get("spacing"),
                                                           "trace spacing", name)
-    from .segy import SegyReader                 # the coordinate file is read as for SEG-Y
+    from .segy import SegyReader, _place          # the coordinate file is read as for SEG-Y
+    if position == "gps":
+        if gps is None:
+            raise ValueError(f"{name}: the file holds no GPS positions; choose another way to "
+                             "place the traces.")
+        return _place(gps(), options.get("xy_to_distance"), name, provenance)
     return SegyReader._table_x(path, options, np.arange(1, n + 1), options.get("xy_to_distance"),
                                provenance)
 

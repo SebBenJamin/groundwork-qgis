@@ -41,24 +41,48 @@ def write_dzt(path, amplitudes, range_ns, scans_per_metre=50.0, bits=16, dielect
 
 
 def write_pulseekko(path_dt1, amplitudes, window_ns, step_m=0.1, timezero_point=None, start=0.0,
-                    frequency=250.0, positions=None, trace_window_ns=None) -> Path:
-    """Write ``amplitudes`` (traces x points, int16 values) as a pulseEKKO line: the ``.dt1``
+                    frequency=250.0, positions=None, trace_window_ns=None, bytes_per_point=2,
+                    header_bytes=None, hd_data_type=None, gps=None, rx_x=None, tx_x=None,
+                    time_of_day=None, time_zero_word=0.0, hd_separation=None) -> Path:
+    """Write ``amplitudes`` (traces x points) as a pulseEKKO line: the ``.dt1``
     (``path_dt1``) and the ``.hd`` of the same name (upper case suffix when the .dt1's is).
     ``positions`` overrides the trace headers' positions (default start + i × step);
-    ``trace_window_ns`` the window written in the trace headers (default ``window_ns``)."""
+    ``trace_window_ns`` the window written in the trace headers (default ``window_ns``).
+
+    The layouts of an array radar's files: ``bytes_per_point`` 4 writes the samples as float32
+    (``header_bytes``: the number of bytes per point the trace headers state, default the real
+    one; ``hd_data_type``: the header file's DATA TYPE, e.g. "I*2" as the real ones say);
+    ``gps``: (traces, 2 or 3) longitude, latitude (, height) as float64 in each trace header
+    (NaN rows are written as zeros: no fix); ``rx_x`` / ``tx_x``: the receiver's and the
+    transmitter's place across the array (m); ``time_of_day``: seconds after midnight of the
+    first trace (then 0.1 s on each); ``time_zero_word``: the header word that is a count in
+    these files; ``hd_separation``: ANTENNA SEPARATION of the header file."""
     path = Path(path_dt1)
     a = np.asarray(amplitudes)
     n, pts = a.shape
     pos = start + np.arange(n) * step_m if positions is None else np.asarray(positions, float)
+    sample_type = "<f4" if bytes_per_point == 4 else "<i2"
+    fixes = None if gps is None else np.nan_to_num(np.asarray(gps, float))
     with path.open("wb") as fh:
         for i in range(n):
-            words = np.zeros(25, "<f4")
-            words[[0, 1, 2, 5, 6, 7]] = (i + 1, pos[i], pts, 2,
+            words = np.zeros(32, "<f4")
+            words[[0, 1, 2, 5, 6, 7]] = (i + 1, pos[i], pts,
+                                         bytes_per_point if header_bytes is None else header_bytes,
                                          window_ns if trace_window_ns is None else trace_window_ns,
                                          16)
-            fh.write(words.tobytes())
-            fh.write(b" " * 28)
-            fh.write(a[i].astype("<i2").tobytes())
+            words[20] = time_zero_word
+            if rx_x is not None:
+                words[14], words[17] = rx_x, tx_x
+            if time_of_day is not None:
+                words[23] = time_of_day + 0.1 * i
+            head = bytearray(words.tobytes())
+            head[100:128] = b" " * 28
+            if fixes is not None:
+                row = np.zeros(3)
+                row[:fixes.shape[1]] = fixes[i]
+                head[32:56] = row.astype("<f8").tobytes()
+            fh.write(bytes(head))
+            fh.write(a[i].astype(sample_type).tobytes())
     lines = ["1234", "Data written for a test", "2026-11-26",
              f"NUMBER OF TRACES   = {n}", f"NUMBER OF PTS/TRC  = {pts}"]
     if timezero_point is not None:
@@ -66,8 +90,11 @@ def write_pulseekko(path_dt1, amplitudes, window_ns, step_m=0.1, timezero_point=
     lines += [f"TOTAL TIME WINDOW  = {window_ns:.3f}", f"STARTING POSITION  = {start:.4f}",
               f"FINAL POSITION     = {start + (n - 1) * step_m:.4f}",
               f"STEP SIZE USED     = {step_m:.4f}", "POSITION UNITS     = m",
-              f"NOMINAL FREQUENCY  = {frequency:.2f}", "ANTENNA SEPARATION = 0.3800",
+              f"NOMINAL FREQUENCY  = {frequency:.2f}",
+              f"ANTENNA SEPARATION = {0.38 if hd_separation is None else hd_separation:.4f}",
               "SURVEY MODE        = Reflection"]
+    if hd_data_type is not None:
+        lines.append(f"DATA TYPE          = {hd_data_type}")
     hd = path.with_suffix(".HD" if path.suffix.isupper() else ".hd")
     hd.write_text("\r\n".join(lines) + "\r\n", encoding="ascii")
     return path

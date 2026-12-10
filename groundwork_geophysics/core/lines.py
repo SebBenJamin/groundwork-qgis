@@ -108,6 +108,37 @@ def _douglas_peucker(pts: np.ndarray, eps: float) -> np.ndarray:
     return pts[keep]
 
 
+def line_from_track(xy: np.ndarray, tolerance: float | None = None) -> tuple[np.ndarray, int]:
+    """(line, number of bends) through a track walked in the order given (the traces of a
+    radargram, in the order they were recorded): positions that are not numbers and positions
+    that do not move on from the one before (closer than ``tolerance``) are left out and the
+    rest simplified so that no position lies further from the line than ``tolerance`` (m;
+    default half the median step between positions). Unlike ``line_from_cloud`` the order is
+    the track's own, so a track that comes back beside itself, loops or stands still is a
+    line like any other, and the line runs the way the track was walked. Raises ValueError
+    when fewer than two positions differ."""
+    pts = np.asarray(xy, dtype=float)[:, :2]
+    pts = pts[np.isfinite(pts).all(axis=1)]
+    if len(pts) < 2:
+        raise ValueError("The track has fewer than two distinct positions.")
+    steps = np.hypot(*np.diff(pts, axis=0).T)
+    moving = steps[steps > SAME]
+    if not len(moving):
+        raise ValueError("The track has fewer than two distinct positions.")
+    eps = 0.5 * float(np.median(moving)) if tolerance is None else float(tolerance)
+    keep = [0]
+    for i in range(1, len(pts)):
+        if np.hypot(*(pts[i] - pts[keep[-1]])) > max(eps, SAME):
+            keep.append(i)
+    if keep[-1] != len(pts) - 1 and np.hypot(*(pts[-1] - pts[keep[-1]])) > SAME:
+        keep.append(len(pts) - 1)
+    pts = pts[keep]
+    if len(pts) < 2:
+        raise ValueError("The track has fewer than two distinct positions.")
+    line = _douglas_peucker(pts, eps)
+    return line, len(line) - 2
+
+
 def along_main_direction(xy: np.ndarray) -> np.ndarray:
     """Index order of the points along their main direction (the principal axis of their
     positions), running from the end the first point lies at; ties keep the given order."""

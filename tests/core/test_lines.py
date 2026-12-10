@@ -121,3 +121,26 @@ def test_attach_positions_numbers_follow_the_order():
                          Positions(_xyz([15, 5]), None, np.array([10.0, 0.0])))
     assert s.numbers.tolist() == [1, 2] and s.chainage.tolist() == pytest.approx([5, 15])
     assert s.inline.tolist() == [0.0, 10.0]
+
+
+# --- a track in the order it was walked ------------------------------------------------------
+
+def test_a_track_that_comes_back_beside_itself_is_a_line_in_its_own_order():
+    from groundwork_geophysics.core.lines import line_from_track
+    out = np.c_[np.linspace(0, 40, 400), np.zeros(400)]
+    back = np.c_[np.linspace(40, 0, 400), np.full(400, 3.0)]
+    turn = np.c_[np.full(30, 40.0), np.linspace(0, 3, 30)]
+    track = np.vstack([out, turn[1:-1], back])
+    line, bends = line_from_track(track, 0.005)
+    assert np.allclose(line[0], (0, 0)) and np.allclose(line[-1], (0, 3))
+    assert bends == len(line) - 2 and 4 <= len(line) <= 12
+
+
+def test_a_track_leaves_out_positions_that_do_not_move_and_numbers_that_are_missing():
+    from groundwork_geophysics.core.lines import line_from_track
+    moving = np.c_[np.arange(1, 11.0), np.zeros(10)]
+    track = np.vstack([np.zeros((5, 2)), [[np.nan, np.nan]], moving])
+    line, _ = line_from_track(track, 0.01)
+    assert np.allclose(line, [[0, 0], [10, 0]])
+    with pytest.raises(ValueError, match="fewer than two"):
+        line_from_track(np.zeros((6, 2)))

@@ -7,7 +7,9 @@ needs), ``compute`` on any thread: radargram by radargram it reads the traces as
 does (the same remembered read; nothing is kept in memory but one number per trace and
 window), takes the picture-only filters the user ticked, counts the time window from that
 radargram's own time zero, and puts the traces where the profile's line and the radargram's
-sideways offset say. A radargram that cannot be read is left out and named in the result.
+sideways offset say (a radargram placed by coordinates, a coordinate file or its own GPS,
+has each trace at the coordinates it was recorded at: the line and the offset serve the ones
+that are not). A radargram that cannot be read is left out and named in the result.
 The traces themselves are never changed.
 """
 from __future__ import annotations
@@ -233,6 +235,9 @@ def _line_values(line: SliceLine, windows, options: SliceOptions):
                   for a, b in windows]
     if not any(np.isfinite(v).any() for v in per_window):
         raise _LeftOut(OUTSIDE_RECORD)
+    own = read.positions(section.n_traces) if read.positions is not None else None
+    if own is not None:             # placed by coordinates: each trace where it was recorded
+        return own, per_window
     s = section.x if read.dmap is None else np.asarray(read.dmap(section.x), dtype=np.float64)
     return offset_xy(line.chainage, s, line.offset), per_window
 
