@@ -42,7 +42,8 @@ from ..core.trace_section import (BAD_RADAR_VELOCITY, BEYOND_RECORD, C_M_PER_NS,
                                   smoothed_ground)
 from ..store.gpkg_store import ProjectStore
 from .context_cache import GatheredContext
-from .placement_resolve import NO_STATIONS_NOTE, ProfileLayout, Resolution, resolve
+from .placement_resolve import (NO_STATIONS_NOTE, ProfileLayout, Resolution, by_stations,
+                                resolve)
 from .topography import (FROZEN_GROUNDS, GROUND_CHANGE_M, INTERP_GROUND, KEPT_LOCAL,
                          LEGACY_LOCAL, LOCAL_PIECE_IDS, REAL_KINDS, TOPOGRAPHY_SOURCES,
                          Surface, agreed_ground, dem_line, flat_line, ground_record,
@@ -54,13 +55,16 @@ from .topography import (FROZEN_GROUNDS, GROUND_CHANGE_M, INTERP_GROUND, KEPT_LO
 #: placement, and how a trace section is hung (velocity, the height of time zero)
 WORKBENCH_KEYS = ("z_kind", "chainage_offset", "placement", "velocity", "velocity_table",
                   "velocity_kind", "zero", "datum", "replacement_velocity", "time_zero",
-                  "ground_smoothing")
+                  "ground_smoothing", "lateral_offset")
 #: those only used to hang a trace section once read: not in the read key, so trying another
 #: velocity or time zero never reads the file again; ``time_zero`` (s) is the time that lies
 #: on the ground (a radargram's first arrival); ``ground_smoothing`` (m) the length the ground
-#: is averaged over for hanging a section on it (0 or missing: as sampled)
+#: is averaged over for hanging a section on it (0 or missing: as sampled); ``lateral_offset``
+#: (m) how far a radargram's antenna ran beside the profile line, positive to the left of the
+#: line's direction (the channels of an array): the section draws the same with any value,
+#: only a time slice (``time_slices``) puts the traces there
 HANG_KEYS = ("velocity", "velocity_table", "velocity_kind", "zero", "datum",
-             "replacement_velocity", "time_zero", "ground_smoothing")
+             "replacement_velocity", "time_zero", "ground_smoothing", "lateral_offset")
 #: z kind of a placed trace section in ``SectionDataProvider._placed`` (never a model's)
 TRACES = "traces"
 #: the next step a hanging error ends with
@@ -836,6 +840,19 @@ class ReadJob:
     options: dict
     key: tuple
     cache_file: Path
+
+
+@dataclass
+class RadarRead:
+    """A radargram prepared for reading off the main thread (``radar_reads``): ``job`` reads
+    it (``run_job``) unless ``result`` already holds the current read; ``dmap`` maps the
+    file's distances to distances along the profile (None: they are already those).
+    ``error``: why it cannot be read (then ``job`` is None)."""
+    dataset: Dataset
+    job: ReadJob | None
+    result: object = None
+    dmap: object = None
+    error: str = ""
 
 
 #: changes when what a remembered read holds changes
@@ -1922,6 +1939,35 @@ class SectionDataProvider:
         return ReadJob(d.id, d.name or d.id, "" if profile is None else (profile.name or ""),
                        path, d.reader or None, options, key,
                        _cache_file(self.store, d.id, key))
+
+    def radar_reads(self, profile_id: str) -> tuple[Profile | None, list["RadarRead"]]:
+        """The profile and what reading each of its radargrams needs (``RadarRead``), worked
+        out on the main thread for a time slice, which reads them off it one by one and
+        keeps none: the read as the section makes it (the same remembered read), the read
+        held in memory when it is current, and the map from the file's distances to
+        distances along the profile. One that cannot be prepared carries the reason."""
+        profile = self._profile(profile_id)
+        sets = self.store.station_sets(profile_id)
+        datasets = self.store.datasets(profile_id)
+        layout = None
+        out = []
+        for d in datasets:
+            if not is_radar_kind(d.kind):
+                continue
+            try:
+                job = self._job(d, profile)
+                dmap = None
+                if profile is not None and not is_map_dataset(d):
+                    if layout is None:          # only models are read for it, and kept
+                        layout = self._layout_sources(profile, datasets).layout \
+                            if by_stations(d) else ProfileLayout()
+                    dmap = resolve(profile, sets, d, layout).map
+                hit = self._cache.get(d.id)
+                held = hit[1] if hit is not None and hit[0] == job.key else None
+                out.append(RadarRead(d, job, held, dmap))
+            except Exception as exc:            # named in the slice's report
+                out.append(RadarRead(d, None, None, None, self._error_text(d, exc)))
+        return profile, out
 
     def unread(self, profile_ids) -> list["ReadJob"]:
         """The reads ``profile_ids``' datasets still need (their current file, options and

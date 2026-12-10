@@ -1,0 +1,417 @@
+"""Time Slices…: the dialog's defaults and memory, the slices written as GeoTIFF and shown as
+the plugin's own raster layers (a slice made again replaces its file and keeps its layer), the
+menu entry, and the sideways offset in Dataset Info."""
+import time
+
+import numpy as np
+import pytest
+
+from groundwork_geophysics.core.time_slice import SliceGrid
+from slice_store import NS, cell, make_store
+
+
+@pytest.fixture
+def world(qgis_app, tmp_path):
+    from qgis.core import QgsProject
+
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.ui.project_actions import use_store
+    store, a, b = make_store(tmp_path)
+    project = QgsProject.instance()
+    project.clear()
+    use_store(store, project)
+    yield store, SectionDataProvider(store), project, a, b
+    project.removeAllMapLayers()
+    project.clear()
+
+
+def _grid(value: float, rows: int = 4, cols: int = 6) -> SliceGrid:
+    values = np.full((rows, cols), value, np.float32)
+    values[0, 0] = np.nan
+    values[1, :] = np.linspace(value, 2 * value, cols)
+    return SliceGrid(values, 100.0, 220.0, 0.5)
+
+
+def _wait(app, done, seconds: float = 30.0) -> None:
+    end = time.monotonic() + seconds
+    while not done() and time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
+    assert done(), "the task did not finish"
+
+
+# -- the file and its layer ------------------------------------------------------------------------
+def test_a_slice_is_written_as_float_geotiff_in_the_stores_crs(world, tmp_path):
+    from osgeo import gdal
+
+    from groundwork_geophysics.ui import time_slice_layers as tl
+    store, _prov, _project, _a, _b = world
+    path = tmp_path / "out" / "one.tif"
+    tl.write_geotiff(path, _grid(3.0), tl.crs_wkt(store.crs_authid))
+    ds = gdal.Open(str(path))
+    band = ds.GetRasterBand(1)
+    assert (ds.RasterXSize, ds.RasterYSize, band.DataType) == (6, 4, gdal.GDT_Float32)
+    assert ds.GetGeoTransform() == (100.0, 0.5, 0.0, 220.0, 0.0, -0.5)
+    assert np.isnan(band.GetNoDataValue())
+    values = band.ReadAsArray()
+    assert np.isnan(values[0, 0]) and values[2, 3] == 3.0
+    assert "25832" in ds.GetProjection()
+    ds = None
+
+
+def test_the_files_lie_beside_the_store_and_say_their_window(world):
+    from groundwork_geophysics.ui import time_slice_layers as tl
+    store = world[0]
+    assert tl.slice_folder(store).name == "p_slices"
+    assert tl.slice_folder(store).parent == store.path.parent
+    assert tl.slice_path(store, 20, 32).name == "slice_20-32ns.tif"
+    assert tl.slice_path(store, 7.5, 12).name == "slice_7.5-12ns.tif"
+    assert tl.window_text(20, 32) == "20–32 ns"
+
+
+def test_a_new_slice_is_the_plugins_own_grey_layer_in_its_group(world):
+    from qgis.core import QgsSingleBandGrayRenderer
+
+    from groundwork_geophysics.section.crossing_lines import own_layer_ids
+    from groundwork_geophysics.ui import time_slice_layers as tl
+    store, _prov, project, _a, _b = world
+    grid = _grid(3.0)
+    new = tl.slice_folder(store) / "slice_20-32ns.tif.new"
+    tl.write_geotiff(new, grid, tl.crs_wkt(store.crs_authid))
+    layer, was_there = tl.show_slice(store, project, new, 20, 32, tl.limits(grid))
+    assert not was_there and layer.isValid() and layer.name() == "Time slice 20–32 ns"
+    assert not new.exists() and tl.slice_path(store, 20, 32).is_file()
+    assert layer.crs().authid() == "EPSG:25832"
+    extent = layer.extent()
+    assert (extent.xMinimum(), extent.yMinimum(), extent.xMaximum(), extent.yMaximum()) == \
+        (100.0, 218.0, 103.0, 220.0)
+    node = project.layerTreeRoot().findLayer(layer.id())
+    assert node.parent().name() == "Time slices"
+    assert node.parent().parent().name() == "Groundwork"
+    assert tl.slice_layers(project) == {"20-32": layer}
+    assert layer.id() in own_layer_ids(store, project)
+    renderer = layer.renderer()
+    assert isinstance(renderer, QgsSingleBandGrayRenderer)
+    assert renderer.gradient() == QgsSingleBandGrayRenderer.Gradient.WhiteToBlack   # strong: dark
+    lo, hi = np.percentile(grid.values[np.isfinite(grid.values)], [2, 98])
+    assert renderer.contrastEnhancement().minimumValue() == pytest.approx(lo)
+    assert renderer.contrastEnhancement().maximumValue() == pytest.approx(hi)
+
+
+def test_the_same_window_again_replaces_the_file_and_keeps_the_layer_and_its_style(world):
+    from groundwork_geophysics.ui import time_slice_layers as tl
+    store, _prov, project, _a, _b = world
+    wkt = tl.crs_wkt(store.crs_authid)
+    new = tl.slice_folder(store) / "slice_20-32ns.tif.new"
+    tl.write_geotiff(new, _grid(3.0), wkt)
+    layer, _ = tl.show_slice(store, project, new, 20, 32, (3.0, 6.0))
+    layer.dataProvider().block(1, layer.extent(), 6, 4)         # QGIS holds the file open
+    layer.renderer().contrastEnhancement().setMaximumValue(99.0)    # the user's style
+    bigger = _grid(7.0, rows=8, cols=10)
+    tl.write_geotiff(new, bigger, wkt)
+    again, was_there = tl.show_slice(store, project, new, 20, 32, tl.limits(bigger))
+    assert was_there and again.id() == layer.id() and again.isValid()
+    assert (again.width(), again.height()) == (10, 8)
+    assert again.dataProvider().block(1, again.extent(), 10, 8).value(3, 3) == 7.0
+    assert again.renderer().contrastEnhancement().maximumValue() == 99.0
+    assert sorted(p.name for p in tl.slice_folder(store).iterdir()) == ["slice_20-32ns.tif"]
+    assert len(tl.slice_layers(project)) == 1
+    tl.write_geotiff(new, _grid(1.0), wkt)                       # another window: its own layer
+    other, was_there = tl.show_slice(store, project, new, 32, 44, None)
+    assert not was_there and set(tl.slice_layers(project)) == {"20-32", "32-44"}
+
+
+def test_context_layers_never_offers_a_slice_as_terrain(world, fake_iface):
+    from groundwork_geophysics.section.crossing_lines import own_layer_ids
+    from groundwork_geophysics.ui import time_slice_layers as tl
+    from groundwork_geophysics.ui.context_dialog import ContextDialog
+    from qgis.core import QgsRasterLayer
+    store, _prov, project, _a, _b = world
+    wkt = tl.crs_wkt(store.crs_authid)
+    new = tl.slice_folder(store) / "slice_20-32ns.tif.new"
+    tl.write_geotiff(new, _grid(3.0), wkt)
+    layer, _ = tl.show_slice(store, project, new, 20, 32, None)
+    tl.write_geotiff(store.path.parent / "terrain.tif", _grid(500.0), wkt)
+    terrain = QgsRasterLayer(str(store.path.parent / "terrain.tif"), "terrain", "gdal")
+    project.addMapLayer(terrain)
+    dialog = ContextDialog(fake_iface, project, exclude=own_layer_ids(store, project))
+    offered = [dialog.dem_combo.itemData(i) for i in range(dialog.dem_combo.count())]
+    assert terrain.id() in offered and layer.id() not in offered
+    dialog.reject()
+    dialog.deleteLater()
+
+
+def test_the_task_makes_the_slices_and_says_what_it_made(world, qgis_app, tmp_path):
+    from groundwork_geophysics.section.time_slices import SliceOptions
+    from groundwork_geophysics.ui import time_slice_layers as tl
+    from slice_store import add_radargram
+    store, provider, project, a, b = world
+    add_radargram(store, tmp_path, b, "b2", 70, offset=1.0)
+    (tmp_path / "b2.dt").unlink()
+    options = SliceOptions(cell=1.0, fill=0, dewow=False, background=False, level=False)
+    outcomes = []
+    tl.start(store, provider, project, [a.id, b.id], [(20, 26), (26, 32), (200, 210)], options,
+             outcomes.append)
+    _wait(qgis_app, lambda: bool(outcomes))
+    out = outcomes[0]
+    assert out.added == ["20–26 ns", "26–32 ns"] and out.updated == [] and not out.cancelled
+    assert out.message() == ("2 time slices added (20–26 ns, 26–32 ns), in the layer group "
+                             "“Time slices”.")
+    assert out.empty == ["200–210 ns"]
+    assert "No radargram has samples in 200–210 ns" in out.warning()
+    assert "1 radargram is not in the time slices: B: b2 (" in out.warning()
+    layers = tl.slice_layers(project)
+    assert set(layers) == {"20-26", "26-32"}
+    assert sorted(p.name for p in tl.slice_folder(store).iterdir()) == \
+        ["slice_20-26ns.tif", "slice_26-32ns.tif"]
+    from osgeo import gdal
+    ds = gdal.Open(layers["20-26"].source())
+    gt = ds.GetGeoTransform()
+    grid = SliceGrid(ds.GetRasterBand(1).ReadAsArray(), gt[0], gt[3], gt[1])
+    ds = None
+    assert cell(grid, 4.5, 0.5) == 100.0 and cell(grid, 4.5, 2.5) == 300.0
+    assert cell(grid, 20.5, 5.5) == 50.0
+    outcomes.clear()
+    tl.start(store, provider, project, [a.id], [(20, 26)], options, outcomes.append)
+    _wait(qgis_app, lambda: bool(outcomes))
+    assert outcomes[0].message() == ("1 time slice updated (20–26 ns), in the layer group "
+                                     "“Time slices”.")
+    assert set(tl.slice_layers(project)) == {"20-26", "26-32"}
+
+
+def test_a_cancelled_task_leaves_no_file_and_no_layer(world, qgis_app):
+    from groundwork_geophysics.section.time_slices import SliceOptions, prepare
+    from groundwork_geophysics.ui import time_slice_layers as tl
+    store, provider, project, a, b = world
+    task = tl.TimeSlicesTask(prepare(store, provider, [a.id, b.id]), [(20, 26)],
+                             SliceOptions(cell=1.0), tl.slice_folder(store),
+                             tl.crs_wkt(store.crs_authid))
+    task.cancel()
+    assert task.run() is False and task.written == []
+    assert not tl.slice_folder(store).exists() and tl.slice_layers(project) == {}
+
+
+# -- the dialog ------------------------------------------------------------------------------------
+def test_the_dialog_starts_with_everything_ticked_and_sensible_numbers(world):
+    from groundwork_geophysics.core.numbers import fmt_trim
+    from groundwork_geophysics.ui.time_slices_dialog import TimeSlicesDialog
+    store, provider, project, a, b = world
+    dialog = TimeSlicesDialog(store, provider, project)
+    assert dialog.windowTitle() == "Time Slices"
+    assert dialog.profile_list.count() == 2 and dialog.profile_ids() == [a.id, b.id]
+    assert dialog.profile_list.item(0).text() == "A (2 radargrams)"
+    assert dialog.count_label.text() == "2 profiles, 3 radargrams"
+    # a record of 90 ns: a tenth of it, from a tenth after time zero
+    assert (dialog.from_spin.value(), dialog.to_spin.value()) == (9.0, 18.0)
+    assert dialog.from_spin.suffix() == " ns" and dialog.count_spin.value() == 1
+    assert dialog.windows() == [(9.0, 18.0)]
+    assert dialog.window_note.text() == (f"About {fmt_trim(0.45, 1)}–{fmt_trim(0.9, 1)} m at "
+                                         f"{fmt_trim(0.1, 3)} m/ns")
+    assert dialog.cell_spin.value() == 0.05 and dialog.cell_spin.minimum() == 0.01
+    assert dialog.fill_spin.value() == 2 and dialog.fill_spin.suffix() == " cells"
+    for check in (dialog.dewow_check, dialog.background_check, dialog.level_check):
+        assert check.isChecked()
+    assert not dialog.picture_group.isCollapsed()
+    assert dialog.not_changed.text() == "The radargrams are not changed."
+    assert "flat layer" in dialog.background_check.toolTip()
+    options = dialog.options()
+    assert (options.cell, options.fill, options.dewow, options.background, options.level) == \
+        (0.05, 2, True, True, True)
+    assert dialog.ok_button.isEnabled() and dialog.height() <= 580
+    dialog.deleteLater()
+
+
+def test_the_dewow_window_offered_comes_from_the_antenna_or_is_automatic(world, tmp_path):
+    from dataclasses import replace
+
+    from groundwork_geophysics.ui.time_slices_dialog import TimeSlicesDialog
+    store, provider, project, a, b = world
+    dialog = TimeSlicesDialog(store, provider, project)
+    # these files state no antenna and their made-up traces have no dominant frequency:
+    # a fifteenth of the recorded 90 ns, measured on one file
+    assert dialog.dewow_spin.value() == 6.0
+    assert dialog.options().dewow_window == pytest.approx(6 * NS)
+    dialog.dewow_spin.setValue(0.0)
+    assert dialog.dewow_spin.text() == "Automatic" and dialog.options().dewow_window is None
+    dialog.dewow_check.setChecked(False)
+    assert not dialog.dewow_spin.isEnabled() and not dialog.options().dewow
+    dialog.deleteLater()
+    for p in (a, b):
+        for d in store.datasets(p.id):
+            store.save_dataset(replace(d, provenance={**d.provenance, "frequency_mhz": 200.0}))
+    dialog = TimeSlicesDialog(store, provider, project)
+    assert dialog.dewow_spin.value() == 5.5             # 1.1 periods of 200 MHz
+    dialog.deleteLater()
+
+
+def test_several_slices_follow_each_other_and_the_note_says_which(world):
+    from groundwork_geophysics.ui.time_slices_dialog import TimeSlicesDialog
+    store, provider, project, a, b = world
+    dialog = TimeSlicesDialog(store, provider, project)
+    dialog.from_spin.setValue(10.0)
+    dialog.to_spin.setValue(16.0)
+    dialog.count_spin.setValue(3)
+    assert dialog.windows() == [(10.0, 16.0), (16.0, 22.0), (22.0, 28.0)]
+    assert dialog.window_note.text().startswith("3 slices of 6 ns, from 10–16 ns to 22–28 ns; "
+                                                "about ")
+    dialog.deleteLater()
+
+
+def test_ok_waits_for_a_profile_and_a_window(world):
+    from qgis.PyQt.QtCore import Qt
+
+    from groundwork_geophysics.ui.time_slices_dialog import TimeSlicesDialog
+    store, provider, project, a, b = world
+    dialog = TimeSlicesDialog(store, provider, project)
+    dialog.to_spin.setValue(dialog.from_spin.value())
+    assert not dialog.ok_button.isEnabled()
+    assert dialog.problem.text() == "To must be later than From."
+    assert dialog.ok_button.toolTip() == dialog.problem.text()
+    dialog.to_spin.setValue(dialog.from_spin.value() + 5)
+    assert dialog.ok_button.isEnabled() and dialog.problem.text() == ""
+    for i in range(2):
+        dialog.profile_list.item(i).setCheckState(Qt.CheckState.Unchecked)
+    assert not dialog.ok_button.isEnabled() and dialog.problem.text() == "Tick at least one profile."
+    assert dialog.count_label.text() == "0 profiles, 0 radargrams"
+    dialog.profile_list.item(1).setCheckState(Qt.CheckState.Checked)
+    assert dialog.profile_ids() == [b.id] and dialog.count_label.text() == "1 profile, 1 radargram"
+    dialog.deleteLater()
+
+
+def test_the_dialog_remembers_its_last_choice_in_the_project(world):
+    from qgis.PyQt.QtCore import Qt
+
+    from groundwork_geophysics.ui.time_slices_dialog import (SliceSettings, TimeSlicesDialog,
+                                                             read_settings)
+    store, provider, project, a, b = world
+    assert read_settings(project) == SliceSettings()
+    dialog = TimeSlicesDialog(store, provider, project)
+    dialog.profile_list.item(0).setCheckState(Qt.CheckState.Unchecked)
+    dialog.from_spin.setValue(20.0)
+    dialog.to_spin.setValue(32.0)
+    dialog.count_spin.setValue(2)
+    dialog.cell_spin.setValue(0.1)
+    dialog.fill_spin.setValue(0)
+    dialog.background_check.setChecked(False)
+    dialog.reject()                                     # Cancel keeps nothing
+    assert read_settings(project) == SliceSettings()
+    dialog.accept()
+    dialog.deleteLater()
+    saved = read_settings(project)
+    assert saved == SliceSettings(t_from=20.0, t_to=32.0, count=2, cell=0.1, fill=0,
+                                  background=False, unticked=[a.id])
+    assert saved.dewow_ns is None                       # the window offered is not a choice
+    again = TimeSlicesDialog(store, provider, project)
+    assert again.profile_ids() == [b.id]
+    assert again.windows() == [(20.0, 32.0), (32.0, 44.0)]
+    assert again.cell_spin.value() == 0.1 and again.fill_spin.text() == "Off"
+    assert not again.background_check.isChecked() and again.level_check.isChecked()
+    again.dewow_spin.setValue(4.5)
+    again.accept()
+    assert read_settings(project).dewow_ns == 4.5
+    again.deleteLater()
+    assert SliceSettings.from_json("not json") == SliceSettings()
+    assert SliceSettings.from_json('{"cell": 0.001, "count": "x", "fill": -3}') == SliceSettings()
+
+
+def test_the_dialog_follows_the_interface_rules(world):
+    from groundwork_geophysics.ui.time_slices_dialog import TimeSlicesDialog
+    from tests.ui.test_hig_strings import collect, problems
+    store, provider, project, a, b = world
+    dialog = TimeSlicesDialog(store, provider, project)
+    assert problems(collect(dialog), "Time slices") == []
+    dialog.deleteLater()
+
+
+# -- the menu entry --------------------------------------------------------------------------------
+@pytest.fixture
+def plugin(qgis_app, fake_iface):
+    from qgis.core import QgsProject
+    from qgis.PyQt.QtCore import QCoreApplication, QEvent
+
+    from groundwork_geophysics import classFactory
+    QgsProject.instance().clear()
+    plug = classFactory(fake_iface)
+    plug.initGui()
+    yield plug
+    plug.unload()
+    QgsProject.instance().removeAllMapLayers()
+    QgsProject.instance().clear()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+    qgis_app.processEvents()
+
+
+def test_time_slices_is_offered_only_with_radargrams_and_says_why_not(plugin, store_with_model,
+                                                                      tmp_path):
+    from slice_store import add_radargram
+    action = plugin.slices_action
+    texts = [a.text() for a in plugin.actions]
+    assert action.text() == "Time Slices…"
+    assert texts.index("Time Slices…") == texts.index("Profile Ties…") + 1
+    assert not action.isEnabled() and "Open or create a Groundwork project" in action.toolTip()
+    store, profile, _src = store_with_model
+    plugin.set_store(store)
+    assert not action.isEnabled()
+    assert action.toolTip() == ("This project has no radargrams yet: add radar files with "
+                                "Add Data… first")
+    add_radargram(store, tmp_path, profile, "r1", 100)
+    plugin.provider.notify_changed()
+    assert action.isEnabled() and "time window" in action.toolTip()
+    plugin.set_store(None)
+    assert not action.isEnabled()
+
+
+def test_ok_in_the_dialog_adds_the_slice_and_says_so(plugin, qgis_app, tmp_path, fake_iface):
+    from groundwork_geophysics.ui import time_slice_layers as tl
+    store, a, b = make_store(tmp_path)
+    plugin.set_store(store)
+    plugin.time_slices()
+    dialog = plugin._slices_dialog
+    assert dialog is not None and dialog.isVisible() and not dialog.isModal()
+    plugin.time_slices()                                # asked again: the same dialog
+    assert plugin._slices_dialog is dialog
+    assert tl.slice_layers(plugin_project()) == {}      # nothing is made before OK
+    dialog.from_spin.setValue(20.0)
+    dialog.to_spin.setValue(30.0)
+    dialog.accept()
+    assert plugin._slices_dialog is None
+    _wait(qgis_app, lambda: not plugin._slice_tasks)
+    assert set(tl.slice_layers(plugin_project())) == {"20-30"}
+    said = [item.text() for item in fake_iface.messageBar().items()]
+    assert said == ["1 time slice added (20–30 ns), in the layer group “Time slices”."]
+
+
+def plugin_project():
+    from qgis.core import QgsProject
+    return QgsProject.instance()
+
+
+# -- Dataset Info ----------------------------------------------------------------------------------
+def test_dataset_info_stores_the_offset_without_asking_about_drawings(world, monkeypatch):
+    from groundwork_geophysics.ui.dataset_info_dialog import DatasetInfoDialog
+    store, provider, _project, a, _b = world
+    monkeypatch.setattr(DatasetInfoDialog, "_drawings_here", lambda self: True)
+    before = next(d for d in store.datasets(a.id) if d.id == "a1").reader_options
+    dialog = DatasetInfoDialog(store, "a1", provider=provider)
+    assert dialog.radar_box.offset_spin.value() == 0.0
+    dialog.radar_box.offset_spin.setValue(-0.24)
+    dialog.accept()                                     # no question: the section stays put
+    assert not dialog.moved
+    after = next(d for d in store.datasets(a.id) if d.id == "a1").reader_options
+    assert after == {**before, "lateral_offset": -0.24}
+    dialog = DatasetInfoDialog(store, "a2", provider=provider)
+    assert dialog.radar_box.offset_spin.value() == 2.0
+    dialog.radar_box.offset_spin.setValue(0.0)
+    dialog.accept()
+    assert "lateral_offset" not in next(d for d in store.datasets(a.id)
+                                        if d.id == "a2").reader_options
+
+
+def test_the_offset_travels_with_a_packaged_project(world):
+    from pathlib import Path
+
+    from groundwork_geophysics.ui.package_project import _data_parts
+    store, _provider, _project, a, _b = world
+    d = next(d for d in store.datasets(a.id) if d.id == "a2")
+    _parts, options = _data_parts(Path(d.source_path), d.reader_options, "data/A")
+    assert options["lateral_offset"] == 2.0

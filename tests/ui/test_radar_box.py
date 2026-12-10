@@ -248,3 +248,45 @@ def test_the_ground_under_a_new_radargram_is_smoothed_over_2_m(box):
 def test_the_time_zero_tooltip_says_what_is_not_drawn(box):
     assert box.time_zero_edit.toolTip() == ("Samples before time zero are above the ground and "
                                             "are not drawn.")
+
+
+# -- how far the antenna ran beside the line (the channels of an array) ----------------------------
+def test_the_offset_beside_the_line_is_zero_and_not_stored_until_set(box):
+    box.set_info(info())
+    spin = box.offset_spin
+    assert spin.value() == 0.0 and spin.suffix() == " m" and spin.decimals() == 2
+    assert "array" in spin.toolTip() and "left" in spin.toolTip()
+    assert spin.isVisibleTo(box)
+    assert "lateral_offset" not in box.options()
+
+
+def test_a_typed_offset_is_an_option_and_tells_the_dialog(box):
+    box.set_info(info())
+    told = []
+    box.changed.connect(lambda: told.append(1))
+    box.offset_spin.setValue(-0.36)
+    assert told and box.options()["lateral_offset"] == pytest.approx(-0.36)
+    box.offset_spin.clear()                             # the clear button: back to the line
+    assert "lateral_offset" not in box.options()
+
+
+def test_a_stored_offset_is_shown_silently_and_another_file_starts_on_the_line(box):
+    box.set_info(info(), "a.dzt")
+    told = []
+    box.changed.connect(lambda: told.append(1))
+    box.set_options({"lateral_offset": 0.24, "velocity": 1.0e8})
+    assert box.offset_spin.value() == pytest.approx(0.24) and not told
+    assert box.options()["lateral_offset"] == pytest.approx(0.24)
+    box.set_info(info(), "b.dzt")                       # each channel has its own
+    assert box.offset_spin.value() == 0.0
+
+
+def test_dataset_info_shows_the_offset_too(qgis_app):
+    from groundwork_geophysics.ui.radar_box import RadarBox
+    made = RadarBox(vertical_only=True)
+    made.set_info(info())
+    made.set_options({"lateral_offset": 0.12})
+    assert made.offset_spin.isVisibleTo(made)
+    assert made.options()["lateral_offset"] == pytest.approx(0.12)
+    assert "position" not in made.options()
+    made.deleteLater()

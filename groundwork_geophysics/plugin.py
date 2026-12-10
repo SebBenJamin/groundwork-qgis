@@ -71,6 +71,10 @@ class WorkbenchPlugin:
         self.add_data_action = None
         self.context_action = None
         self.ties_action = None
+        self.slices_action = None
+        self._slices_dialog = None              # Time Slices…, non-modal, one at a time
+        self._slice_tasks: list = []            # the running "Making time slices" tasks
+        self._has_radar: bool | None = None     # the store holds radargrams; None: not asked
         self.help_action = None
         self.about_action = None
         self.ties_panel = None
@@ -139,6 +143,9 @@ class WorkbenchPlugin:
         self.delete_action = self.add_action("Delete Profile…", lambda: self.delete_profile())
         self.context_action = self.add_action("Context Layers…", self.edit_context)
         self.ties_action = self.add_action("Profile Ties…", self.show_ties_panel)
+        from .ui.time_slices_dialog import MENU_TEXT as SLICES_TEXT, MENU_TIP as SLICES_TIP
+        self.slices_action = self.add_action(SLICES_TEXT, self.time_slices)
+        self.slices_action.setProperty("enabled_tip", SLICES_TIP)
         self.plates_action = self.add_action("Plates…", self.show_plates)
         self.menu.addSeparator()
         self.add_action("Show Section Panel", self.show_section_panel)
@@ -206,8 +213,12 @@ class WorkbenchPlugin:
         self._close_data_dialog()
         self._close_context_dialog()
         self._close_plates_dialog()
+        self._close_slices_dialog()
         self._close_ties_panel()
         self._close_borehole_viewer()
+        for task in list(self._slice_tasks):    # no slice task calls back any more
+            task.cancel()
+        self._slice_tasks.clear()
         if self.map_link is not None:
             self.map_link.unload()
             self.map_link = None
@@ -238,6 +249,7 @@ class WorkbenchPlugin:
         self.pick_action = self.new_profile_action = self.add_data_action = None
         self.rename_action = self.delete_action = None
         self.context_action = self.ties_action = self.plates_action = None
+        self.slices_action = None
         self.viewer_action = None
         self.help_action = self.about_action = None
         from .patterns import unregister_svg_path
@@ -278,6 +290,9 @@ class WorkbenchPlugin:
         self._close_data_dialog()             # it adds to the old store
         self._close_context_dialog()
         self._close_plates_dialog()           # it edits the old store's plates
+        self._close_slices_dialog()           # it lists the old store's profiles
+        for task in list(self._slice_tasks):  # slices of the old store are not shown
+            task.cancel()
         self._close_ties_panel()
         if self.dock is not None:
             self.dock.set_provider(None)
@@ -288,6 +303,7 @@ class WorkbenchPlugin:
             self.model_reader.cancel()
             self.model_reader = None
         self.provider = None
+        self._has_radar = None
         self._view3d_stale = False
         if store is not None:
             project = QgsProject.instance()
@@ -334,6 +350,7 @@ class WorkbenchPlugin:
             self.provider.near_miss = read_settings(project).near_miss
             self.provider.on_context_error = self._log_context_error
             self.provider.on_data_change.append(self._schedule_derived)
+            self.provider.on_data_change.append(self._radar_may_differ)  # a first radargram
             self._sync_derived(create=True, keep=from_project)
             self.provider.on_change.append(self._schedule_3d)
             self.provider.on_data_change.append(lambda: self._schedule_3d(boreholes=True))
@@ -854,10 +871,23 @@ class WorkbenchPlugin:
         no_project = "Open or create a Groundwork project first"
         has_store = self.store is not None
         has_profile = self.dock is not None and self.dock.current_profile_id() is not None
+        has_radar = False
+        if has_store and self.slices_action is not None:
+            from .section.time_slices import has_radargrams
+            from .ui.time_slices_dialog import NO_RADAR_TIP
+            if self._has_radar is None:         # asked once, until the data change
+                try:
+                    self._has_radar = has_radargrams(self.store)
+                except Exception:               # an unreadable store: nothing to slice
+                    self._has_radar = False
+            has_radar, no_radar = self._has_radar, NO_RADAR_TIP
+        else:
+            no_radar = no_project
         for action, ok, why in ((self.new_profile_action, has_store, no_project),
                                 (self.add_data_action, has_store, no_project),
                                 (self.context_action, has_store, no_project),
                                 (self.ties_action, has_store, no_project),
+                                (self.slices_action, has_radar, no_radar),
                                 (self.plates_action, has_store, no_project),
                                 (self.view3d_action, has_store, no_project),
                                 (self.package_action, has_store, no_project),
@@ -1087,6 +1117,82 @@ class WorkbenchPlugin:
         if dialog is not None:
             dialog.reject()
             dialog.deleteLater()
+
+    # -- time slices ---------------------------------------------------------------------------
+    def _radar_may_differ(self) -> None:
+        """The data changed: Time Slices… is offered when there are radargrams now."""
+        self._has_radar = None
+        self._update_actions()
+
+    def time_slices(self):
+        """Time Slices…: choose the profiles, the time window and the picture in a non-modal
+        dialog (one at a time; asked again, it comes to the front); OK makes the slices in a
+        QGIS task and adds them as layers."""
+        from qgis.PyQt.QtCore import Qt as QtNs
+        from qgis.PyQt.QtGui import QGuiApplication
+
+        from .ui.time_slices_dialog import TimeSlicesDialog
+        if self.store is None or self.provider is None:
+            return
+        if self._slices_dialog is not None:
+            self._slices_dialog.show()
+            self._slices_dialog.raise_()
+            self._slices_dialog.activateWindow()
+            return
+        QGuiApplication.setOverrideCursor(QtNs.CursorShape.WaitCursor)   # a file may be read
+        try:
+            dialog = TimeSlicesDialog(self.store, self.provider, QgsProject.instance(),
+                                      self.iface.mainWindow())
+        finally:
+            QGuiApplication.restoreOverrideCursor()
+        dialog.accepted.connect(lambda: self._make_slices(dialog))
+        dialog.finished.connect(lambda _r, d=dialog: self._slices_finished(d))
+        self._slices_dialog = dialog
+        dialog.show()
+
+    def _make_slices(self, dialog) -> None:
+        """OK in Time Slices…: make the slices in the background, then say what was made."""
+        from .ui import time_slice_layers
+        if self.store is None or self.provider is None:
+            return
+        store, tasks = self.store, self._slice_tasks
+        made = []
+
+        def done(outcome) -> None:
+            if made and made[0] in tasks:
+                tasks.remove(made[0])
+            if self.store is not store:         # another project meanwhile: nothing to say
+                return
+            if outcome.message():
+                bar = getattr(self.iface, "messageBar", None)
+                if bar is not None:
+                    bar().pushSuccess(MENU_TITLE, outcome.message())
+            elif outcome.cancelled:
+                self._info("No time slice was made: the task was cancelled.")
+            if outcome.warning():
+                self._warn(outcome.warning())
+                for name, why in outcome.left_out:
+                    QgsMessageLog.logMessage(f"Time slices: {name} was left out: {why}",
+                                             MENU_TITLE, Qgis.MessageLevel.Warning)
+        try:
+            task = time_slice_layers.start(store, self.provider, QgsProject.instance(),
+                                           dialog.profile_ids(), dialog.windows(),
+                                           dialog.options(), done)
+        except Exception as exc:                # noqa: BLE001 - e.g. the store cannot be read
+            self._warn(f"The time slices could not be made: {exc}")
+            return
+        made.append(task)
+        tasks.append(task)
+
+    def _slices_finished(self, dialog):
+        if self._slices_dialog is dialog:
+            self._slices_dialog = None
+        dialog.deleteLater()
+
+    def _close_slices_dialog(self):
+        dialog = self._slices_dialog
+        if dialog is not None:
+            dialog.reject()                     # finished: forgotten and deleted
 
     def _close_context_dialog(self):
         dialog, self._context_dialog = self._context_dialog, None

@@ -223,11 +223,70 @@ The low frequency reaches deeper with coarser detail; the high frequency shows f
 near the surface and fades sooner. The same velocity and the same placement for both keep them
 comparable.
 
+## Time slices
+
+A time slice is a map of how strong the reflections are in one time window, made from many
+radargrams at once: dense parallel lines, or the channels of an array. Walls, pits, pipes and
+fills that are hard to follow from one radargram to the next show as shapes on the map. The
+slice is a raster layer (a GeoTIFF beside the Groundwork project) in the group **Time slices**,
+and you style it in QGIS like any raster.
+
+A slice is a picture made from the radargrams, not data. The radargrams are not changed.
+
+1. Add the radargrams to their profiles, each with its **time zero**. The time window is
+   counted from each radargram's own time zero, so a wrong one puts that radargram at another
+   depth than its neighbours.
+2. For the channels of an array: put the channels of one pass on one profile, and type for each
+   how far its antenna ran beside the line, under **Antenna beside the line** in Add Data or
+   in [Dataset info](dataset-info.md). Positive is to the left of the line's direction: with
+   the profile along the middle antenna and antennas 12 cm apart, the neighbours are 0.12 m
+   and −0.12 m, the next ones 0.24 m and −0.24 m. The radargram is drawn the same in its
+   section; only the slice uses the number.
+3. **Groundwork → Time Slices…**. Tick the profiles, type the window **From** and **To** in ns
+   after time zero, and press **OK**. The slices are made in the background (QGIS's task
+   button at the bottom shows the progress and can cancel) and a message says what was added.
+
+| Part | What you choose |
+|---|---|
+| Profiles | Whose radargrams go into the slice. The line below counts them |
+| Time Window | **From** and **To** in ns after time zero. When all radargrams have the same velocity, the line below gives the window as depth. **Number of slices** above 1 makes that many slices of the same thickness one after the other, each a layer of its own |
+| Grid | **Cell size**: all traces that fall into a cell are averaged; not below 1 cm. **Fill gaps up to**: empty cells this close to a cell with traces take the mean of their neighbours, so the strips between lines or channels close; 0 leaves them empty |
+| Picture | Three steps that only change the picture, all on at the start (below) |
+
+The steps under **Picture**:
+
+- **Remove drift (dewow)** takes the slow drift off each trace, as a running mean over the
+  window beside it. The window offered fits the antenna: 1.1 periods of its frequency, measured
+  from the traces when the file does not state it. **Automatic** fits it to each radargram.
+- **Remove background (mean trace of each line)** takes away what all traces of a radargram
+  share: the antenna's ringing, which would otherwise fill the slice. A flat layer that runs
+  along a whole line is the same in every trace too and vanishes from the slice. Read such a
+  layer in the profile.
+- **Level lines and channels** scales each radargram, then each profile, to the same median.
+  The antennas of an array and the passes of a survey differ in strength as a whole, and
+  without this step they show as stripes.
+
+What to keep in mind when reading a slice:
+
+- It is levelled, so it shows where reflections are stronger or weaker than around them. It
+  is not a measure of amplitude: do not compare its numbers between two surveys, or with the
+  amplitudes in a radargram.
+- A slice is as good as the positions of its traces. A line recorded with a distance wheel
+  rarely has exactly the length of its profile line; over tens of metres the traces then
+  drift by decimetres against a line measured with GPS, and small objects smear between
+  neighbouring lines. [Fit the file between two points](#fitting-a-file-between-two-points)
+  of its profile when you know where it started and ended.
+- The same window made again replaces its file and layer, with the style you gave it. Slices
+  of other windows stay. The files are named after their window, such as `slice_20-32ns.tif`,
+  in the folder `<project>_slices` beside the Groundwork project.
+- A radargram that cannot be read is left out, and the message names it.
+
 ## In Dataset info, on plates and in 3D
 
 - **[Dataset info](dataset-info.md)** shows the antenna, the number of traces and samples and
   the time window, and edits the velocity (or dielectric constant), time zero, where time zero
-  lies and the smoothing of the ground.
+  lies, the smoothing of the ground and how far the antenna ran beside the line (for
+  [time slices](#time-slices)).
 - **[Report plates](plates.md)** draw the radargram in its frame with a small *Amplitude* key,
   and the line under the section states the velocity.
 - **[The 3D view](3d-view.md)** shows a radargram as a section picture under its profile.

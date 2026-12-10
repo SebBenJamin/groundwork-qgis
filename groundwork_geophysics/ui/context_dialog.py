@@ -101,7 +101,9 @@ class ContextDialog(QDialog):
         vectors = [lyr for lyr in layers if isinstance(lyr, QgsVectorLayer)]
         by_geom = {kind: [lyr for lyr in vectors if _geometry(lyr) == kind]
                    for kind in ("point", "polygon")}
-        rasters = [lyr for lyr in layers if lyr.type() == QgsMapLayer.LayerType.RasterLayer]
+        # a time slice is the plugin's own picture, never the terrain
+        rasters = [lyr for lyr in layers if lyr.type() == QgsMapLayer.LayerType.RasterLayer
+                   and lyr.id() not in exclude]
 
         self.buffer_spin = _spin(0, MAX_DISTANCE, 25.0)
         self.buffer_spin.setObjectName("search_distance")

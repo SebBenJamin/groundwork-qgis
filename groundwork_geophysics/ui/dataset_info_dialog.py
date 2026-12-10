@@ -90,6 +90,14 @@ def _hanging(options: dict) -> tuple:
             float(o.get("ground_smoothing") or 0.0) if zero != "datum" else None)
 
 
+def _beside(options: dict) -> float:
+    """How far the antenna ran beside the profile line (m, ``lateral_offset``; 0 without)."""
+    try:
+        return float((options or {}).get("lateral_offset") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _stored_info(d):
     """A ``SegyInfo`` from what the reader recorded when the section was added (the file
     itself is not at hand); None when too little was recorded."""
@@ -354,5 +362,11 @@ class DatasetInfoDialog(QDialog):
             if moves:
                 d = replace(d, reader_options=options)
                 self.moved = True
+            elif _beside(options) != _beside(old):  # moves nothing in the section
+                kept = {k: v for k, v in (self.dataset.reader_options or {}).items()
+                        if k != "lateral_offset"}
+                if _beside(options):
+                    kept["lateral_offset"] = _beside(options)
+                d = replace(d, reader_options=kept)
         self.store.save_dataset(d)
         super().accept()

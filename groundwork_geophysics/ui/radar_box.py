@@ -1,7 +1,7 @@
 """'Radargram': how a radar file (GSSI .dzt and .nx, pulseEKKO .dt1 + .hd) is hung (the radar velocity,
-typed as a velocity or as a dielectric constant; time zero; where time zero lies) and how its
-traces are placed along the profile (the distances in the file, a trace spacing, or a
-coordinate file).
+typed as a velocity or as a dielectric constant; time zero; where time zero lies; how far the
+antenna ran beside the profile line, for the channels of an array) and how its traces are
+placed along the profile (the distances in the file, a trace spacing, or a coordinate file).
 
 The same public shape as ``segy_box.SegyBox``: used by Add Data, and by Dataset Info with its
 vertical rows only (``vertical_only``). The box knows the file only through its
@@ -18,7 +18,7 @@ import math
 
 import numpy as np
 from qgis.core import QgsCoordinateReferenceSystem, QgsProject
-from qgis.gui import QgsProjectionSelectionWidget
+from qgis.gui import QgsDoubleSpinBox, QgsProjectionSelectionWidget
 from qgis.PyQt.QtCore import pyqtSignal
 from qgis.PyQt.QtWidgets import (QButtonGroup, QCheckBox, QGridLayout, QGroupBox, QLabel,
                                  QRadioButton, QSizePolicy, QWidget)
@@ -67,6 +67,11 @@ SAME_POINTS = "From and To must be two different points."
 VELOCITY_TIP = ("Radar velocity in the ground, in m/ns (0.1 m/ns is common in dry sand); "
                 "Groundwork assumes none")
 DIELECTRIC_TIP = "Relative dielectric constant: the velocity is 0.2998 m/ns divided by its root"
+OFFSET_TIP = ("For the channels of an array: how far this antenna ran beside the line; positive "
+              "to the left of the line's direction. Used for time slices; the radargram is "
+              "drawn the same")
+#: m: the largest distance beside the line that can be entered
+MAX_OFFSET = 1000.0
 TIME_ZERO_TIP = "Samples before time zero are above the ground and are not drawn."
 #: the "Time zero is" choices of a radargram (no correction to the ground)
 ZEROS = ("ground", "datum")
@@ -121,6 +126,15 @@ class RadarBox(QGroupBox):
                                     self._edited)
         self.smoothing_edit = line_edit("smoothing_edit", SMOOTHING_TIP, self._edited)
         self.smoothing_edit.setText(show(DEFAULT_SMOOTHING, 2))
+        self.offset_spin = QgsDoubleSpinBox()
+        self.offset_spin.setObjectName("lateral_offset_spin")
+        self.offset_spin.setDecimals(2)
+        self.offset_spin.setRange(-MAX_OFFSET, MAX_OFFSET)
+        self.offset_spin.setSingleStep(0.01)
+        self.offset_spin.setSuffix(" m")
+        self.offset_spin.setClearValue(0.0)
+        self.offset_spin.setToolTip(OFFSET_TIP)
+        self.offset_spin.valueChanged.connect(self._edited)
         group = QButtonGroup(self)
         self.by_file, self.by_spacing, self.by_table = (
             QRadioButton(t) for t in ("Distance in the file", "Trace spacing", "A coordinate file"))
@@ -159,6 +173,7 @@ class RadarBox(QGroupBox):
                 ("zero", "Time zero is", row(self.zero_combo)),
                 ("datum", "Height of time zero (m)", row(self.datum_edit)),
                 ("smoothing", "Smooth the ground over (m)", row(self.smoothing_edit)),
+                ("offset", "Antenna beside the line", row(self.offset_spin)),
                 ("position", "Traces are placed by",
                  row(self.by_file, self.by_spacing, self.by_table)),
                 ("position_note", "", self.position_note),
@@ -184,7 +199,7 @@ class RadarBox(QGroupBox):
                 grid.addWidget(widget, r, 1)
             self._rows[name] = (label, widget)
         chain = (self.velocity_edit, self.dielectric_edit, self.time_zero_edit, self.zero_combo,
-                 self.datum_edit, self.smoothing_edit, self.by_file, self.by_spacing,
+                 self.datum_edit, self.smoothing_edit, self.offset_spin, self.by_file, self.by_spacing,
                  self.by_table, self.from_edit, self.to_edit, self.fit_check, self.spacing_edit,
                  self.coords.file, self.coords.number_combo, self.coords.easting_combo,
                  self.coords.northing_combo, self.crs_widget)
@@ -218,6 +233,7 @@ class RadarBox(QGroupBox):
                 self.datum_edit.clear()
                 self.smoothing_edit.setText(show(DEFAULT_SMOOTHING, 2))
                 self.spacing_edit.clear()
+                self.offset_spin.setValue(0.0)      # each channel of an array has its own
                 self.fit_check.setChecked(False)
                 self._span, self._span_typed = None, False
                 self._fill_velocity(info.velocity if info.dielectric else None,
@@ -304,6 +320,11 @@ class RadarBox(QGroupBox):
                     self.smoothing_edit.setText(show(float(o["ground_smoothing"]), 2))
                 except (TypeError, ValueError):
                     self.smoothing_edit.setText(str(o["ground_smoothing"]))
+            if o.get("lateral_offset") is not None:
+                try:
+                    self.offset_spin.setValue(float(o["lateral_offset"]))
+                except (TypeError, ValueError):
+                    self.offset_spin.setValue(0.0)
             if not self.vertical_only:
                 self._set_placement(o)
         finally:
@@ -410,9 +431,9 @@ class RadarBox(QGroupBox):
 
     def options(self) -> dict:
         """The reader options and the hanging (``velocity`` m/s, ``time_zero`` s, ``zero``,
-        ``datum``); ``span`` (From, To in m) when the user typed them and ``fit_length`` when
-        the file is to be fitted between them; only the keys that apply, and only values that
-        can be read."""
+        ``datum``, ``lateral_offset`` in m when it is not 0); ``span`` (From, To in m) when
+        the user typed them and ``fit_length`` when the file is to be fitted between them;
+        only the keys that apply, and only values that can be read."""
         o: dict = {}
         if not self.vertical_only:
             o.update(self._placement_options())
@@ -431,6 +452,9 @@ class RadarBox(QGroupBox):
             smoothing = number(self.smoothing_edit.text())
             if smoothing is not None and smoothing >= 0:
                 o["ground_smoothing"] = smoothing
+        offset = round(self.offset_spin.value(), 2)
+        if offset:
+            o["lateral_offset"] = offset
         if self._fit_shown():
             span = self.span()
             if self._span_typed and span is not None:
@@ -639,7 +663,7 @@ class RadarBox(QGroupBox):
             "velocity": True, "velocity_note": bool(self.velocity_note.text()),
             "time_zero": True, "time_zero_note": bool(self.time_zero_note.text()),
             "zero": True, "datum": self.zero() != "ground",
-            "smoothing": self.zero() == "ground",
+            "smoothing": self.zero() == "ground", "offset": True,
             "position": place, "position_note": bool(self.position_note.text()),
             "span": fit, "length": fit and bool(self.length_label.text()),
             "direction": fit and bool(self.direction_note.text()),
