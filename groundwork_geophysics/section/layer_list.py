@@ -1,5 +1,6 @@
 """Layer list of the section panel: visibility, opacity and colour scale per dataset, and
-a context menu to remove a dataset from its profile."""
+a context menu to remove a dataset from its profile. The channels of an array radar share
+one row, which shows one channel at a time and steps through them."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -76,6 +77,29 @@ HANDLE_TIP = "Drag to change the drawing order (the top row is drawn on top)"
 ROW_MIME = "application/x-groundwork-section-layer"
 SCALE_TIP = "Colour scale and display (cells, smooth, contours, coverage)"
 SCALE_TRACES_TIP = "Colour scale, clip and amplitude display"
+#: the row of an array radar's channels: its key among the rows (the others have their
+#: dataset's id)
+CHANNELS_ROW = "channels"
+#: the keys that step through the channels while the section panel has the keyboard (Page
+#: Up and Page Down alone step through the profiles)
+PREVIOUS_CHANNEL_KEY = "Shift+PgUp"
+NEXT_CHANNEL_KEY = "Shift+PgDown"
+PREVIOUS_CHANNEL_TIP = "Previous channel (Shift+Page Up)"
+NEXT_CHANNEL_TIP = "Next channel (Shift+Page Down)"
+FIRST_CHANNEL_TIP = "This is the first channel of this pass"
+LAST_CHANNEL_TIP = "This is the last channel of this pass"
+CHANNEL_POSITION = "{i} of {n} · {offset} m"
+CHANNEL_POSITION_TIP = ("Channel {i} of {n}, counted from the left of the line; it ran "
+                        "{beside}.\nStep through the channels with the arrows, the mouse wheel "
+                        "over this row, or Shift+Page Up and Shift+Page Down. The view and "
+                        "the display stay.")
+CHANNEL_ON_LINE = "on the line"
+CHANNEL_LEFT = "{d} m to the left of the line"
+CHANNEL_RIGHT = "{d} m to the right of the line"
+SEPARATE_TEXT = "Show Channels as Separate Layers"
+SEPARATE_TIP = ("One row per channel, each with its own display, opacity and tick, to draw "
+                "channels over each other. Unticked: one row that shows one channel at a "
+                "time and steps through them")
 
 
 def _scale_text(layer: SectionLayer) -> str:
@@ -150,6 +174,28 @@ def clip_text(percent: float) -> str:
     return f"clip {QLocale().toString(p, 'f', 0 if p == int(p) else 1)} %"
 
 
+def offset_text(offset: float) -> str:
+    """"+0.12", "-0.36", "0.00": how far a channel ran beside the line in m (positive to the
+    left), to the centimetre with its sign, in the QGIS locale."""
+    from qgis.PyQt.QtCore import QLocale
+    v = round(float(offset), 2) + 0.0
+    return ("+" if v > 0 else "") + QLocale().toString(v, "f", 2)
+
+
+def channel_position_text(group) -> str:
+    """"4 of 7 · 0.00 m": which channel of its pass a group shows and how far it ran beside
+    the line."""
+    return CHANNEL_POSITION.format(i=group.shown + 1, n=len(group.channels),
+                                   offset=offset_text(group.current.offset))
+
+
+def _beside_text(offset: float) -> str:
+    v = round(float(offset), 2) + 0.0
+    if v == 0:
+        return CHANNEL_ON_LINE
+    return (CHANNEL_LEFT if v > 0 else CHANNEL_RIGHT).format(d=offset_text(abs(v)).lstrip("+"))
+
+
 def _exec_once(menu: QMenu, pos) -> None:
     """Show a context menu, then free it (it is parented to the list and would pile up)."""
     menu.exec(pos)
@@ -167,17 +213,27 @@ class _ElidedCheck(QCheckBox):
     def full_text(self) -> str:
         return self._full
 
+    def set_full_text(self, text: str) -> None:
+        """Another name in the same place (the row of an array's channels), cut as the
+        box's width needs."""
+        if text != self._full:
+            self._full = text
+            self._elide()
+
     def sizeHint(self):
         hint = super().sizeHint()
         cut = self.fontMetrics().horizontalAdvance(self.text())
         full = self.fontMetrics().horizontalAdvance(self._full)
         return QSize(hint.width() - cut + full, hint.height())
 
-    def resizeEvent(self, event):
+    def _elide(self) -> None:
         indicator = self.style().pixelMetric(self.style().PixelMetric.PM_IndicatorWidth) + 8
         room = max(10, self.width() - indicator)
         super().setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideMiddle,
                                                       room))
+
+    def resizeEvent(self, event):
+        self._elide()
         super().resizeEvent(event)
 
 
@@ -265,6 +321,9 @@ class _LayerRow(QWidget):
     def __init__(self, layer: SectionLayer, owner: "LayerList"):
         super().__init__()
         self.dataset_id = layer.dataset.id
+        #: the row's key among the list's rows: its dataset's id (``CHANNELS_ROW`` for the
+        #: row of an array's channels, whose dataset is the channel shown)
+        self.key = self.dataset_id
         self._owner = owner
         self.handle = _DragHandle(self)
         self.check = _ElidedCheck(layer_name(layer.dataset))
@@ -287,13 +346,24 @@ class _LayerRow(QWidget):
             lambda pos: _exec_once(owner.row_menu(self.dataset_id), self.mapToGlobal(pos)))
         for child in (self.check, self.opacity, self.scale_button):     # menu on the controls too
             child.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(2, 1, 2, 1)
+        # the controls in one line; a row of channels adds a second one below it
+        box = QVBoxLayout(self)
+        box.setContentsMargins(2, 1, 2, 1)
+        gap = box.spacing()                     # the style's, between the controls
+        box.setSpacing(0)
+        row = self._line = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(gap)
+        box.addLayout(row)
         row.addWidget(self.handle)
         row.addWidget(self.check, 1)
         row.addWidget(self.opacity)
         row.addWidget(self.scale_button)
+        self._add_lines(box)
         self.update_from(layer)
+
+    def _add_lines(self, box: QVBoxLayout) -> None:
+        """More lines under the controls (none for an ordinary row)."""
 
     def update_from(self, layer: SectionLayer) -> None:
         style = layer.style
@@ -319,12 +389,11 @@ class _LayerRow(QWidget):
     def _others(self) -> int:
         """Width of the row without the name and the summary: margins, the handle, the
         opacity slider and the spacing between them."""
-        layout = self.layout()
-        margins = layout.contentsMargins()
+        margins = self.layout().contentsMargins()
         shown = [w for w in (self.handle, self.check, self.opacity, self.scale_button)
                  if not w.isHidden()]
         fixed = sum(w.minimumWidth() for w in shown if w in (self.handle, self.opacity))
-        gaps = max(0, layout.spacing()) * (len(shown) - 1)
+        gaps = max(0, self._line.spacing()) * (len(shown) - 1)
         return margins.left() + margins.right() + fixed + gaps
 
     def widths(self) -> tuple[int, int]:
@@ -338,6 +407,12 @@ class _LayerRow(QWidget):
         """The row's width with the name in full and the summary at its least."""
         return (self._others() + self.check.sizeHint().width()
                 + self.scale_button.minimumSizeHint().width())
+
+    def minimumSizeHint(self):
+        """The row at its least (name and summary cut), whatever width the summary is held
+        at just now: the layout's own least would follow the summary's width, which follows
+        the row's (``_share_room``), and the list's width could swing between two states."""
+        return QSize(self.widths()[0], super().minimumSizeHint().height())
 
     def _share_room(self) -> None:
         """The name gets the room first: the summary is cut (down to its least) before the
@@ -358,7 +433,7 @@ class _LayerRow(QWidget):
         mouse)."""
         drag = QDrag(self)
         mime = QMimeData()
-        mime.setData(ROW_MIME, QByteArray(self.dataset_id.encode("utf-8")))
+        mime.setData(ROW_MIME, QByteArray(self.key.encode("utf-8")))
         drag.setMimeData(mime)
         drag.setPixmap(self.grab())
         drag.setHotSpot(QPoint(self.handle.width() // 2, self.height() // 2))
@@ -370,8 +445,117 @@ class _LayerRow(QWidget):
         self._owner.set_opacity(self.dataset_id, self.opacity.value() / 100.0)
 
 
+class _ChannelRow(_LayerRow):
+    """The row of an array radar's channels: the controls of the channel shown, as any row
+    has them, and under them where it stands in its pass ("4 of 7 · 0.00 m") between an arrow
+    to the previous and one to the next channel. The mouse wheel over the row steps too. The
+    row is as wide as an ordinary one: the position has a fixed place under the name."""
+
+    def __init__(self, layer: SectionLayer, owner: "LayerList", group):
+        self._group = group
+        self._wheel = 0
+        super().__init__(layer, owner)
+        self.key = CHANNELS_ROW
+
+    def _add_lines(self, box: QVBoxLayout) -> None:
+        self.previous_button, self.next_button = QToolButton(), QToolButton()
+        self.previous_button.setArrowType(Qt.ArrowType.LeftArrow)
+        self.next_button.setArrowType(Qt.ArrowType.RightArrow)
+        for button, step in ((self.previous_button, -1), (self.next_button, 1)):
+            button.setAutoRaise(True)
+            button.setAutoRepeat(True)          # held down: on through the channels
+            button.setAutoRepeatDelay(400)
+            button.setAutoRepeatInterval(150)
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            button.clicked.connect(lambda _=False, s=step: self._owner.step_channel(s))
+        self.position = QLabel()
+        self.position.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        line = QHBoxLayout()
+        line.setContentsMargins(self.handle.minimumWidth(), 0, 0, 2)
+        line.setSpacing(2)
+        for widget in (self.previous_button, self.position, self.next_button):
+            widget.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+            line.addWidget(widget)
+        line.addStretch(1)
+        box.addLayout(line)
+        self._stepper = line
+        self.opacity.installEventFilter(self)   # the wheel steps over the whole row
+
+    def update_from(self, layer: SectionLayer, group=None) -> None:
+        if group is not None:
+            self._group = group
+        self.dataset_id = layer.dataset.id
+        self.check.set_full_text(layer_name(layer.dataset))
+        super().update_from(layer)
+        self._sync_position()
+
+    def _sync_position(self) -> None:
+        from dataclasses import replace as with_
+        group = self._group
+        metrics = self.position.fontMetrics()
+        # as wide as the widest position of this pass: the arrows stay where they are
+        widest = max(metrics.horizontalAdvance(channel_position_text(with_(group, shown=i)))
+                     for i in range(len(group.channels)))
+        if self.position.minimumWidth() != widest + 4:
+            self.position.setFixedWidth(widest + 4)
+        self.position.setText(channel_position_text(group))
+        self.position.setToolTip(CHANNEL_POSITION_TIP.format(
+            i=group.shown + 1, n=len(group.channels),
+            beside=_beside_text(group.current.offset)))
+        for button, step, tip, end in (
+                (self.previous_button, -1, PREVIOUS_CHANNEL_TIP, FIRST_CHANNEL_TIP),
+                (self.next_button, 1, NEXT_CHANNEL_TIP, LAST_CHANNEL_TIP)):
+            on = group.stepped(step) is not None
+            if not on and button.isDown():
+                button.setDown(False)           # held down to the end: the repeat stops
+            button.setEnabled(on)
+            button.setToolTip(tip if on else end)
+
+    def _name_hint(self) -> int:
+        """The name's width in full for the longest name of the pass: the list's width does
+        not change from channel to channel."""
+        own = self.check.sizeHint().width() - \
+            self.check.fontMetrics().horizontalAdvance(self.check.full_text())
+        return own + max(self.check.fontMetrics().horizontalAdvance(c.name)
+                         for c in self._group.channels)
+
+    def widths(self) -> tuple[int, int]:
+        button = self.scale_button
+        return (self._others() + MIN_NAME_WIDTH + button.minimumSizeHint().width(),
+                self._others() + self._name_hint() + button.sizeHint().width())
+
+    def name_width(self) -> int:
+        return self._others() + self._name_hint() + self.scale_button.minimumSizeHint().width()
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        margins = self.layout().contentsMargins()
+        stepper = self._stepper.minimumSize().width() + margins.left() + margins.right()
+        return QSize(max(hint.width(), stepper), hint.height())
+
+    def wheelEvent(self, event):
+        """One notch of the wheel, one channel: away from the user the previous one, towards
+        the user the next. Taken also at the ends of the pass, so that the list does not
+        scroll instead."""
+        self._wheel += event.angleDelta().y()
+        steps = int(self._wheel / 120)          # whole notches; the rest is kept
+        self._wheel -= steps * 120
+        for _ in range(abs(steps)):
+            if not self._owner.step_channel(-1 if steps > 0 else 1):
+                break
+        event.accept()
+
+    def eventFilter(self, obj, event):
+        if obj is self.opacity and event.type() == QEvent.Type.Wheel:
+            self.wheelEvent(event)
+            return True
+        return super().eventFilter(obj, event)
+
+
 class LayerList(QWidget):
-    """One row per dataset of the open profile, topmost layer first."""
+    """One row per dataset of the open profile, topmost layer first; the channels of an
+    array radar share one row (``_ChannelRow``) unless the profile shows them as separate
+    layers."""
 
     style_changed = pyqtSignal(str)
     dataset_removed = pyqtSignal(str)
@@ -387,7 +571,9 @@ class LayerList(QWidget):
         self.message_bar = None
         self._install_task = None
         self._layers: dict[str, SectionLayer] = {}
-        self._rows: dict[str, _LayerRow] = {}
+        self._rows: dict[str, _LayerRow] = {}   # by row key, top first
+        self._order: list[str] = []             # every layer's dataset id, top first
+        self._group = None                      # the open profile's channels in one row
         title = QLabel("<b>Layers</b>")
         self._empty = QLabel(NO_DATASETS)
         self._empty.setStyleSheet("color: gray;")
@@ -462,29 +648,71 @@ class LayerList(QWidget):
         self.setMinimumWidth(MIN_WIDTH)
 
     def dataset_ids(self) -> list[str]:
-        return list(self._rows)
+        """The dataset of each row, top first (of a row of channels: the channel shown)."""
+        return [row.dataset_id for row in self._rows.values()]
+
+    def channel_group(self):
+        """The channels the list shows in one row (``core.channel_group.ChannelGroup``), or
+        None."""
+        return self._group
+
+    def _channels_of(self, layers: list[SectionLayer]):
+        """The channel group of the profile ``layers`` belong to, when the provider shows
+        its channels as one layer and every channel is among the layers."""
+        group_of = getattr(self.provider, "channel_group", None)
+        if not layers or group_of is None:
+            return None
+        group = group_of(layers[0].dataset.profile_id)
+        if group is None or any(i not in self._layers for i in group.ids):
+            return None
+        return group
+
+    def _key_of(self, dataset_id: str) -> str:
+        """The key of the row that shows ``dataset_id`` (a row's key is taken as it is)."""
+        if dataset_id not in self._rows and self._group is not None \
+                and self._group.index_of(dataset_id) is not None:
+            return CHANNELS_ROW
+        return dataset_id
+
+    def _row_of(self, dataset_id: str) -> _LayerRow | None:
+        return self._rows.get(self._key_of(dataset_id))
 
     def set_layers(self, provider, layers: list[SectionLayer]) -> None:
         """Show ``layers`` (drawing order, bottom first). Rows are rebuilt only when the
-        set of datasets changes, otherwise updated in place."""
+        set of datasets changes, otherwise updated in place. The channels of an array radar
+        get one row, where the topmost of them is drawn."""
         self.provider = provider
         self._layers = {la.dataset.id: la for la in layers}
-        ids = [la.dataset.id for la in reversed(layers)]
-        if ids != list(self._rows):
+        self._order = [la.dataset.id for la in reversed(layers)]
+        group = self._group = self._channels_of(layers)
+        members = set() if group is None else set(group.ids)
+        keys = []
+        for dataset_id in self._order:
+            if dataset_id not in members:
+                keys.append(dataset_id)
+            elif CHANNELS_ROW not in keys:
+                keys.append(CHANNELS_ROW)
+        shown = {key: self._layers[group.current.dataset_id if key == CHANNELS_ROW else key]
+                 for key in keys}
+        if keys != list(self._rows):
             for row in self._rows.values():
                 self._box_layout.removeWidget(row)
                 row.deleteLater()
             self._rows = {}
-            for i, dataset_id in enumerate(ids):
-                row = _LayerRow(self._layers[dataset_id], self)
+            for i, key in enumerate(keys):
+                row = _ChannelRow(shown[key], self, group) if key == CHANNELS_ROW \
+                    else _LayerRow(shown[key], self)
                 self._box_layout.insertWidget(i, row)
-                self._rows[dataset_id] = row
+                self._rows[key] = row
         else:
-            for dataset_id, row in self._rows.items():
-                row.update_from(self._layers[dataset_id])
+            for key, row in self._rows.items():
+                if key == CHANNELS_ROW:
+                    row.update_from(shown[key], group)
+                else:
+                    row.update_from(shown[key])
         for row in self._rows.values():          # one layer: there is no order to change
             row.handle.setVisible(len(self._rows) > 1)
-        self._empty.setVisible(not ids)
+        self._empty.setVisible(not keys)
         self._empty.setText(NO_DATASETS)
         self._fit_height()
         self._fit_width()
@@ -520,7 +748,7 @@ class LayerList(QWidget):
     def reveal(self, dataset_id: str) -> None:
         """Scroll ``dataset_id``'s row into view and give its tick box the focus (a row just
         added by the user)."""
-        row = self._rows.get(dataset_id)
+        row = self._row_of(dataset_id)
         if row is None:
             return
         self._scroll.ensureWidgetVisible(row)
@@ -582,23 +810,29 @@ class LayerList(QWidget):
     # -- drawing order -----------------------------------------------------------------------
     def move_layer(self, dataset_id: str, where: str) -> None:
         """Move a row "top", "up", "down" or "bottom" (the top row is drawn on top)."""
-        ids = list(self._rows)
-        if dataset_id not in ids:
+        keys = list(self._rows)
+        key = self._key_of(dataset_id)
+        if key not in keys:
             return
-        i = ids.index(dataset_id)
-        target = {"top": 0, "up": i - 1, "down": i + 1, "bottom": len(ids) - 1}[where]
-        self.move_to_row(dataset_id, min(max(target, 0), len(ids) - 1))
+        i = keys.index(key)
+        target = {"top": 0, "up": i - 1, "down": i + 1, "bottom": len(keys) - 1}[where]
+        self.move_to_row(key, min(max(target, 0), len(keys) - 1))
 
     def move_to_row(self, dataset_id: str, row: int) -> None:
         """Put ``dataset_id``'s row at ``row`` (0 = the top) and draw the layers in the new
-        order; the order is kept with the profile."""
-        ids = list(self._rows)
-        if dataset_id not in ids or self.provider is None:
+        order; the order is kept with the profile. The channels of an array move together,
+        in the order they have among themselves."""
+        keys = list(self._rows)
+        key = self._key_of(dataset_id)
+        if key not in keys or self.provider is None:
             return
-        ids.remove(dataset_id)
-        ids.insert(min(max(row, 0), len(ids)), dataset_id)
-        if ids == list(self._rows):
+        keys.remove(key)
+        keys.insert(min(max(row, 0), len(keys)), key)
+        if keys == list(self._rows):
             return
+        members = [] if self._group is None else \
+            [i for i in self._order if self._group.index_of(i) is not None]
+        ids = [i for k in keys for i in (members if k == CHANNELS_ROW else [k])]
         bottom_first = ids[::-1]
         layers = [self._layers[i] for i in bottom_first]
         self.provider.set_layer_order(layers[0].dataset.profile_id, bottom_first)
@@ -652,9 +886,19 @@ class LayerList(QWidget):
     def _update_style(self, dataset_id: str, **changes) -> None:
         if self.provider is None:
             return
+        layer = self._layers.get(dataset_id)
+        if layer is not None and self._group is not None \
+                and self._group.index_of(dataset_id) is not None:
+            # a channel of an array: the group has one look, opacity and tick
+            profile_id = layer.dataset.profile_id
+            style = replace(self.provider.style(self._group.current.dataset_id), **changes)
+            self.provider.set_group_style(profile_id, style)
+            self.sync_channels()
+            self._fit_width()
+            self.style_changed.emit(dataset_id)
+            return
         style = replace(self.provider.style(dataset_id), **changes)
         self.provider.set_style(dataset_id, style)
-        layer = self._layers.get(dataset_id)
         if layer is not None:
             layer.style = style
             row = self._rows.get(dataset_id)
@@ -662,6 +906,67 @@ class LayerList(QWidget):
                 row.update_from(layer)
                 self._fit_width()               # the scale text may have grown
         self.style_changed.emit(dataset_id)
+
+    # -- the channels of an array radar --------------------------------------------------------
+    def sync_channels(self) -> None:
+        """The row of channels as the provider shows them now (another channel, or the
+        group's look changed): the layers take the styles they are drawn with, the row the
+        channel shown. The list keeps its width."""
+        group = self._group
+        if group is None or self.provider is None:
+            return
+        profile_id = self._layers[group.current.dataset_id].dataset.profile_id
+        self.provider.restyle_channels(profile_id, list(self._layers.values()))
+        now = self.provider.channel_group(profile_id)
+        if now is None or now.ids != group.ids:
+            return                              # the rows are made again with the layers
+        self._group = now
+        row = self._rows.get(CHANNELS_ROW)
+        if row is not None:
+            row.update_from(self._layers[now.current.dataset_id], now)
+
+    def step_channel(self, step: int) -> bool:
+        """Show the channel ``step`` places on (negative: the previous ones) in the row of
+        channels; False at the end of the pass, and without such a row."""
+        group = self._group
+        if group is None or self.provider is None:
+            return False
+        profile_id = self._layers[group.current.dataset_id].dataset.profile_id
+        if not self.provider.step_channel(profile_id, step):
+            return False
+        self.sync_channels()
+        return True
+
+    def set_channels_separate(self, profile_id: str, separate: bool) -> None:
+        """Show the profile's channels as separate layers (``separate``) or in one row
+        again; kept with the profile."""
+        if self.provider is None:
+            return
+        self.provider.set_channels_separate(profile_id, separate)
+        layers = [self._layers[i] for i in reversed(self._order)]
+        for la in layers:                       # each as it is drawn now
+            la.style = self.provider.drawn_style(la.dataset)
+        self.set_layers(self.provider, layers)
+
+    def _add_channels(self, menu: QMenu, dataset_id: str) -> None:
+        """Show Channels as Separate Layers, for a channel of an array radar (ticked while
+        they are)."""
+        layer = self._layers.get(dataset_id)
+        channels_of = getattr(self.provider, "channels", None)
+        if layer is None or channels_of is None:
+            return
+        profile_id = layer.dataset.profile_id
+        channels = channels_of(profile_id)
+        if channels is None or channels.index_of(dataset_id) is None:
+            return
+        action = menu.addAction(SEPARATE_TEXT)
+        action.setCheckable(True)
+        action.setChecked(self.provider.channels_separate(profile_id))
+        action.setToolTip(SEPARATE_TIP)
+        action.triggered.connect(
+            lambda on=False: self.set_channels_separate(profile_id, bool(on)))
+        menu.setToolTipsVisible(True)
+        menu.addSeparator()
 
     def set_visible(self, dataset_id: str, visible: bool) -> None:
         self._update_style(dataset_id, visible=bool(visible))
@@ -701,6 +1006,7 @@ class LayerList(QWidget):
                 lambda: self.show_misfit(dataset_id))
         menu.addAction(INFO_TEXT).triggered.connect(lambda: self.edit_info(dataset_id))
         menu.addSeparator()
+        self._add_channels(menu, dataset_id)
         if len(self._rows) > 1:                     # one layer: there is no order to change
             self._add_moves(menu, dataset_id)
             menu.addSeparator()
@@ -713,7 +1019,8 @@ class LayerList(QWidget):
         """Move to Top, Move Up, Move Down, Move to Bottom (disabled where they do
         nothing, the tooltip says why)."""
         ids = list(self._rows)
-        i = ids.index(dataset_id) if dataset_id in ids else -1
+        key = self._key_of(dataset_id)
+        i = ids.index(key) if key in ids else -1
         on_top, at_bottom = i <= 0, i < 0 or i == len(ids) - 1
         for text, where, off, tip in ((MOVE_TOP_TEXT, "top", on_top, ON_TOP_TIP),
                                       (MOVE_UP_TEXT, "up", on_top, ON_TOP_TIP),

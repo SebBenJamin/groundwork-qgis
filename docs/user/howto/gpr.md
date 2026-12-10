@@ -31,7 +31,8 @@ depth below the ground.
 **Groundwork → Add Data…** and choose the `.DZT`, `.nx`, `.dt` or `.d00` file, or the `.DT1` or
 `.HD` file of a pulseEKKO line, or the `.iprb` or `.iprh` file of an ImpulseRadar channel. The dialog reads the header and shows the **Radargram** part; **Method** is
 **GPR**. The line at the top of the part says what the file holds: traces, samples, the time
-window, the antenna, and the length from the distance wheel.
+window, the antenna, and the length the file's trace positions give (a distance wheel's, or
+the steps a header states).
 
 ![The Add Data dialog with a 270 MHz GSSI file chosen for the profile SreKan4; its parts are numbered 1 to 8](../../images/howto/gpr-add-data.png)
 
@@ -322,6 +323,41 @@ Without coordinate files there is no line to make a profile from, and Groundwork
 positions: **New profile** is not offered and the **Status** says so. Make the profiles first
 (**Groundwork → New Profile…**), then choose the files; the channels of each swath go to the
 profile their name points to, with the header's offsets in **Beside line**.
+
+### Stepping through the channels
+
+A profile with the channels of a pass shows **one channel at a time**. In **Layers** the
+channels share one row: the tick and the name of the channel shown, the opacity and the look
+as on any row, and under them where the channel stands in its pass, such as *4 of 7 · 0.00 m*
+(counted from the left of the line to the right; the distance is how far the channel ran
+beside the line, + to the left).
+
+Step to the next or the previous channel with
+
+- the arrows **◀ ▶** beside the position (hold one down to run on),
+- **Shift+Page Down** and **Shift+Page Up** while the section panel has the keyboard (Page
+  Down and Page Up alone step through the profiles),
+- the mouse wheel over the row (over the section the wheel zooms, as ever).
+
+The radargram changes under a view that stays: zoom, depth range and vertical exaggeration
+are kept, so a reflection or a hyperbola can be followed from channel to channel. Stepping
+stops at the first and the last channel of the pass; the next pass is another profile. The
+channel shown is remembered with the project, for each profile.
+
+The channels of a pass have **one look**: what you set in **Display…** on the channel shown
+(clip, filters, gain, **Show down to**, colours) holds for all of them, and so do the tick
+and the opacity of the row. With **Clip** in percent each channel is clipped at its own
+amplitudes; type the limits to give all channels the same ones. Time zero, velocity and the
+other settings of **Dataset info…** stay each channel's own. The row's right-click menu is
+that of the channel shown.
+
+To lay two channels over each other, right-click the row and tick **Show Channels as
+Separate Layers**: every channel is a row of its own again, with its own tick, opacity and
+look. Untick it (on any channel's row) to get the one row back. The switch is kept per
+profile.
+
+Radargrams that all lie on the line (see
+[Two antennas on one line](#two-antennas-on-one-line)) are never put in one row.
 
 ## Time slices
 

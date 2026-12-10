@@ -35,7 +35,7 @@ def test_the_facts_line_says_what_the_file_holds(box):
     assert box.title() == "Radargram"
     assert box.facts_label.text() == (
         f"{fmt_count(19310)} traces × {fmt_count(1024)} samples · 565 ns · 270MHz · "
-        f"{fmt_trim(386.18, 2)} m from the distance wheel")
+        f"{fmt_trim(386.18, 2)} m from the file's trace positions")
 
 
 def test_the_velocity_fields_fill_each_other_with_a_decimal_comma(box):

@@ -53,7 +53,16 @@ LEVEL_CACHE_MIN_SECONDS = 0.2
 #: changes when what a level file holds changes
 LEVEL_FORMAT = 1
 _RAMP_STEPS = 1024               # colours of a section's ramp table (one more: no value)
+#: section pictures kept in memory: the last ``_TRACE_CACHE_SIZE`` always (what was kept
+#: before array channels: big sections stay as they were), and up to ``_TRACE_CACHE_MOST``
+#: while together they take no more than ``_TRACE_CACHE_BYTES`` (a channel of an array is a
+#: few megabytes: the shown channel, its neighbours and those just stepped past all stay)
 _TRACE_CACHE_SIZE = 4
+_TRACE_CACHE_MOST = 16
+_TRACE_CACHE_BYTES = 256 * 1024 * 1024
+#: a channel next to the shown one is made ready in the background only when its samples
+#: take no more than this (float32: about 4,000 traces of 1,024 samples)
+PRELOAD_MAX_BYTES = 16 * 1024 * 1024
 _traces: OrderedDict = OrderedDict()
 
 
@@ -355,6 +364,47 @@ def _trace_entry(layer) -> _TraceEntry | None:
         return _traces.get(_trace_key(layer))
 
 
+def _entry_bytes(entry: _TraceEntry) -> int:
+    """What an entry holds in memory once it is coloured: its value grids and pictures of
+    the same sizes (4 bytes a pixel both), and its sample."""
+    return 2 * sum(int(g.nbytes) for g, _e in entry.grids) + int(entry.sample.nbytes)
+
+
+def _trim_traces() -> None:
+    """Drop the pictures used longest ago (``_lock`` held): down to ``_TRACE_CACHE_MOST``,
+    and further while they take more than ``_TRACE_CACHE_BYTES`` together, but never below
+    the last ``_TRACE_CACHE_SIZE``."""
+    while len(_traces) > _TRACE_CACHE_MOST:
+        _traces.popitem(last=False)
+    while len(_traces) > _TRACE_CACHE_SIZE and \
+            sum(_entry_bytes(e) for e in _traces.values()) > _TRACE_CACHE_BYTES:
+        _traces.popitem(last=False)
+
+
+def has_picture(layer) -> bool:
+    """Whether a trace layer's picture is kept in memory in its colours: drawing it needs
+    no work."""
+    entry = _trace_entry(layer)
+    return entry is not None and bool(entry.levels)
+
+
+def can_preload(layer) -> bool:
+    """Whether a trace layer's picture may be made ahead in the background: it was read
+    without an error and its samples are no more than ``PRELOAD_MAX_BYTES``."""
+    if layer.error is not None or layer.traces is None or layer.style.scale is None:
+        return False
+    return int(layer.traces.section.amplitudes.nbytes) <= PRELOAD_MAX_BYTES
+
+
+def preload(layer) -> bool:
+    """Make and keep a trace layer's picture as ``build_drawing`` would (any thread); False
+    when it could not be made."""
+    try:
+        return bool(_trace_levels(layer))
+    except (ValueError, MemoryError):
+        return False
+
+
 def shown_values(layer):
     """The values a trace layer's drawing shows, sampled for its colour limits
     (``trace_limits`` takes them as ``values``), when a drawing with the layer's gain is
@@ -485,8 +535,7 @@ def _entry(layer) -> _TraceEntry:
                   and (k[1] == key[1] or k[2] != key[2])]:
             del _traces[k]
         _traces[key] = entry
-        while len(_traces) > _TRACE_CACHE_SIZE:
-            _traces.popitem(last=False)
+        _trim_traces()
     return entry
 
 

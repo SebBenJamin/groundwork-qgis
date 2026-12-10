@@ -533,10 +533,8 @@ class WorkbenchProfileSource(QgsAbstractProfileSource):
         snapshot = None
         try:
             xy = self._curve_xy(request)
-            match = None if xy is None else self.provider.match_curve(xy, CURVE_TOLERANCE)
-            if match is not None:
-                profile, reverse = match
-                snapshot = self.provider.snapshot(profile.id, reverse=reverse)
+            if xy is not None:              # after a step through channels: the last one
+                snapshot = self.provider.snapshot_for(xy, CURVE_TOLERANCE)
         except Exception as exc:              # never raise into QGIS' C++ caller
             _log_failure("profile lookup", exc)
             snapshot = None

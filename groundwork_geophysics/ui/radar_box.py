@@ -47,7 +47,9 @@ GPS_TIP = ("The GPS positions the trace headers hold (longitude and latitude, WG
 GPS_NOTE = "The file holds GPS positions: choose {text} to place the traces by them."
 NO_VELOCITY = "Enter the velocity or the dielectric constant."
 NO_TIME_ZERO = "Enter time zero in ns."
-FACTS_LENGTH = "{length} m from the distance wheel"
+#: the length the file's own trace positions give: a distance wheel's, or the nominal steps
+#: of a header (an array's files have no wheel)
+FACTS_LENGTH = "{length} m from the file's trace positions"
 LENGTH_TEXT = ("The file is {file} m long, the stretch from From to To {line} m "
                "({share} % {word}).")
 SAME_LENGTH = "The file and the stretch from From to To are both {file} m long."

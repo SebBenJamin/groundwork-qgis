@@ -22,6 +22,7 @@ import numpy as np
 from .. import readers
 from ..readers.errors import plain_error
 from ..readers.radar_info import GPS_CRS
+from ..core.channel_group import Channel, ChannelGroup, group_of
 from ..core.colors import ColorScale
 from ..core.context import ContextItems, borehole_key, is_column
 from ..core.coverage import station_coverage
@@ -944,12 +945,32 @@ class SectionDataProvider:
     """Assembles the section layers of each profile from a ``ProjectStore``."""
 
     def __init__(self, store: ProjectStore, styles: dict | None = None,
-                 orders: dict | None = None):
+                 orders: dict | None = None, channels: dict | None = None):
         """``styles``: dataset id -> ``LayerStyle`` kept from before (the project's);
         ``orders``: profile id -> its dataset ids in drawing order, bottom first (the
-        project's; see ``ordered``)."""
+        project's; see ``ordered``); ``channels``: profile id -> what is kept for its
+        array channels (the project's; see ``channel_settings``)."""
         self.store = store
         self._orders: dict[str, list[str]] = {k: list(v) for k, v in (orders or {}).items()}
+        #: profile id -> the dataset id of the channel shown (``set_shown_channel``)
+        self._channels: dict[str, str] = {}
+        #: the profiles whose channels are shown as separate layers
+        self._separate: set[str] = set()
+        for pid, kept in (channels or {}).items():
+            if kept.get("shown"):
+                self._channels[pid] = kept["shown"]
+            if kept.get("separate"):
+                self._separate.add(pid)
+        #: called as (profile id, dataset id) after another channel of a profile is shown
+        #: (``set_shown_channel``); the dataset id is None when the profile's channels are
+        #: shown as separate layers or form a group again (``set_channels_separate``)
+        self.on_channel: list[Callable[[str, str | None], None]] = []
+        #: counts the change notices (``notify_changed``, ``notify_redraw``): what is
+        #: remembered for stepping through channels holds only while it stands
+        self._epoch = 0
+        self._groups: dict[str, tuple] = {}     # profile id -> (epoch, channels, datasets)
+        self._drawn: tuple | None = None        # the panel's last snapshot (``snapshot_for``)
+        self._stepped: set[str] = set()         # profiles whose channel changed since it
         self.on_change: list[Callable[[], None]] = []
         #: called after the user changed a style (to keep the styles in the project)
         self.on_style: list[Callable[[], None]] = []
@@ -1028,6 +1049,7 @@ class SectionDataProvider:
         """Store, styles or context layers changed: drop the cached context, ties, placements
         and surfaces (they depend on all three, and on the topography choice), then tell
         the listeners."""
+        self._epoch += 1
         self._gathered.clear()
         self._ties.clear()
         self._builds.clear()
@@ -1054,6 +1076,7 @@ class SectionDataProvider:
         """Only what is drawn changed (a style, the interpretation): keep the gathered
         context (DEM, boreholes, crossings), drop the ties only when ``ties`` (they depend
         on visible layers), then tell the listeners."""
+        self._epoch += 1
         if ties:
             self._ties.clear()
         for callback in list(self.on_change):
@@ -1121,6 +1144,173 @@ class SectionDataProvider:
         seen = {d.id for d in listed}
         return listed + [d for d in datasets if d.id not in seen]
 
+    # -- the channels of an array radar on a profile ---------------------------------------------
+    def _channel_info(self, profile_id: str, datasets: list[Dataset] | None = None) -> tuple:
+        """(the profile's channels as a ``ChannelGroup`` or None, its datasets by id), whether
+        they are shown as one row or as separate layers. Read from the store (or taken from
+        ``datasets``, the store's) once per change notice."""
+        kept = self._groups.get(profile_id)
+        if datasets is None and kept is not None and kept[0] == self._epoch:
+            return kept[1], kept[2]
+        if datasets is None:
+            datasets = self.store.datasets(profile_id)
+        group = group_of(datasets, self._channels.get(profile_id))
+        by_id = {d.id: d for d in datasets}
+        self._groups[profile_id] = (self._epoch, group, by_id)
+        return group, by_id
+
+    def channels(self, profile_id: str) -> ChannelGroup | None:
+        """The channels of an array radar on ``profile_id`` (``core.channel_group``), from the
+        left of the line to the right, with the one shown; also while they are shown as
+        separate layers. None when the profile's radargrams form no group."""
+        return self._channel_info(profile_id)[0]
+
+    def channel_group(self, profile_id: str) -> ChannelGroup | None:
+        """``channels`` while they are shown as one layer, one channel at a time; None while
+        they are separate layers (and when there is no group)."""
+        return None if profile_id in self._separate else self.channels(profile_id)
+
+    def shown_channel(self, profile_id: str) -> Channel | None:
+        """The channel of ``profile_id`` the section shows (its ``dataset_id`` and its
+        ``offset`` beside the line in m, positive to the left of the line's direction); None
+        for a profile without a channel group, and while its channels are separate layers.
+        ``on_channel`` tells when it changes."""
+        group = self.channel_group(profile_id)
+        return None if group is None else group.current
+
+    def channels_separate(self, profile_id: str) -> bool:
+        """Whether ``profile_id``'s channels are shown as separate layers."""
+        return profile_id in self._separate
+
+    def channel_settings(self) -> dict[str, dict]:
+        """profile id -> {"shown": the dataset id of the channel shown, "separate": True when
+        the channels are separate layers}, each only when set: what the project keeps."""
+        out: dict[str, dict] = {pid: {"shown": did} for pid, did in self._channels.items()}
+        for pid in self._separate:
+            out.setdefault(pid, {})["separate"] = True
+        return out
+
+    def _member_style(self, group: ChannelGroup, datasets: dict, d: Dataset,
+                      look: LayerStyle | None = None, shown_id: str | None = None) -> LayerStyle:
+        """How ``d``, a channel of ``group``, is drawn: the group has one look, that of the
+        channel shown (``look``: another one), and only the channel shown (``shown_id``:
+        another one) is drawn. A channel of another known antenna frequency gets the
+        frequency-bound options scaled to its antenna, as Apply Style to All does."""
+        from .style_store import antenna_ratio, applied
+        current = group.current.dataset_id
+        own = self.style(current)
+        look = own if look is None else look
+        shown_id = current if shown_id is None else shown_id
+        if d.id == current and look is own and shown_id == current:
+            return own                          # the object kept: its first look is set in it
+        style = applied(look, look, antenna_ratio(datasets[current], d))
+        return replace(style, visible=bool(look.visible) and d.id == shown_id)
+
+    def drawn_style(self, d: Dataset) -> LayerStyle:
+        """The style ``d`` is drawn with in the section: its own, or for a channel of a
+        group the group's look (hidden unless it is the channel shown)."""
+        group, datasets = self._channel_info(d.profile_id)
+        if group is None or d.profile_id in self._separate or d.id not in datasets \
+                or group.index_of(d.id) is None:
+            return self.style(d.id)
+        return self._member_style(group, datasets, d)
+
+    def set_group_style(self, profile_id: str, style: LayerStyle) -> None:
+        """Give the channel group of ``profile_id`` this look (the style of the channel
+        shown, with whether the group is shown and its opacity): every channel takes it, the
+        others hidden. One redraw."""
+        group, datasets = self._channel_info(profile_id)
+        if group is None:
+            return
+        self.set_styles({c.dataset_id: self._member_style(group, datasets,
+                                                          datasets[c.dataset_id], style)
+                         for c in group.channels})
+
+    def set_shown_channel(self, profile_id: str, dataset_id: str) -> bool:
+        """Show another channel of ``profile_id``'s group: it takes the group's look and is
+        the only one drawn. Only styles change (and which channel is remembered), nothing in
+        the store. The listeners of ``on_channel`` are told, not those of ``on_change``: the
+        section panel draws the channel from what it last drew (``snapshot_for``). False
+        when there is nothing to do (no group, not one of its channels, shown already)."""
+        group, datasets = self._channel_info(profile_id)
+        if group is None or profile_id in self._separate or \
+                group.index_of(dataset_id) is None or group.current.dataset_id == dataset_id:
+            return False
+        look = self.style(group.current.dataset_id)
+        styles = {c.dataset_id: self._member_style(group, datasets, datasets[c.dataset_id],
+                                                   look, dataset_id)
+                  for c in group.channels}
+        self._styles.update(styles)
+        self._channels[profile_id] = dataset_id
+        self._groups[profile_id] = (self._epoch, group.showing(dataset_id), datasets)
+        self._stepped.add(profile_id)
+        self._told_style()
+        for callback in list(self.on_channel):
+            callback(profile_id, dataset_id)
+        return True
+
+    def step_channel(self, profile_id: str, step: int) -> bool:
+        """Show the channel ``step`` places from the shown one (negative: towards the left
+        of the line); stops at the first and the last channel of the pass (False)."""
+        group = self.channel_group(profile_id)
+        target = None if group is None else group.stepped(step)
+        return target is not None and self.set_shown_channel(profile_id, target.dataset_id)
+
+    def set_channels_separate(self, profile_id: str, separate: bool) -> None:
+        """Show ``profile_id``'s channels as separate layers, each with its own style as it
+        is kept (``separate``), or as one layer again, one channel at a time."""
+        if (profile_id in self._separate) == bool(separate):
+            return
+        if separate:
+            self._separate.add(profile_id)
+        else:
+            self._separate.discard(profile_id)
+        self.notify_redraw()
+        self._told_style()
+        for callback in list(self.on_channel):
+            callback(profile_id, None)
+
+    def restyle_channels(self, profile_id: str, layers: list) -> None:
+        """Give the channels among ``layers`` (the profile's, as ``layers`` made them) the
+        styles they are drawn with now, after another channel was shown."""
+        group, datasets = self._channel_info(profile_id)
+        if group is None or profile_id in self._separate:
+            return
+        for la in layers:
+            if group.index_of(la.dataset.id) is not None and la.dataset.id in datasets:
+                la.style = self._member_style(group, datasets, datasets[la.dataset.id])
+
+    def snapshot_for(self, xy: np.ndarray, tol: float = 1.0) -> SectionSnapshot | None:
+        """The snapshot for the curve ``xy`` (the store's CRS) as the section panel draws it;
+        None when no profile matches the curve. After another channel was shown
+        (``set_shown_channel``) and nothing else changed, it is the last snapshot of that
+        curve with the channels' styles as they are now: stepping through channels reads
+        nothing from the store again."""
+        key = np.ascontiguousarray(xy, float).tobytes()
+        drawn = self._drawn
+        if drawn is not None and drawn[0] == (self._epoch, key, tol) \
+                and drawn[1] in self._stepped:
+            self._stepped.discard(drawn[1])
+            snap = drawn[2]
+            group, datasets = self._channel_info(drawn[1])
+            if group is not None and drawn[1] not in self._separate:
+                layers = [la if group.index_of(la.dataset.id) is None
+                          or la.dataset.id not in datasets else
+                          replace(la, style=_copy_style(self._member_style(
+                              group, datasets, datasets[la.dataset.id])))
+                          for la in snap.layers]
+                snap = replace(snap, layers=layers)
+                self._drawn = (drawn[0], drawn[1], snap)
+            return snap
+        match = self.match_curve(xy, tol)
+        if match is None:
+            return None
+        profile, reverse = match
+        self._stepped.discard(profile.id)
+        snap = self.snapshot(profile.id, reverse=reverse)
+        self._drawn = ((self._epoch, key, tol), profile.id, snap)
+        return snap
+
     def set_source(self, dataset_id: str, source_path: str, mtime: float, sha1: str) -> None:
         """Point ``dataset_id`` at its file where it lies now (Locate File…): the link and
         the file's fingerprint change, everything else of the dataset stays; its cached
@@ -1142,6 +1332,9 @@ class SectionDataProvider:
         self.store.delete_dataset(dataset_id)
         _forget_files(self.store, dataset_id)
         dropped = self._styles.pop(dataset_id, None) is not None
+        for pid in [p for p, shown in self._channels.items() if shown == dataset_id]:
+            del self._channels[pid]             # the group shows its middle channel again
+            dropped = True
         for ids in self._orders.values():
             if dataset_id in ids:
                 ids.remove(dataset_id)
@@ -2134,9 +2327,11 @@ class SectionDataProvider:
             hit = self._shown_meshes[key] = (base, readings_mesh(base.readings, shown))
         return hit[1]
 
-    def _layer(self, d: Dataset, placed, surface: Surface | None) -> SectionLayer:
-        """``d``'s layer from its ``_placed`` entry (a placed mesh, or ``_Failed``)."""
-        style = self.style(d.id)
+    def _layer(self, d: Dataset, placed, surface: Surface | None,
+               style: LayerStyle | None = None) -> SectionLayer:
+        """``d``'s layer from its ``_placed`` entry (a placed mesh, or ``_Failed``), drawn
+        with its own style, or with ``style`` (a channel of a group: the group's look)."""
+        style = self.style(d.id) if style is None else style
         if isinstance(placed, _Failed):
             return SectionLayer(d, None, style, placed.message, missing_library=placed.missing)
         if placed[1] == TRACES:
@@ -2300,8 +2495,23 @@ class SectionDataProvider:
         built = self._build(profile_id)
         placed = {**self._placed_of(built), **self._fills_of(built)}
         surface = self._surface_of(built)
-        layers = [self._layer(d, placed[d.id], surface)
-                  for d in self.ordered(profile_id, built.datasets)]
+        group, by_id = self._channel_info(profile_id, built.datasets)
+        if group is None or profile_id in self._separate:
+            layers = [self._layer(d, placed[d.id], surface)
+                      for d in self.ordered(profile_id, built.datasets)]
+            return layers, built.sets, surface
+        # the channels of an array: one look, the shown channel's, and only that one drawn.
+        # Its layer is made first, so that a first look (the automatic scale and gain) is
+        # set in its style before the others take it
+        shown = by_id[group.current.dataset_id]
+        made = {shown.id: self._layer(shown, placed[shown.id], surface)}
+        layers = []
+        for d in self.ordered(profile_id, built.datasets):
+            if d.id not in made and group.index_of(d.id) is not None:
+                made[d.id] = self._layer(d, placed[d.id], surface,
+                                         self._member_style(group, by_id, d))
+            layers.append(made[d.id] if d.id in made
+                          else self._layer(d, placed[d.id], surface))
         return layers, built.sets, surface
 
     def layers(self, profile_id: str) -> list[SectionLayer]:

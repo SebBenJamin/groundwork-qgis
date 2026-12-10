@@ -36,9 +36,11 @@ def _new_id() -> str:
 
 
 def panel_look(provider, profile_id: str) -> FrameLook:
-    """The section panel's current look of ``profile_id``, copied (not shared)."""
+    """The section panel's current look of ``profile_id``, copied (not shared); of an array
+    radar's channels the one the panel shows."""
     from ..section.style_store import look_of
-    models = [look_of(d.id, provider.style(d.id)) for d in provider.store.datasets(profile_id)]
+    style = getattr(provider, "drawn_style", None) or (lambda d: provider.style(d.id))
+    models = [look_of(d.id, style(d)) for d in provider.store.datasets(profile_id)]
     return FrameLook(models, getattr(provider, "interp_version_id", None), True,
                      bool(provider.show_field_notes), True)
 

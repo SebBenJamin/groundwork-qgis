@@ -1,8 +1,8 @@
 """The section styles of the models (colour scale, display mode, contours, interpolation,
 coverage fade, opacity, shown or not; for reflection sections the clip and the display
-options; for a soundings fill its gap) and the drawing order of each profile's layers, kept
-in the QGIS project so they survive saving and reopening; a style copied from one model to
-every model of the same method."""
+options; for a soundings fill its gap), the drawing order of each profile's layers and the
+channel each array radar shows, kept in the QGIS project so they survive saving and
+reopening; a style copied from one model to every model of the same method."""
 from __future__ import annotations
 
 import json
@@ -18,6 +18,9 @@ SCOPE = LEGACY_ID
 STYLES_KEY = "section_styles"
 #: profile id -> its dataset ids in drawing order, bottom first (JSON object)
 ORDER_KEY = "section_layer_order"
+#: profile id -> the channel its array radar shows and whether the channels are separate
+#: layers (JSON object; ``channels_to_json``)
+CHANNELS_KEY = "section_channels"
 
 
 def look_of(dataset_id: str, style) -> ModelLook:
@@ -118,6 +121,55 @@ def save_layer_orders(project, orders: dict) -> None:
 
 def load_layer_orders(project) -> dict:
     return layer_orders_from_json(project.readEntry(SCOPE, ORDER_KEY, "")[0])
+
+
+def channels_to_json(settings: dict) -> str:
+    """profile id -> {"shown": dataset id, "separate": true}, each only when set (profiles
+    with neither left out)."""
+    out = {}
+    for pid, kept in sorted(settings.items()):
+        entry = {}
+        if kept.get("shown"):
+            entry["shown"] = kept["shown"]
+        if kept.get("separate"):
+            entry["separate"] = True
+        if entry:
+            out[pid] = entry
+    return json.dumps(out)
+
+
+def channels_from_json(text: str) -> dict:
+    """profile id -> {"shown": dataset id, "separate": True}; anything unusable is left out
+    (never raises). An older project has no entry: every channel group shows its middle
+    channel, as one layer."""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return {}
+    out = {}
+    for pid, kept in (data.items() if isinstance(data, dict) else ()):
+        if not isinstance(pid, str) or not isinstance(kept, dict):
+            continue
+        entry = {}
+        if isinstance(kept.get("shown"), str) and kept["shown"]:
+            entry["shown"] = kept["shown"]
+        if kept.get("separate") is True:
+            entry["separate"] = True
+        if entry:
+            out[pid] = entry
+    return out
+
+
+def save_channels(project, settings: dict) -> None:
+    """Write which channel each array profile shows, and whether its channels are separate
+    layers, into ``project`` beside the styles (marks it changed only when they changed)."""
+    text = channels_to_json(settings)
+    if project.readEntry(SCOPE, CHANNELS_KEY, "{}")[0] != text:
+        project.writeEntry(SCOPE, CHANNELS_KEY, text)
+
+
+def load_channels(project) -> dict:
+    return channels_from_json(project.readEntry(SCOPE, CHANNELS_KEY, "")[0])
 
 
 def same_method(store, dataset_id: str) -> list:

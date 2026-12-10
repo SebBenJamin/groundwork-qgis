@@ -308,10 +308,11 @@ class WorkbenchPlugin:
         if store is not None:
             project = QgsProject.instance()
             from .section.model_reading import ModelReader
-            from .section.style_store import (load_layer_orders, load_styles,
-                                              save_layer_orders, save_styles)
+            from .section.style_store import (load_channels, load_layer_orders, load_styles,
+                                              save_channels, save_layer_orders, save_styles)
             self.provider = SectionDataProvider(store, styles=load_styles(project),
-                                                orders=load_layer_orders(project))
+                                                orders=load_layer_orders(project),
+                                                channels=load_channels(project))
             self.model_reader = ModelReader(self.provider)
             reader, provider_ = self.model_reader, self.provider
             # ties to crossing profiles: drawn at once, their columns once those are read
@@ -321,6 +322,8 @@ class WorkbenchPlugin:
             self.provider.on_style.append(lambda: save_styles(project, provider.styles()))
             self.provider.on_style.append(
                 lambda: save_layer_orders(project, provider.layer_orders()))
+            self.provider.on_style.append(
+                lambda: save_channels(project, provider.channel_settings()))
             project_actions.reload_stale_layers(store, project)  # 0.8 stations, no inline
             migrate_letter_styles(store, project)       # 0.7 styles named "letter"
             ensure_3d_styles(store, project)            # before 0.14: no 3D style

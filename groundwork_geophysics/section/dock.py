@@ -8,6 +8,7 @@ so canvas distance == forward profile chainage (what ``cursor_moved``, ``show_cu
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from functools import partial
 
 import numpy as np
@@ -177,6 +178,10 @@ class SectionDock(QDockWidget):
     #: menu's entries
     view3d_requested = pyqtSignal(str, str)
     zoom_map_requested = pyqtSignal(str)        # profile id: "Zoom Map to Profile"
+    #: (profile id, dataset id): another channel of an array radar is shown on the profile
+    #: (``shown_channel`` says which and how far beside the line); the dataset id is None
+    #: when the profile's channels became separate layers or one row again
+    channel_changed = pyqtSignal(str, object)
 
     def __init__(self, parent=None):
         super().__init__("Geophysics section", parent)
@@ -194,6 +199,10 @@ class SectionDock(QDockWidget):
         self._cursor_s = None
         self._cursor_z = None                   # elevation of a cursor from the 3D view
         self._click_pos = None
+        #: another channel was shown and nothing else changed since: the view's extent is
+        #: the one kept in ``_extent_kept`` (every channel counts in it, shown or not)
+        self._stepping = False
+        self._extent_kept = None
         self.details_popup = None               # details with an "Open in borehole viewer" link
         #: set by the plugin: () -> whether a 3D view is cut along a profile, or None in a
         #: QGIS without 3D views; unset or None leaves the 3D entries out of the profile menu
@@ -292,6 +301,20 @@ class SectionDock(QDockWidget):
                                (self.next_shortcut, self._step_next)):
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(slot)
+        # the channels of an array radar: Shift with the same keys (the arrows are in the
+        # channels' row of the Layers list)
+        from .channel_warm import ChannelWarmer
+        from .layer_list import NEXT_CHANNEL_KEY, PREVIOUS_CHANNEL_KEY
+        self.previous_channel_shortcut = QShortcut(QKeySequence(PREVIOUS_CHANNEL_KEY), self)
+        self.next_channel_shortcut = QShortcut(QKeySequence(NEXT_CHANNEL_KEY), self)
+        for shortcut, step in ((self.previous_channel_shortcut, -1),
+                               (self.next_channel_shortcut, 1)):
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(partial(self.step_channel, step))
+        self._warmer = ChannelWarmer()
+        self._channel_timer = QTimer(self)      # steps in a burst: one drawing, the last
+        self._channel_timer.setSingleShot(True)
+        self._channel_timer.timeout.connect(self._draw_channel)
         top.addWidget(self.previous_button)
         top.addWidget(self.profile_combo)
         top.addWidget(self.next_button)
@@ -402,8 +425,12 @@ class SectionDock(QDockWidget):
             self.provider.active_profile_id = None
             if self._on_provider_changed in self.provider.on_change:
                 self.provider.on_change.remove(self._on_provider_changed)
+            if self._on_channel in self.provider.on_channel:
+                self.provider.on_channel.remove(self._on_channel)
         clear_sources(self.canvas)
         self._refresh_timer.stop()
+        self._channel_timer.stop()
+        self._warmer.cancel()
         self.provider = provider
         self._typed_ve.clear()                  # another project's profiles
         self._source = None
@@ -412,6 +439,7 @@ class SectionDock(QDockWidget):
         if provider is not None:
             self._source = source if source is not None else _registered_source_for(provider)
             provider.on_change.append(self._on_provider_changed)
+            provider.on_channel.append(self._on_channel)
             if self._source is not None:
                 self.canvas.setSources([self._source])
         self._fill_combo()
@@ -487,10 +515,72 @@ class SectionDock(QDockWidget):
         if not sip.isdeleted(self):
             self._refresh_timer.start(0)
 
+    # -- the channels of an array radar ----------------------------------------------------------
+    def shown_channel(self):
+        """The channel of the open profile's array radar that the section shows
+        (``core.channel_group.Channel``: its ``dataset_id`` and its ``offset`` beside the
+        line in m, positive to the left of the line's direction); None when the profile has
+        no channel group or shows its channels as separate layers. ``channel_changed`` tells
+        when it changes."""
+        if self.provider is None or self._profile is None:
+            return None
+        return self.provider.shown_channel(self._profile.id)
+
+    def step_channel(self, step: int, *_args) -> bool:
+        """Show the channel ``step`` places on in the open profile's row of channels
+        (negative: the previous ones); False at the end of the pass or without channels."""
+        if self.provider is None or self._profile is None:
+            return False
+        return self.layer_list.step_channel(step)
+
+    def _on_channel(self, profile_id: str, dataset_id) -> None:
+        """The provider shows another channel: the open profile's row and section follow at
+        once, from what was last drawn (nothing is read or gathered again; the view stays)."""
+        if sip.isdeleted(self):
+            return
+        if dataset_id is not None and self._profile is not None \
+                and self._profile.id == profile_id:
+            if self._layers is not None and not self._refresh_timer.isActive():
+                self.layer_list.sync_channels()     # the same layer objects as ``_layers``
+                self._stepping = True
+                self._channel_timer.start(0)
+            else:                               # a change is on its way: drawn with it
+                self._refresh_timer.start(0)
+        self.channel_changed.emit(profile_id, dataset_id)
+
+    def _draw_channel(self) -> None:
+        if self.provider is not None and self._profile is not None:
+            self.canvas.refresh()
+
+    def _warm_channels(self) -> None:
+        """After a drawing: make the pictures of the channels next to the shown one in the
+        background, so that the next step has nothing to work out. Channels with more
+        samples than ``display_render.PRELOAD_MAX_BYTES`` are left to their own step."""
+        if self.provider is None or self._profile is None or self._layers is None:
+            return
+        from .display_render import can_preload, has_picture
+        try:
+            group = self.provider.channel_group(self._profile.id)
+        except Exception:                       # never from a drawing's end
+            return
+        if group is None:
+            return
+        by_id = {la.dataset.id: la for la in self._layers}
+        wanted = []
+        for channel in group.neighbours():
+            la = by_id.get(channel.dataset_id)
+            if la is None or not can_preload(la):
+                continue
+            as_shown = replace(la, style=replace(la.style, visible=True))
+            if not has_picture(as_shown):
+                wanted.append(as_shown)
+        self._warmer.request(wanted)
+
     def _refresh_now(self) -> None:
         if self.provider is None:
             return
         self._layers = self._ctx = None
+        self._stepping = False
         self._fill_combo()
         self.topo.sync()
         if self._profile is None or self._wanted is not None:
@@ -617,6 +707,7 @@ class SectionDock(QDockWidget):
         if self._profile is not None and self._profile.id != profile.id:
             self._take_ve(profile.id)
         self._profile = profile
+        self._stepping = False
         self.empty_hint.hide()
         self.canvas.show()
         self.provider.active_profile_id = profile.id    # wins over profiles on the same line
@@ -774,6 +865,9 @@ class SectionDock(QDockWidget):
     def _close_profile(self) -> None:
         self.hide_details_popup()
         self._profile = None
+        self._stepping = False
+        self._channel_timer.stop()
+        self._warmer.cancel()
         self.canvas.hide()
         self.empty_hint.show()
         if self.provider is not None:
@@ -900,8 +994,17 @@ class SectionDock(QDockWidget):
 
     # -- view --------------------------------------------------------------------------------
     def _fit_extent(self):
-        """Data, topography, station heights and context z (view_extent.data_extent)."""
-        return None if self._profile is None else data_extent(self)
+        """Data, topography, station heights and context z (view_extent.data_extent). While
+        only the shown channel changes, the extent last worked out stands: every channel
+        counts in it, shown or not, so that stepping never moves the view."""
+        if self._profile is None:
+            return None
+        key = (self._profile.id, getattr(self.provider, "_epoch", None))
+        if self._stepping and self._extent_kept is not None and self._extent_kept[0] == key:
+            return self._extent_kept[1]
+        extent = data_extent(self)
+        self._extent_kept = (key, extent)
+        return extent
 
     def _fit_headroom(self) -> float:
         """Pixels the band and label rows need above the data (view_extent.headroom_px)."""
@@ -940,6 +1043,7 @@ class SectionDock(QDockWidget):
         else:
             timer.stop()
             self._say_working()
+            self._warm_channels()
 
     def _say_working(self) -> None:
         """While the section is drawn and a model's smooth field is still being made, the
