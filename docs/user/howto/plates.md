@@ -39,7 +39,7 @@ The parts in the order you use them:
 - The **VE** is the largest standard value (1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 15, 20) at which the depth range fits the frame's height. Room for the labels above the ground is kept.
 - A frame that does not fit even at 1:50000 says so in its provenance line, and **Create / Update Plates** says so too. Set a From/To range or a scale.
 - **Frames of the same profile** share scale, range and VE, so features line up vertically.
-- The provenance line under each frame states the scale and the VE ("1:2500 · VE 2×"), plus the start and end coordinates of the profile.
+- The provenance line under each frame states the scale and the VE ("1:2500 · VE 2×"), plus the start and end coordinates of the profile. A frame that shows a channel of an array radar also says which and how far it ran beside the line, as its row in the section does ("Channel 4 of 7 · +0.12 m beside the line"); a new plate takes the channel the section shows, and keeps it when you step on.
 
 ### What updating keeps
 

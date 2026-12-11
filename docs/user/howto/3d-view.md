@@ -34,6 +34,13 @@ to compare looks.
 
 - **Models**: each one's **Show As** sets how it stands (see [How a model stands in
   3D](#how-a-model-stands-in-3d)).
+- **An array radar** whose channels share one row in the section is one row here too, named
+  like that row (the channel shown and its place, *Channel 4 of 7 · 0.00 m*). Its section
+  picture is the channel the section shows, and it stands where that channel ran: along the
+  channel's own positions, or beside the profile line by its distance, as the pieces drawn
+  on that channel do. Step to another channel in the section and the picture follows a
+  moment later. With **Show Channels as Separate Layers** ticked in the section, every
+  channel has a row of its own here.
 - **Boreholes**: the boreholes the profile's section shows (not the ones hidden there), as
   round columns from the collar down, each interval in its colour from the section, with the
   name above.

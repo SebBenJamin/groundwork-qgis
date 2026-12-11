@@ -21,6 +21,14 @@ after all, right-click its layer in the section panel's Layers list → **Locate
 choose it where it is now: the layer keeps its display and its placement. A file with other
 content than the one the layer was made from is named, and you are asked first.
 
+When a whole folder was moved, locate one file: the other files of the project that are not
+found are then looked for in the same folder by their names and linked again when they are
+the same files. A line in QGIS's message bar says how many were linked again, how many files
+of the same name there have other content (these are left; locate them one by one if you want
+them) and how many are still not found. The row of an array radar says under its name when
+files of its channels are not found, such as *4 of 7 files not found*, and its right-click
+menu offers **Locate File…** also while the channel shown is there.
+
 A model read once is remembered in a folder next to the Groundwork file, named after it with
 `_cache` (for `site_groundwork.gpkg`: `site_groundwork_cache`), so opening the project again
 does not read every file again. Strips from web layers (a survey's live geology) are
@@ -39,13 +47,17 @@ opens on another computer:
   model's response, a coordinate file, a radar header file), under `data/`, by profile;
 - every layer of the QGIS project that is a file on your computer, under `layers/`. A
   layer's whole file is copied: a GeoPackage with ten layers travels complete.
+- the [time slices](gpr.md#time-slices), in their folder beside the Groundwork file (named
+  after it with `_slices`), so **Time Slices…** run again in the package writes over them.
   A virtual raster or vector (`.vrt`) travels with the files it points to, also through a
   `.vrt` inside a `.vrt`; its size in the list is the real total.
 
 Before anything is written, the dialog lists what goes in, where, and how big it is. Untick a
 layer to leave its file out, a large orthophoto for example: the packaged project keeps the
 place for it. **Not packed** names what cannot go in: web and database layers stay links,
-temporary layers are in no file, and a file that is missing now is missing there too.
+temporary layers are in no file, and a file that is missing now is missing there too. The
+channel files of an array radar are one row with their count, and more than three data
+files of one profile that are not found are counted in one row.
 
 Writing runs in the background; QGIS's status bar shows the progress with a cancel button,
 and a box says what was written when it is done. **Also write a zip file** adds one file to

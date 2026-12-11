@@ -42,7 +42,10 @@ is and lists everything in the export. Send it along.
   plain ones, because the format knows only linear scales.
 - An area drawn in the interpretation is written as its closed outline.
 - A piece drawn on a channel of an array radar is written beside the profile line, where its
-  channel ran ([Interpreting on a channel](gpr.md#interpreting-on-a-channel)).
+  channel ran ([Interpreting on a channel](gpr.md#interpreting-on-a-channel)). The tables and
+  the attributes of the interpretation have a column **channel** that names it as its row in
+  the section does, with the radargram's name, such as *Channel 4, LA040034*; it is empty for
+  a piece that belongs to no channel.
 
 ## Contour lines in the drawing
 
@@ -56,9 +59,12 @@ named after the model and the level. Models shown as cells give no lines.
 The box at the end and the README name them:
 
 - a **profile without heights** (its section is drawn in depth) has no place in 3D. Give it
-  a [reference height](reference-height.md) first;
+  a [reference height](reference-height.md) first. The note says how many interpretation
+  pieces are left out with it;
 - **reflection sections and radargrams** are pictures of traces, not cells; they are not in
-  this export yet;
+  this export yet. The note counts them (*21 radargrams on 3 profiles*);
+- **time slices** are GeoTIFF files beside the Groundwork project already: pass those on as
+  they are;
 - **measured data and misfit** (pseudosections);
 - boreholes and soundings a profile's section does not show.
 

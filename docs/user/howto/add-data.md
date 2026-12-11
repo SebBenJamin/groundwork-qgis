@@ -63,7 +63,10 @@ Choose several files in **Browse…** (Ctrl or Shift while clicking). The dialog
   line. See [Array radar: swaths](gpr.md#array-radar-swaths), which also covers one
   coordinate file beside each radar file.
 - **Status** says whether the file is ready: a file with other columns than the first one, or
-  without a profile, is not.
+  without a profile, is not. A file that is already a dataset of the profile chosen for it
+  (the same file, or a copy with the same content) reads **Already on this profile** and is
+  left out, so choosing a folder a second time adds only what is new. To have a file on a
+  profile twice, add it on its own.
 
 **Add** adds the ready files, each named after its file. When some are not ready, it asks
 first and leaves them out; the message bar says which.

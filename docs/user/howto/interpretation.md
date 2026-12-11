@@ -226,8 +226,14 @@ attributes. **DXF** (`.dxf`) puts every piece on a layer named after its feature
 *A - resistive body*; DXF layer names are plain ASCII, so ä, ö, ü and ß become ae, oe, ue and
 ss.
 
+A piece drawn on a channel of an array radar has the channel in the column **channel**, as
+its row in the section names it, with the radargram's name (*Channel 4, LA040034*). The
+plugin's own layers **Interpretation polygons / lines / points (3D)** and the footprints get
+this column too, once a piece of the project belongs to a channel.
+
 A local section (a profile without heights) has no real elevations, so it is left out of the
-export. Give it a [reference height](reference-height.md) first.
+export, and the note says how many pieces are left out with it. Give it a
+[reference height](reference-height.md) first.
 
 ## Try it
 
