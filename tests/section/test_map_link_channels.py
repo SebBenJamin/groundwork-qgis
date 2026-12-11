@@ -91,6 +91,40 @@ def test_the_marker_of_a_profile_without_channels_stays_on_its_line(qgis_app, li
     assert _marker(link) == (0.4, 0.0) and _track(link) is None
 
 
+def _xy_read(dock, s):
+    """The X and Y the readout gives with the cursor at ``s``, as text."""
+    dock.show_cursor(s)
+    return next(part for part in dock.readout.text().split(" · ") if part.startswith("X "))
+
+
+def test_the_readout_gives_the_place_of_the_marker(qgis_app, linked, tmp_path):
+    """X and Y under the section are the shown channel's, to the centimetre, where the map's
+    marker lies; on the line, as before, without channels or with them as separate layers."""
+    dock, link, p = linked
+    _open(qgis_app, dock, p)
+    assert _xy_read(dock, 0.4) == "X 0.40 Y 0.00"       # c3 ran on the line
+    assert dock.step_channel(1)                         # c2: 12 cm to the right
+    assert _xy_read(dock, 0.4) == "X 0.40 Y -0.12"
+    dock.cursor_moved.emit(0.4, Z)
+    assert _marker(link) == (0.4, -0.12)
+    _with_coordinates(dock.provider.store, tmp_path)    # c4: 0.30 m left, bending at 0.4 m
+    dock.provider.notify_changed()
+    dock.provider.set_shown_channel(p.id, "c4")
+    qgis_app.processEvents()
+    assert _xy_read(dock, 0.6) == "X 0.60 Y 0.35"
+    dock.cursor_moved.emit(0.6, Z)
+    assert _marker(link) == (0.6, 0.35)
+    width = dock.minimumSizeHint().width()
+    dock.provider.set_channels_separate(p.id, True)     # the line counts
+    qgis_app.processEvents()
+    assert _xy_read(dock, 0.4) == "X 0.4 Y 0.0"
+    assert dock.minimumSizeHint().width() == width      # the text never sizes the panel
+    other = next(q for q in dock.provider.store.profiles() if q.id != p.id)
+    dock.open_profile(other.id)
+    qgis_app.processEvents()
+    assert _xy_read(dock, 0.4) == "X 0.4 Y 2.0"
+
+
 # -- 2: the shown channel's way on the map -------------------------------------------------
 def test_the_way_of_the_channel_shown_is_drawn_and_follows_a_step(qgis_app, linked):
     from qgis.core import QgsProject

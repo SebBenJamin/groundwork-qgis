@@ -32,6 +32,26 @@ def _transform(src, dst) -> QgsCoordinateTransform | None:
     return QgsCoordinateTransform(src, dst, QgsProject.instance())
 
 
+def shown_place(provider, profile):
+    """Where the channel shown on ``profile`` ran (``core.channel_place``); None for a profile
+    without channels, or with its channels as separate layers: the line counts."""
+    place_of = getattr(provider, "channel_place", None)
+    try:
+        return None if place_of is None else place_of(profile)
+    except Exception:                               # the store is gone or cannot be read
+        return None
+
+
+def cursor_xy(provider, profile, s: float) -> tuple[float, float, bool]:
+    """(x, y, on a channel): the map position (store CRS) of the section's cursor at distance
+    ``s`` along ``profile``: on the way of the channel shown when the profile has channels
+    (then to the centimetre), else on its line. The map's marker and the readout's X and Y
+    both ask here."""
+    place = shown_place(provider, profile)
+    x, y = (float(v) for v in (profile.chainage if place is None else place).to_xy(s))
+    return x, y, place is not None
+
+
 class ProfilePickTool(QgsMapTool):
     """Click a profile line to open it, or a channel of an array radar's swath to open its
     profile with that channel shown; hover near the open profile to move the guide; Esc ends
@@ -238,9 +258,7 @@ class MapLink:
         if self.marker is None or profile is None or not 0.0 <= s <= profile.chainage.length:
             self._cursor_left()
             return
-        place = self._place(profile)
-        x, y = (float(v) for v in (profile.chainage if place is None else place).to_xy(s))
-        point = QgsPointXY(x, y)
+        point = QgsPointXY(*cursor_xy(self.dock.provider, profile, s)[:2])
         tr = _transform(_store_crs(self.dock),
                         self.map_canvas.mapSettings().destinationCrs())
         if tr is not None:
@@ -257,13 +275,8 @@ class MapLink:
             self.marker.hide()
 
     def _place(self, profile):
-        """Where the channel shown on ``profile`` ran (``core.channel_place``); None for a
-        profile without channels, or with its channels as separate layers: the line counts."""
-        place_of = getattr(self.dock.provider, "channel_place", None)
-        try:
-            return None if place_of is None else place_of(profile)
-        except Exception:                           # the store is gone or cannot be read
-            return None
+        """Where the channel shown on ``profile`` ran, or None (``shown_place``)."""
+        return shown_place(self.dock.provider, profile)
 
     def _panel_shown(self, shown: bool) -> None:
         if not shown:

@@ -33,6 +33,7 @@ from ..ids import LEGACY_ID
 from .data import identify_layers
 from .dock_context import context_lines
 from .layer_list import FILL_TEXT, LayerList
+from .map_link import cursor_xy
 from .profile_source import SOURCE_ID, clear_sources, is_cleared
 from .readout import format_readout
 from .topo_switch import TopoSwitch
@@ -1422,7 +1423,10 @@ class SectionDock(QDockWidget):
     def _show_readout(self, s: float, z: float | None = None) -> None:
         profile = self._profile
         inside = 0.0 <= s <= profile.chainage.length
-        xy = tuple(float(v) for v in profile.chainage.to_xy(s)) if inside else None
+        # where the map's marker is: on the shown channel's way for an array radar, whose
+        # channels run centimetres apart (two decimals there)
+        x, y, on_channel = cursor_xy(self.provider, profile, s) if inside else (0, 0, False)
+        xy = (x, y) if inside else None
         layers = self._current_layers()
         depth, hits, extra = None, [], []
         if z is not None:
@@ -1433,7 +1437,8 @@ class SectionDock(QDockWidget):
             extra = context_lines(self, s, z)
         cover = self._coverage
         beyond = cover is not None and not cover[0] <= s <= cover[1]
-        self.readout.setText(format_readout(s, z, depth, xy, hits, beyond, extra))
+        self.readout.setText(format_readout(s, z, depth, xy, hits, beyond, extra,
+                                            xy_decimals=2 if on_channel else 1))
 
     def show_cursor(self, s: float | None, z: float | None = None) -> None:
         """Vertical guide at forward chainage ``s``, with a marker at elevation ``z`` when

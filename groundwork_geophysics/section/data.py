@@ -179,31 +179,36 @@ def own_positions(options: dict, path: str, reader: str | None, store_crs: str):
     return positions
 
 
-def _past_ends(xy: np.ndarray, line: np.ndarray, tol: float = 1e-6) -> np.ndarray:
-    """True for points lying past the line's first or last vertex along the end segment's
-    direction."""
-    out = np.zeros(len(xy), dtype=bool)
-    for end, inner in ((line[0], line[1]), (line[-1], line[-2])):
-        u = (end - inner) / np.hypot(*(end - inner))
-        out |= (xy - end) @ u > tol
-    return out
+#: m: a point is at an end of the line when its place on the line is this near to the end,
+#: and past it when it lies further than ``_PAST`` out along the end's stretch
+_AT_END = 1e-9
+_PAST = 1e-6
 
 
-def _extend_past_ends(xy: np.ndarray, line: np.ndarray, length: float, beyond: np.ndarray,
-                      s: np.ndarray, offset: np.ndarray) -> None:
-    """For the points ``beyond`` the line's ends: chainage and offset along the first/last
-    segment extended (negative before the start, beyond ``length`` after the end), in place."""
-    for end, inner, start in ((line[0], line[1], 0.0), (line[-1], line[-2], length)):
+def _extend_past_ends(xy: np.ndarray, line: np.ndarray, length: float, s: np.ndarray,
+                      offset: np.ndarray) -> np.ndarray:
+    """For the points lying past the line's ends: chainage and offset along the first/last
+    segment extended (negative before the start, beyond ``length`` after the end), in place;
+    returns which points those are. An end is asked only about the points whose place on the
+    line (``s``) is that end: a line whose last stretch points back (a hook, a loop, a pass
+    that turns back) has its start lying ahead of its end, and a point put at the start is
+    never one past the end, nor the other way round."""
+    beyond = np.zeros(len(xy), dtype=bool)
+    ends = ((line[0], line[1], 0.0, s <= _AT_END),
+            (line[-1], line[-2], length, s >= length - _AT_END))
+    for end, inner, start, here in ends:
         u = (end - inner) / np.hypot(*(end - inner))     # pointing out of the line
         rel = xy - end
         along = rel @ u
-        take = beyond & (along > 0)
+        take = here & (along > _PAST)
         if not take.any():
             continue
         forward = -u if start == 0.0 else u              # the line's own direction there
         cross = forward[0] * rel[take, 1] - forward[1] * rel[take, 0]
         s[take] = start - along[take] if start == 0.0 else start + along[take]
         offset[take] = cross
+        beyond |= take
+    return beyond
 
 
 def xy_to_distance_on(profile: Profile, file_crs: str, store_crs: str) -> Callable:
@@ -247,9 +252,7 @@ def xy_to_distance_on(profile: Profile, file_crs: str, store_crs: str) -> Callab
                            (transform.transform(QgsPointXY(e, n)) for e, n in xy)],
                           dtype=float).reshape(-1, 2)
         s, offset = chainage.project_in_order(xy) if ordered else chainage.project(xy)
-        at_end = (s <= 1e-9) | (s >= chainage.length - 1e-9)
-        beyond = at_end & _past_ends(xy, line)
-        _extend_past_ends(xy, line, chainage.length, beyond, s, offset)
+        beyond = _extend_past_ends(xy, line, chainage.length, s, offset)
         return s, offset, beyond
 
     xy_to_distance.in_order = in_order
@@ -939,7 +942,7 @@ class RadarRead:
 
 
 #: changes when what a remembered read holds changes
-CACHE_FORMAT = 3
+CACHE_FORMAT = 4
 
 
 def _cache_version() -> str:

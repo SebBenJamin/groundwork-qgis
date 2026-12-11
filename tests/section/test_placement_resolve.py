@@ -484,6 +484,51 @@ def test_map_points_past_the_line_ends_extend_its_end_segments():
     assert beyond.tolist() == [True, False, True]
 
 
+@pytest.mark.parametrize("line, before, s_before, past, s_past", [
+    # a small hook pointing back at the end: the start lies "past the end" along the hook
+    ([[0.0, 0.0], [30.0, 0.0], [29.98, 0.02]], (-0.02, 0.1), -0.02, None, None),
+    # out and back 3 m beside itself: the last stretch points back past the start
+    ([[0.0, 0.0], [20.0, 0.0], [20.0, 3.0], [0.0, 3.0]], (-2.0, 0.2), -2.0, (-1.5, 3.1), 44.5),
+    # a loop that closes just beside its start
+    ([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.5]], (-1.0, 0.0), -1.0,
+     None, None),
+])
+def test_a_point_before_the_start_is_not_taken_to_lie_past_an_end_that_points_back(
+        line, before, s_before, past, s_past):
+    """Which end a point extends follows from where it was put on the line: one put at the
+    start extends the start (negative), also when it lies ahead of the last stretch."""
+    from groundwork_geophysics.core.model import Profile
+    from groundwork_geophysics.section.data import xy_to_distance_on
+
+    p = Profile("p", "P", np.array(line), CRS)
+    length = p.chainage.length
+    place = xy_to_distance_on(p, "", CRS)
+    # a point exactly on the first vertex is on the line: not beyond, and not at the end
+    s, _offset, beyond = place(np.array([0.0, before[0]]), np.array([0.0, before[1]]))
+    assert s == pytest.approx([0.0, s_before], abs=1e-9)
+    assert beyond.tolist() == [False, True]
+    if past is not None:
+        s, _offset, beyond = place(np.array([past[0]]), np.array([past[1]]))
+        assert s == pytest.approx([s_past]) and s[0] > length and beyond.tolist() == [True]
+
+
+def test_a_pass_that_starts_before_a_line_ending_in_a_hook_starts_before_zero():
+    """The traces of a pass in the order of recording, the first ones before the start of a
+    line whose last stretch points back: they get negative distances, none lands past the
+    end, and the distances rise along the pass."""
+    from groundwork_geophysics.core.model import Profile
+    from groundwork_geophysics.section.data import xy_to_distance_on
+
+    p = Profile("p", "P", np.array([[0.0, 0.0], [30.0, 0.0], [30.3, 0.2], [30.28, 0.22]]), CRS)
+    length = p.chainage.length
+    x = np.arange(-0.25, 30.0, 0.05)                    # 12 cm to the left of the line
+    s, offset, beyond = xy_to_distance_on(p, "", CRS).in_order(x, np.full(len(x), 0.12))
+    assert s[0] == pytest.approx(-0.25) and s.max() <= length
+    assert np.all(np.diff(s) > 0)
+    assert beyond.tolist() == (x < -1e-9).tolist()
+    assert offset[:5] == pytest.approx(0.12)
+
+
 @pytest.mark.parametrize("names, at", [(["A1", "", "A3"], "A3"), (["A1", "B", ""], "16")])
 def test_fit_report_names_the_station(tmp_path, names, at):
     """The station that moves most is named by its point name, else by its number."""
