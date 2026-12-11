@@ -285,8 +285,27 @@ class DatasetInfoDialog(QDialog):
         self._measure(box, path, info)
         group = self.provider.channels(self.dataset.profile_id) \
             if self.provider is not None else None
-        if group is not None and group.index_of(self.dataset.id) is not None:
+        index = None if group is None else group.index_of(self.dataset.id)
+        if index is not None:
             box.set_channels(len(group.channels))
+            # which channel this is, in the words of its row: "Channel 6 of 7 · 0.24 m left
+            # of the line"
+            from dataclasses import replace
+
+            from ..section.layer_list import channel_position_text, channel_title
+            text = channel_position_text(replace(group, shown=index))
+            if not text.startswith("Channel"):
+                text = f"Channel {text}"
+            self.channel_label = QLabel(text if text.endswith("on the line")
+                                        else f"{text} of the line")
+            self.channel_label.setObjectName("channel_label")
+            box_layout.addWidget(self.channel_label)
+            self.setWindowTitle("Dataset info – " + channel_title(
+                group, self.dataset.id, self.dataset.name or self.dataset.id))
+        # a channel placed by its own coordinates: its distance beside the line is measured
+        # from them (as Add Data shows it), not typed
+        if options.get("position") in ("table", "gps"):
+            box.set_offset_measured(True)
         box.changed.connect(self._check)
         box_layout.addWidget(box)
 

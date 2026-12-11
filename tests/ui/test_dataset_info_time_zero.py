@@ -75,6 +75,29 @@ def _tip(box, source) -> str:
     return combo.itemData(combo.findData(source), Qt.ItemDataRole.ToolTipRole)
 
 
+def test_the_dialog_names_the_channel_and_a_measured_offset_is_not_typed(qgis_app, tmp_path):
+    store, prov, _p = _swath(tmp_path)
+    dlg = _dialog(store, prov, "c4")
+    box = dlg.radar_box
+    # the channel first, with where it ran, in the words of its row
+    assert dlg.channel_label.text().replace(",", ".") == "Channel 4 of 4 · 0.24 m left of the line"
+    assert dlg.windowTitle() == "Dataset info – Channel 4 (LA040030)"
+    assert box._rows["offset"][0].text() == "Beside the line (m)"
+    # placed by line and offset: the distance can be typed
+    assert not box.offset_spin.isReadOnly() and box.offset_note.isHidden()
+    dlg.deleteLater()
+    # placed by its own coordinates: measured from them, shown, not typed
+    other = tmp_path / "xy"
+    other.mkdir()
+    store2, prov2, _p2 = _swath(other, options={"position": "table", "positions_file": "x.csv"})
+    dlg = _dialog(store2, prov2, "c4")
+    box = dlg.radar_box
+    assert box.offset_spin.isReadOnly() and not box.offset_note.isHidden()
+    assert box.offset_note.text() == "Measured from the file's coordinates"
+    assert dlg.radar_box.options()["lateral_offset"] == pytest.approx(0.24)   # kept as it was
+    dlg.deleteLater()
+
+
 def test_the_line_says_where_the_file_and_the_first_arrival_differ(qgis_app, tmp_path):
     store, prov, _p = _swath(tmp_path)
     dlg = _dialog(store, prov, "c1")

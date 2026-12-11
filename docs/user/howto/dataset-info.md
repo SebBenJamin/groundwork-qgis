@@ -36,3 +36,10 @@ line gives both and the difference in depth; the display line names the source (
 6.5 ns (from the file)"). For a channel of an array swath the source can be taken for all
 channels at once, each with its own value. See
 [From the file, or the first arrival](gpr.md#from-the-file-or-the-first-arrival).
+
+For a channel of an array swath the dialog names the channel first, in its title and in a
+line such as *Channel 6 of 7 · 0.24 m left of the line*. **Beside the line (m)** is how far it
+ran beside the line, positive to the left of the direction of travel. A channel placed by its
+own coordinates (a coordinate file or the GPS in its file) shows the distance measured from
+them, marked *Measured from the file's coordinates*, and it cannot be typed; for a channel
+placed by the line and an offset it is typed here.
