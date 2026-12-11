@@ -9,6 +9,7 @@ what goes wrong is shown in the preview."""
 from __future__ import annotations
 
 import functools
+import os
 import json
 import math
 import re
@@ -31,7 +32,7 @@ from ..core import array_swaths
 from ..core.coverage import overhang_message
 from ..core.layout import model_stations
 from ..core.lines import line_from_cloud, line_from_track
-from ..core.model import Dataset
+from ..core.model import Dataset, file_fingerprint
 from ..core.numbers import fmt, fmt_count, fmt_sig, fmt_trim
 from ..core.trace_section import Velocity, depth_at, first_arrival
 from ..section.readout import format_value, unit_label
@@ -144,6 +145,10 @@ READINGS_METHOD_TIP = "Measured ERT data: the method is ERT"
 ERROR_STYLE = "color: #b00020;"
 NO_RULE = "Enter how the name of each file's coordinate file is made from the file's name."
 NO_COORDINATE_FILE = "No coordinate file {name} beside it"
+ALREADY_THERE = "Already on this profile"
+ALREADY_THERE_TIP = ("This file is already a dataset of the profile, so it is left out. To have it "
+                     "there a second time, add it on its own.")
+ALL_THERE = "Nothing to add: every file is already on its profile."
 MAKE_PROFILE_FIRST = "Choose a profile; a line is needed, so make the profile first"
 SWATH_NO_LINE = "No line for the swath {swath}: {why}"
 STATED_DISAGREES = ("The file states {stated} m beside the line; its coordinates put it "
@@ -277,6 +282,17 @@ def describe(result: readers.ReaderResult, z_kind: str | None, sample: int = 0,
     return text + (f" (first {sample} rows)" if sample else "")
 
 
+def left_out_lines(left: list[str], statuses: list[str], most: int = 8) -> list[str]:
+    """The files left out, one line each ("name (why)"); more than ``most`` of them as one
+    line per reason with its count, so that the question stays readable."""
+    if len(left) <= most:
+        return left
+    counts: dict[str, int] = {}
+    for status in statuses:
+        counts[status] = counts.get(status, 0) + 1
+    return [f"{_count(n, 'file')}: {status.lower()}" for status, n in counts.items()]
+
+
 def unplaced_rows(provenance: dict) -> int:
     """Rows of a map file left out because their easting or northing is -9999."""
     return int(provenance.get("n_unplaced") or 0)
@@ -400,6 +416,8 @@ class AddDataDialog(QDialog):
         self.added: list = []                       # (profile, dataset) per file added
         self._segy_key = self._segy_info = None     # (path, mtime) and what its headers say
         self._segy_infos: dict = {}                 # path -> (mtime, info or error), several
+        self._on_profile: dict = {}                 # profile id -> its datasets' (path, sha1)
+        self._sha1s: dict = {}                      # path -> (mtime, sha1), read when needed
         self._radar_zeros: dict = {}                # path -> (key, (time zero s, how) or error)
         self._segy_remembered = False               # the last SEG-Y settings were offered
         self._install_task = None
@@ -1136,9 +1154,22 @@ class AddDataDialog(QDialog):
             if not self._radar_remembered:          # the last file's choices, once
                 self._radar_remembered = True
                 last = _remembered(RADAR_SETTINGS_KEY) or {}
-                self.radar_box.set_options({k: last[k] for k in RADAR_REMEMBERED if k in last})
+                last = {k: last[k] for k in RADAR_REMEMBERED if k in last}
+                if last.get("position") == "table" and self._files and \
+                        not self._tables_beside():
+                    del last["position"]            # no coordinate files here: the box's own
+                self.radar_box.set_options(last)
             self._radar_key, self._radar_info = key, info
         self.radar_box.setVisible(True)
+
+    def _tables_beside(self, most: int = 5) -> bool:
+        """Whether one of the first files chosen has a coordinate file beside it (a table
+        with a row per trace, named after the file)."""
+        for path in self._files[:most]:
+            n = self._trace_count(path) if Path(path).is_file() else None
+            if isinstance(n, int) and coordinate_files.detect_rule(Path(path), n):
+                return True
+        return False
 
     def _offer_time_zero(self, result) -> None:
         """Time zero estimated from the first arrival of the file just read (its leading
@@ -1502,7 +1533,9 @@ class AddDataDialog(QDialog):
                     measured, tip, problem = self._measured(path, place)
                 box.set_measured(row, measured if not problem else None, tip)
             box.set_cells(row, "" if problem else self._cells_offer(path))
-            box.set_status(row, problem or READY, "" if problem else tip)
+            if problem == ALREADY_THERE:
+                tip = ALREADY_THERE_TIP
+            box.set_status(row, problem or READY, tip if problem in ("", ALREADY_THERE) else "")
             statuses.append(problem or READY)
             if self._is_radar():
                 box.set_time_zero(row, self._time_zero_text(path))
@@ -1547,9 +1580,35 @@ class AddDataDialog(QDialog):
         box.set_summary(text)
         box.set_note(" ".join(dict.fromkeys(p.note for p in places.values() if p.note)))
 
+    def _already_there(self, path: str, target) -> bool:
+        """Whether ``path`` is already a dataset of the profile ``target``: the same path,
+        or a file of the same name and size with the same content (a copy elsewhere)."""
+        if target in (None, FilesBox.NEW):
+            return False
+        there = self._on_profile.get(target)
+        if there is None:
+            folder = str(Path(self.store.path).parent)   # paths under it are kept relative
+            there = self._on_profile[target] = [
+                (os.path.normcase(os.path.normpath(os.path.join(folder, d.source_path))),
+                 d.source_sha1)
+                for d in self.store.datasets(target) if d.source_path]
+        mine = os.path.normcase(os.path.abspath(path))
+        if any(p == mine for p, _sha in there):
+            return True
+        same_name = [sha for p, sha in there if os.path.basename(p) == os.path.basename(mine)]
+        if not same_name:
+            return False
+        mtime = Path(path).stat().st_mtime
+        known = self._sha1s.get(path)
+        if known is None or known[0] != mtime:
+            known = self._sha1s[path] = (mtime, file_fingerprint(path)[1])
+        return known[1] in same_name
+
     def _file_problem(self, path: str, target, names, columns_ok: bool) -> str:
         if not Path(path).is_file():
             return "File not found"
+        if self._already_there(path, target):
+            return ALREADY_THERE
         if self._is_traces():
             problem = (self._segy_file_problem(path, columns_ok) if self._is_segy() else
                        self._radar_file_problem(path, columns_ok))
@@ -1744,12 +1803,18 @@ class AddDataDialog(QDialog):
         ready = [i for i in range(len(rows)) if box.status(i) == READY]
         left = [f"{Path(rows[i][0]).name} ({box.status(i).lower()})"
                 for i in range(len(rows)) if i not in ready]
+        there = sum(1 for i in range(len(rows)) if box.status(i) == ALREADY_THERE)
+        listed = left_out_lines(left, [box.status(i) for i in range(len(rows))
+                                       if i not in ready])
         if not ready:
-            self._error("No file can be added yet:\n" + "\n".join(left))
+            self._error((ALL_THERE if there == len(rows) else "No file can be added yet:")
+                        + "\n" + "\n".join(listed))
             return
         if left and QMessageBox.question(
                 self, self.windowTitle(),
-                f"{len(left)} of {len(rows)} files cannot be added yet:\n" + "\n".join(left)
+                (f"{len(left)} of {len(rows)} files are already on their profile:\n"
+                 if there == len(left) else
+                 f"{len(left)} of {len(rows)} files cannot be added yet:\n") + "\n".join(listed)
                 + f"\n\nAdd the other {len(ready)} and leave these out?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:

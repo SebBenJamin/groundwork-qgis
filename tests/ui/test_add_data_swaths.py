@@ -248,6 +248,79 @@ def test_a_file_without_its_coordinate_file_is_left_out_and_the_rest_added(
     assert sorted(d.name for d in st.datasets(profile.id)) == ["LA010034", "LA020034"]
 
 
+def _add_to(dlg, profile, n):
+    for row in range(n):
+        dlg.files_box.set_target(row, profile.id)
+    _hang(dlg)
+    dlg._refresh()
+
+
+def test_files_already_on_the_profile_are_left_out_with_the_reason(
+        qgis_app, make_dialog, project_store, tmp_path, answers, warnings_shown):
+    import shutil
+    st, prj = project_store
+    p = _profile(st, "S34")
+    files = _swath_files(tmp_path, 34, coordinates=False)
+    dlg = make_dialog(st, prj)
+    dlg.set_files(files[:2])
+    _add_to(dlg, p, 2)
+    assert [s for _n, s in _rows(dlg)] == ["Ready"] * 2, _rows(dlg)
+    dlg.accept()
+    assert dlg.result() == 1, warnings_shown
+    assert len(st.datasets(p.id)) == 2
+    # the same two again with the third: only the third is new
+    again = make_dialog(st, prj)
+    again.set_files(files)
+    _add_to(again, p, 3)
+    status = dict(_rows(again))
+    assert status["LA010034.dt"] == status["LA020034.dt"] == "Already on this profile"
+    assert status["LA030034.dt"] == "Ready"
+    assert "add it on its own" in again.files_box.table.item(0, again.files_box.STATUS).toolTip()
+    again.accept()
+    assert "2 of 3 files are already on their profile" in answers["asked"][-1]
+    assert sorted(d.name for d in st.datasets(p.id)) == ["LA010034", "LA020034", "LA030034"]
+    # a copy of a file in another folder is the same file; all there: nothing is added
+    other = tmp_path / "copy"
+    other.mkdir()
+    copies = [shutil.copy(f, other / Path(f).name) for f in files]
+    third = make_dialog(st, prj)
+    third.set_files([str(c) for c in copies])
+    _add_to(third, p, 3)
+    assert [s for _n, s in _rows(third)] == ["Already on this profile"] * 3
+    third.accept()
+    assert third.result() == 0 and "every file is already on its profile" in warnings_shown[-1]
+    assert len(st.datasets(p.id)) == 3
+
+
+def test_a_remembered_coordinate_file_choice_is_not_taken_where_no_file_has_one(
+        qgis_app, make_dialog, project_store, tmp_path):
+    import json
+
+    from qgis.core import QgsSettings
+
+    from groundwork_geophysics.ui.add_data_dialog import RADAR_SETTINGS_KEY
+    st, prj = project_store
+    QgsSettings().setValue(RADAR_SETTINGS_KEY, json.dumps({"position": "table"}))
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    dlg = make_dialog(st, prj)
+    dlg.set_files(_swath_files(bare, 34, coordinates=False))
+    assert dlg.radar_box.position() != "table"
+    assert not any("coordinate file" in s for _n, s in _rows(dlg)), _rows(dlg)
+    with_tables = make_dialog(st, prj)
+    with_tables.set_files(_swath_files(tmp_path, 35))
+    assert with_tables.radar_box.position() == "table"
+
+
+def test_many_files_left_out_are_counted_by_reason():
+    from groundwork_geophysics.ui.add_data_dialog import left_out_lines
+    left = [f"f{i}.dt (already on this profile)" for i in range(9)] + ["g.dt (file not found)"]
+    statuses = ["Already on this profile"] * 9 + ["File not found"]
+    assert left_out_lines(left[:3], statuses[:3]) == left[:3]
+    assert left_out_lines(left, statuses) == ["9 files: already on this profile",
+                                              "1 file: file not found"]
+
+
 def test_a_new_profile_per_swath_along_its_middle_channel_with_measured_offsets(
         qgis_app, make_dialog, project_store, tmp_path, warnings_shown):
     st, prj = project_store
