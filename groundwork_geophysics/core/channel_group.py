@@ -6,9 +6,15 @@ option ``lateral_offset``, metres, positive to the left of the line's direction)
 radargrams of a profile form a channel group when there are two or more of them and at least
 one runs beside the line; the section panel then shows one of them at a time and steps through
 them in the order of the channel numbers their files state (1, 2, 3 …, whichever side of the
-line channel 1 ran on). Where a file states no number, or two state the same, the order is from
-the left of the line to the right. Radargrams that all lie on the line (two antennas on one
-line) are no group, and datasets of other kinds never belong to one."""
+line channel 1 ran on). A channel whose number is not known (its file cannot be read and no
+number was kept for it) is slotted in among the numbered ones by its distance beside the
+line. Where no file states a number, or two state the same, the order is from the left of the
+line to the right. Radargrams that all lie on the line (two antennas on one line) are no
+group, and datasets of other kinds never belong to one.
+
+A radargram on the line is one of the array's channels (its middle one) only when it belongs
+to the array (``_of_array``): another radargram that happens to lie on the same profile stays
+a layer of its own."""
 from __future__ import annotations
 
 import math
@@ -38,15 +44,24 @@ class ChannelGroup:
 
     @property
     def numbered(self) -> bool:
-        """Whether the channels stand in the order of their files' channel numbers."""
+        """Whether every channel has a number of its own from its file, and they stand in
+        that order."""
         return numbered(self.channels)
 
     @property
+    def by_number(self) -> bool:
+        """Whether the channels stand in the order of their files' channel numbers: all of
+        them numbered, or the ones without a known number slotted in among the others by
+        their distance beside the line."""
+        return _number_order(self.channels) == self.channels
+
+    @property
     def complete(self) -> bool:
-        """Whether the files' channel numbers are 1, 2, 3 … without a gap, so that a channel's
-        number is also its place in the group."""
-        return self.numbered and [c.number for c in self.channels] == list(
-            range(1, len(self.channels) + 1))
+        """Whether the known channel numbers are also the channels' places in the group
+        (1, 2, 3 … without a gap; a channel without a known number stands where the missing
+        number would): only then is "Channel 5 of 7" true."""
+        return self.by_number and all(c.number == i + 1 for i, c in enumerate(self.channels)
+                                      if c.number >= 1)
 
     @property
     def current(self) -> Channel:
@@ -102,25 +117,92 @@ def numbered(channels) -> bool:
     return bool(numbers) and min(numbers) >= 1 and len(set(numbers)) == len(numbers)
 
 
-def channels_of(datasets, numbers=None) -> tuple:
+def _number_order(channels) -> tuple | None:
+    """``channels`` in the order of their files' channel numbers, those without a number
+    slotted in among the numbered ones by their distance beside the line; None when the
+    numbers give no order: fewer than two channels are numbered, two have the same number,
+    or (with a channel to slot in) the numbered ones do not run across the swath in one
+    direction."""
+    known = sorted((c for c in channels if c.number >= 1), key=lambda c: c.number)
+    if len(known) < 2 or len({c.number for c in known}) != len(known):
+        return None
+    others = [c for c in channels if c.number < 1]
+    if not others:
+        return tuple(known)
+    steps = [b.offset - a.offset for a, b in zip(known, known[1:])]
+    if all(s > 0 for s in steps):
+        side = 1.0                              # channel 1 ran on the right
+    elif all(s < 0 for s in steps):
+        side = -1.0
+    else:
+        return None
+    out = list(known)
+    for c in sorted(others, key=lambda c: (side * c.offset, _natural(c.name), c.dataset_id)):
+        at = next((i for i, k in enumerate(out) if side * k.offset > side * c.offset), len(out))
+        out.insert(at, c)
+    return tuple(out)
+
+
+def _same_recording(a, b) -> bool:
+    """Whether the radargrams ``a`` and ``b`` were read by the same reader and, as far as
+    both say, have the same number of samples and the same time window (what the channels of
+    one array share)."""
+    if getattr(a, "reader", None) != getattr(b, "reader", None):
+        return False
+    mine, theirs = getattr(a, "provenance", None) or {}, getattr(b, "provenance", None) or {}
+    for key in ("n_samples", "window"):
+        if mine.get(key) is not None and theirs.get(key) is not None \
+                and mine[key] != theirs[key]:
+            return False
+    return True
+
+
+def _of_array(d, beside, swaths) -> bool:
+    """Whether ``d``, a radargram on the line, is a channel of the array whose channels
+    ``beside`` run beside the line. ``swaths``: dataset id -> the pass its file says it is a
+    channel of ("": the file says it is no channel of an array; missing or None: not known).
+
+    It is one when its file names the same pass as one of them. It is none when its file
+    says otherwise (no array channel, or another pass) while theirs name a pass. Where the
+    files say nothing to go by (a format without such a statement, as when the distances were
+    typed in, or a file that cannot be read and nothing was kept): when it was recorded like
+    one of them (``_same_recording``)."""
+    mine = swaths.get(d.id)
+    theirs = [swaths.get(b.id) for b in beside]
+    if mine and mine in theirs:
+        return True
+    if mine is not None and any(theirs):
+        return False
+    return any(_same_recording(d, b) for b in beside)
+
+
+def channels_of(datasets, numbers=None, swaths=None) -> tuple:
     """The channels among a profile's ``datasets`` (objects with ``id``, ``name``, ``kind``
-    and ``reader_options``); empty when the profile's radargrams form no group (fewer than
-    two, or none beside the line).
+    and ``reader_options``; ``reader`` and ``provenance`` are looked at when they have
+    them); empty when the profile's radargrams form no group (fewer than two, or none beside
+    the line). Every radargram beside the line is a channel; one on the line only when it
+    belongs to their array (``_of_array``, with ``swaths``).
 
     ``numbers`` gives the channel number each dataset's file states, by dataset id (missing
-    or 0: it states none). When every channel has a number of its own they stand in that
-    order. Otherwise (a format without channel numbers, combinations of one array at the same
-    place, a file that cannot be read) they stand from the left of the line to the right (the
-    offset falling), those at the same offset by name in natural order: no number is made up
-    from a name."""
-    numbers = numbers or {}
+    or 0: none is known). They stand in the order of those numbers, a channel without one
+    slotted in by its distance beside the line (``_number_order``). Where the numbers give no
+    order (a format without channel numbers, combinations of one array at the same place)
+    they stand from the left of the line to the right (the offset falling), those at the same
+    offset by name in natural order: no number is made up from a name."""
+    numbers, swaths = numbers or {}, swaths or {}
     radar = [d for d in datasets if is_radar_kind(d.kind)]
-    channels = [Channel(d.id, d.name or d.id, lateral_offset(d.reader_options),
-                        max(int(numbers.get(d.id) or 0), 0)) for d in radar]
-    if len(channels) < 2 or not any(c.offset != 0.0 for c in channels):
+    offsets = {d.id: lateral_offset(d.reader_options) for d in radar}
+    beside = [d for d in radar if offsets[d.id] != 0.0]
+    if not beside or len(radar) < 2:
         return ()
-    if numbered(channels):
-        return tuple(sorted(channels, key=lambda c: c.number))
+    members = [d for d in radar if offsets[d.id] != 0.0 or _of_array(d, beside, swaths)]
+    channels = [Channel(d.id, d.name or d.id, offsets[d.id],
+                        max(int(numbers.get(d.id) or 0), 0)) for d in members]
+    if len(channels) < 2:
+        return ()
+    ordered = _number_order(channels)
+    if ordered is not None:
+        return ordered
     return tuple(sorted(channels, key=lambda c: (-c.offset, _natural(c.name), c.dataset_id)))
 
 
@@ -130,11 +212,13 @@ def default_index(channels) -> int:
     return min(range(len(channels)), key=lambda i: (abs(channels[i].offset), i))
 
 
-def group_of(datasets, shown_id: str | None = None, numbers=None) -> ChannelGroup | None:
+def group_of(datasets, shown_id: str | None = None, numbers=None,
+             swaths=None) -> ChannelGroup | None:
     """The channel group of a profile's ``datasets`` with ``shown_id`` shown (not one of its
     channels, or None: ``default_index``), ordered as ``channels_of`` says (``numbers``: the
-    files' channel numbers by dataset id); None when they form no group."""
-    channels = channels_of(datasets, numbers)
+    files' channel numbers by dataset id; ``swaths``: the pass each file names); None when
+    they form no group."""
+    channels = channels_of(datasets, numbers, swaths)
     if not channels:
         return None
     group = ChannelGroup(channels, default_index(channels))

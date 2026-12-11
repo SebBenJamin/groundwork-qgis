@@ -740,7 +740,8 @@ def test_a_files_channel_number_is_asked_once(tmp_path, monkeypatch):
     store, p = _numbered_store(tmp_path, _ids, "ids_dt")
     asked = []
     real = data.array_place
-    monkeypatch.setattr(data, "array_place", lambda r, f: asked.append(f) or real(r, f))
+    monkeypatch.setattr(data, "array_place",
+                        lambda r, f, **k: asked.append(f) or real(r, f, **k))
     prov = SectionDataProvider(store)
     assert prov.channel_group(p.id).numbered and len(asked) == 5
     prov.layers(p.id)
@@ -750,21 +751,80 @@ def test_a_files_channel_number_is_asked_once(tmp_path, monkeypatch):
     assert prov.channel_group(p.id).numbered and len(asked) == 5
 
 
-def test_a_missing_file_leaves_the_order_from_left_to_right_until_it_is_back(tmp_path):
+def test_a_missing_file_does_not_change_the_order(qgis_app, tmp_path):
+    """A project from before channel numbers were kept, one file missing ever since: the
+    channel stands among the numbered ones by its distance, and its row does not claim a
+    number."""
+    display_render.clear_cache()
     store, p = _numbered_store(tmp_path, _ids, "ids_dt", missing=(2,))
     prov = SectionDataProvider(store)
     group = prov.channels(p.id)
-    assert group.ids == ["c5", "c4", "c3", "c2", "c1"] and not group.numbered
-    _ids(tmp_path, 2, -0.12)
+    assert group.ids == ["c1", "c2", "c3", "c4", "c5"] and not group.numbered
+    assert [c.number for c in group.channels] == [1, 0, 3, 4, 5]
+    ll = LayerList()
+    ll.resize(280, 300)
+    ll.set_layers(prov, prov.layers(p.id))
+    row = ll._rows[CHANNELS_ROW]
+    assert row.position.text() == "Channel 3 of 5 · 0.00 m"
+    row.previous_button.click()
+    assert row.position.text() == "2 of 5 · -0.12 m"         # no number is made up
+    assert "its own number is not known" in row.position.toolTip()
+    from groundwork_geophysics.section.layer_list import channel_name
+    assert channel_name(prov.channels(p.id), "c2") == "file 4"
+    assert channel_name(prov.channels(p.id), "c4") == "Channel 4"
+    ll.deleteLater()
+    _ids(tmp_path, 2, -0.12)                                # the file is back
     prov.notify_changed()
-    assert prov.channels(p.id).ids == ["c1", "c2", "c3", "c4", "c5"]
+    group = prov.channels(p.id)
+    assert group.ids == ["c1", "c2", "c3", "c4", "c5"] and group.numbered
+
+
+def test_the_numbers_are_kept_with_the_datasets_and_outlast_their_files(tmp_path):
+    from pathlib import Path
+    store, p = _numbered_store(tmp_path, _ids, "ids_dt")
+    before = {d.id: d for d in store.datasets(p.id)}
+    assert SectionDataProvider(store).channels(p.id).numbered
+    after = {d.id: d for d in store.datasets(p.id)}
+    for did, d in after.items():
+        kept = d.provenance["array_place"]
+        assert kept == {"swath": "LA0030", "channel": int(did[1])}
+        rest = {k: v for k, v in d.provenance.items() if k != "array_place"}
+        assert rest == before[did].provenance           # nothing else of the record changed
+        assert replace(d, provenance=before[did].provenance) == before[did]
+    assert [d.id for d in store.datasets(p.id)] == list(before)     # nor their order
+    # another session, two files gone: the same order, the same numbers, no file asked
+    for did in ("c2", "c5"):
+        Path(after[did].source_path).unlink()
+    group = SectionDataProvider(store).channels(p.id)
+    assert group.ids == ["c1", "c2", "c3", "c4", "c5"] and group.numbered and group.complete
+
+
+def test_a_kept_number_is_not_asked_of_the_file_again(tmp_path, monkeypatch):
+    from groundwork_geophysics.section import data
+    store, p = _numbered_store(tmp_path, _ids, "ids_dt")
+    SectionDataProvider(store).channels(p.id)
+    asked = []
+    monkeypatch.setattr(data, "array_place", lambda r, f, **k: asked.append(f))
+    assert SectionDataProvider(store).channels(p.id).numbered and not asked
+
+
+def test_a_store_that_cannot_be_written_still_orders_the_channels(tmp_path, monkeypatch):
+    store, p = _numbered_store(tmp_path, _ids, "ids_dt")
+
+    def refused(facts):
+        raise RuntimeError("read-only")
+    monkeypatch.setattr(store, "remember_facts", refused)
+    prov = SectionDataProvider(store)
+    assert prov.channels(p.id).numbered
+    prov.notify_changed()
+    assert prov.channels(p.id).numbered
 
 
 def test_files_of_a_reader_that_fails_are_no_reason_to_fail(tmp_path, monkeypatch):
     from groundwork_geophysics.section import data
     store, p = _numbered_store(tmp_path, _ids, "ids_dt")
 
-    def broken(reader, path):
+    def broken(reader, path, **_k):
         raise RuntimeError("no")
     monkeypatch.setattr(data, "array_place", broken)
     assert SectionDataProvider(store).channels(p.id).ids == ["c5", "c4", "c3", "c2", "c1"]

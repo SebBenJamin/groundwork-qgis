@@ -387,7 +387,7 @@ def test_the_details_use_the_number_the_file_states(array):  # noqa: F811
     from groundwork_geophysics.section.dock_context import drawn_on
     store, p = array
     prov = SectionDataProvider(store)
-    prov._channel_number = lambda d: int(d.id[1:])      # c1 is channel 1 ... c5 channel 5
+    prov._array_place = lambda d: ("S", int(d.id[1:]))  # c1 is channel 1 ... c5 channel 5
     piece = _saved(store, p, "point", [(0.4, Z)], "c2")
     assert drawn_on(prov, piece) == "Channel 2"
     assert drawn_on(prov, replace(piece, channel_dataset="removed")) == ""

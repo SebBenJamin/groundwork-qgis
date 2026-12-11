@@ -101,6 +101,11 @@ CHANNEL_POSITION_TIP = ("Channel {i} of {n}, counted from the left of the line (
                         "state no channel numbers); it ran {beside}.\n" + CHANNEL_STEP_TIP)
 CHANNEL_NUMBER_TIP = ("Channel {number} as its file numbers it, {i} of {n} on this profile; "
                       "it ran {beside}.\n" + CHANNEL_STEP_TIP)
+#: a channel whose number is not known, among channels that are numbered
+CHANNEL_UNKNOWN_TIP = ("Channel {i} of {n} on this profile, placed among the numbered "
+                       "channels by its distance beside the line: its own number is not "
+                       "known, because its file is not found; it ran {beside}.\n"
+                       + CHANNEL_STEP_TIP)
 CHANNEL_ON_LINE = "on the line"
 CHANNEL_LEFT = "{d} m to the left of the line"
 CHANNEL_RIGHT = "{d} m to the right of the line"
@@ -250,26 +255,33 @@ def offset_text(offset: float) -> str:
 def channel_position_text(group) -> str:
     """"Channel 4 of 7 · 0.00 m": which channel of its pass a group shows, by the number its
     file states, and how far it ran beside the line; "Channel 4 · 0.00 m" when the numbers
-    have a gap, "4 of 7 · 0.00 m" (the place from left to right) when the files state none."""
-    text = (CHANNEL_NUMBER if group.complete else CHANNEL_NUMBER_ALONE if group.numbered
-            else CHANNEL_POSITION)
+    have a gap, "4 of 7 · 0.00 m" (its place in the group) when the files state none or this
+    channel's number is not known."""
+    known = group.by_number and group.current.number >= 1
+    text = (CHANNEL_POSITION if not known else CHANNEL_NUMBER if group.complete
+            else CHANNEL_NUMBER_ALONE)
     return text.format(i=group.shown + 1, n=len(group.channels), number=group.current.number,
                        offset=offset_text(group.current.offset))
 
 
 def channel_name(group, dataset_id: str) -> str:
     """"Channel 4": the channel ``dataset_id`` of ``group`` as its row names it, by the
-    number its file states, else by its place from the left of the line; "" when it is none
-    of the group's channels."""
+    number its file states, else by its place from the left of the line; a channel whose
+    number is not known among numbered ones by its dataset's name (no number is made up).
+    "" when it is none of the group's channels."""
     i = group.index_of(dataset_id)
     if i is None:
         return ""
-    return CHANNEL_NAME.format(number=group.channels[i].number if group.numbered else i + 1)
+    channel = group.channels[i]
+    if not group.by_number:
+        return CHANNEL_NAME.format(number=i + 1)
+    return CHANNEL_NAME.format(number=channel.number) if channel.number >= 1 else channel.name
 
 
 def channel_position_tip(group) -> str:
     """The tooltip of the position text: where the count comes from, and how to step."""
-    text = CHANNEL_NUMBER_TIP if group.numbered else CHANNEL_POSITION_TIP
+    text = (CHANNEL_POSITION_TIP if not group.by_number else CHANNEL_NUMBER_TIP
+            if group.current.number >= 1 else CHANNEL_UNKNOWN_TIP)
     return text.format(i=group.shown + 1, n=len(group.channels), number=group.current.number,
                        beside=_beside_text(group.current.offset))
 

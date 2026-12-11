@@ -96,16 +96,31 @@ def module_of(reader: str):
     return import_module(f".{reader if reader in READERS else READERS[0]}", __package__)
 
 
-def array_place(reader: str, path) -> ArrayPlace | None:
+#: the key of a radar dataset's provenance under which what its file said about its place in
+#: an array is kept: {"swath": ``ArrayPlace.group`` ("" for a file that is no channel of an
+#: array), "channel": its number (0: the file states none)}
+ARRAY_PLACE = "array_place"
+
+
+def has_array_place(reader: str) -> bool:
+    """Whether the files of the radar reader ``reader`` can say that they are one channel of
+    an array."""
+    return reader in READERS and getattr(module_of(reader), "array_place", None) is not None
+
+
+def array_place(reader: str, path, strict: bool = False) -> ArrayPlace | None:
     """Which channel of which swath the file ``path`` of the radar reader ``reader`` is, from
     the reader's own ``array_place``; None for a reader that has none, for a file that is not
-    one channel of an array, and for one that cannot be read."""
+    one channel of an array, and for one that cannot be read (``strict``: that one raises
+    OSError or ValueError instead, so that "no channel" is told from "not known")."""
     found = getattr(module_of(reader), "array_place", None)
     if found is None:
         return None
     try:
         return found(Path(path))
     except (OSError, ValueError):
+        if strict:
+            raise
         return None
 
 

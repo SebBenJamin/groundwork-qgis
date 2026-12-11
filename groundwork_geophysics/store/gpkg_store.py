@@ -743,6 +743,30 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
         f["seq"] = seq
         lyr.CreateFeature(f)
 
+    def remember_facts(self, facts: dict[str, dict]) -> int:
+        """Keep facts learnt about datasets with them: ``facts`` is dataset id -> {key:
+        value}, added to that dataset's provenance where the key is not there yet (what is
+        there is never changed, nor anything else of the dataset). One transaction; returns
+        how many datasets got something new."""
+        if not facts:
+            return 0
+        done = 0
+        with self._tx() as ds:
+            lyr = ds.GetLayerByName("datasets")
+            for dataset_id, new in facts.items():
+                for f in self._select(lyr, f"id = {_q(dataset_id)}"):
+                    try:
+                        kept = json.loads(_text(f, "provenance") or "{}")
+                    except ValueError:
+                        continue
+                    add = {k: v for k, v in new.items() if k not in kept}
+                    if not isinstance(kept, dict) or not add:
+                        continue
+                    f["provenance"] = _dumps({**kept, **add})
+                    lyr.SetFeature(f)
+                    done += 1
+        return done
+
     def datasets(self, profile_id: str | None = None) -> list[Dataset]:
         """The datasets of ``profile_id`` in their order; without it those of every profile
         (read at once)."""

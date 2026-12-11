@@ -13,6 +13,7 @@ import copy
 import hashlib
 import json
 import os
+import threading
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
@@ -21,7 +22,7 @@ import numpy as np
 
 from .. import readers
 from ..readers.errors import plain_error
-from ..readers.radar_info import GPS_CRS, array_place
+from ..readers.radar_info import ARRAY_PLACE, GPS_CRS, array_place, has_array_place
 from ..core.channel_group import Channel, ChannelGroup, group_of, lateral_offset
 from ..core.channel_place import ChannelLine, ChannelTrack
 from ..core.colors import ColorScale
@@ -1020,7 +1021,10 @@ class SectionDataProvider:
         #: remembered for stepping through channels holds only while it stands
         self._epoch = 0
         self._groups: dict[str, tuple] = {}     # profile id -> (epoch, channels, datasets)
-        self._numbers: dict[str, tuple] = {}    # dataset id -> (file, its channel number)
+        self._numbers: dict[str, tuple] = {}    # dataset id -> (file, its pass, its number)
+        #: dataset id -> what its file said about its place in an array, to keep with the
+        #: dataset (``_keep_array_places``)
+        self._unkept: dict[str, dict] = {}
         self._drawn: tuple | None = None        # the panel's last snapshot (``snapshot_for``)
         self._tracks: dict[str, tuple] = {}     # dataset id -> (read key, ``ChannelTrack``)
         self._stepped: set[str] = set()         # profiles whose channel changed since it
@@ -1198,43 +1202,79 @@ class SectionDataProvider:
         return listed + [d for d in datasets if d.id not in seen]
 
     # -- the channels of an array radar on a profile ---------------------------------------------
-    def _channel_info(self, profile_id: str, datasets: list[Dataset] | None = None) -> tuple:
+    def _channel_info(self, profile_id: str, datasets: list[Dataset] | None = None,
+                      keep: bool = True) -> tuple:
         """(the profile's channels as a ``ChannelGroup`` or None, its datasets by id), whether
         they are shown as one row or as separate layers. Read from the store (or taken from
-        ``datasets``, the store's) once per change notice."""
+        ``datasets``, the store's) once per change notice. What the files said about their
+        place in the array for the first time is kept with their datasets (``keep``; a
+        caller that asks about many profiles keeps them once at its end)."""
         kept = self._groups.get(profile_id)
         if datasets is None and kept is not None and kept[0] == self._epoch:
             return kept[1], kept[2]
         if datasets is None:
             datasets = self.store.datasets(profile_id)
         shown = self._channels.get(profile_id)
-        group = group_of(datasets, shown)
-        if group is not None:               # only an array's files are asked for their number
-            numbers = {d.id: self._channel_number(d) for d in datasets if is_radar_kind(d.kind)}
-            group = group_of(datasets, shown, numbers)
+        radar = [d for d in datasets if is_radar_kind(d.kind)]
+        group = None
+        # only the files of a profile with radargrams beside its line are asked
+        if len(radar) > 1 and any(lateral_offset(d.reader_options) for d in radar):
+            places = {d.id: self._array_place(d) for d in radar}
+            group = group_of(datasets, shown, {i: p[1] for i, p in places.items()},
+                             {i: p[0] for i, p in places.items()})
         by_id = {d.id: d for d in datasets}
         self._groups[profile_id] = (self._epoch, group, by_id)
+        if keep:
+            self._keep_array_places()
         return group, by_id
 
-    def _channel_number(self, d: Dataset) -> int:
-        """The channel number ``d``'s file states (``radar_info.array_place``: an IDS file's
-        header, the end of an ImpulseRadar file's name), 0 when it states none (pulseEKKO, a
-        file that is no array channel) or cannot be read. Asked of the file once and kept:
-        the number is not stored with the dataset, so projects made before it was used have
-        it too. A file that is not there is asked again when it is."""
+    def _array_place(self, d: Dataset) -> tuple:
+        """(the pass ``d``'s file says it is a channel of, its channel number there): what
+        ``radar_info.array_place`` reads from the file (an IDS file's header, the end of an
+        ImpulseRadar file's name, a pulseEKKO array's trace headers). The pass is "" for a
+        file that is no channel of an array and None when that is not known (the file is
+        not there or cannot be read, and nothing was kept); the number is 0 when the file
+        states none or it is not known.
+
+        What a file says is kept with its dataset the first time it is read (provenance
+        ``array_place``, written by ``_keep_array_places``), so the order of a swath's
+        channels does not depend on whether a file can be read just now; a dataset from
+        before this was kept is asked once, when its file is there."""
+        said = (d.provenance or {}).get(ARRAY_PLACE)
+        if isinstance(said, dict):
+            try:
+                return str(said.get("swath") or ""), max(int(said.get("channel") or 0), 0)
+            except (TypeError, ValueError):
+                pass
+        if not has_array_place(d.reader):
+            return "", 0                        # a format that never states one
         path = self.source_path(d) if d.source_path else ""
         kept = self._numbers.get(d.id)
         if kept is not None and kept[0] == path:
-            return kept[1]
+            return kept[1], kept[2]
         if not path or not os.path.exists(path):
-            return 0
+            return None, 0
         try:
-            place = array_place(d.reader, path)
-        except Exception:                       # a reader that fails otherwise: no number
-            place = None
-        number = max(int(place.channel), 0) if place is not None else 0
-        self._numbers[d.id] = (path, number)
-        return number
+            place = array_place(d.reader, path, strict=True)
+        except Exception:                       # the file cannot be read: not known
+            return None, 0
+        swath = "" if place is None else place.group
+        number = 0 if place is None else max(int(place.channel), 0)
+        self._numbers[d.id] = (path, swath, number)
+        self._unkept[d.id] = {ARRAY_PLACE: {"swath": swath, "channel": number}}
+        return swath, number
+
+    def _keep_array_places(self) -> None:
+        """Write what files said about their place in an array for the first time into
+        their datasets' provenance (one write for all; main thread only). A store that
+        cannot be written keeps them for this session."""
+        if not self._unkept or threading.current_thread() is not threading.main_thread():
+            return
+        facts, self._unkept = self._unkept, {}
+        try:
+            self.store.remember_facts(facts)
+        except Exception:                       # noqa: BLE001 - a read-only project file
+            pass
 
     def channels(self, profile_id: str) -> ChannelGroup | None:
         """The channels of an array radar on ``profile_id`` (``core.channel_group``), in the
@@ -1449,11 +1489,12 @@ class SectionDataProvider:
             # a channel with positions of its own need not keep its distance beside the line
             if not reach or away > 2.0 * reach + tolerance:
                 continue
-            group, by_id = self._channel_info(profile.id, datasets)
+            group, by_id = self._channel_info(profile.id, datasets, keep=False)
             for channel in (group.channels if group is not None else ()):
                 dist = self._channel_place(by_id[channel.dataset_id], profile).distance(xy)
                 if dist <= tolerance and (best is None or dist < best[2]):
                     best = (profile.id, channel.dataset_id, dist)
+        self._keep_array_places()
         return best
 
     def channel_places(self, version_id: str | None = None) -> dict:

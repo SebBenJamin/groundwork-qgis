@@ -111,12 +111,88 @@ def test_numbers_with_a_gap_still_give_the_order_but_no_count():
     assert group.numbered and not group.complete
 
 
-def test_a_file_without_a_number_leaves_the_order_from_left_to_right():
-    for numbers in (None, {}, {**NUMBERS, "c4": 0}, {k: v for k, v in NUMBERS.items() if k != "c1"},
-                    {**NUMBERS, "c2": None}):
+def test_files_without_numbers_leave_the_order_from_left_to_right():
+    for numbers in (None, {}, {"c1": 1}, {k: 0 for k in NUMBERS}):
         group = group_of(_array(), None, numbers)
         assert group.ids == ["c5", "c4", "c3", "c2", "c1"]
-        assert not group.numbered and not group.complete
+        assert not group.numbered and not group.complete and not group.by_number
+
+
+def test_a_channel_without_a_known_number_is_slotted_in_by_its_distance():
+    """The order must not depend on whether one file can be read just now."""
+    for numbers in ({**NUMBERS, "c4": 0}, {k: v for k, v in NUMBERS.items() if k != "c1"},
+                    {**NUMBERS, "c2": None}, {"c1": 1, "c5": 5}, {"c2": 2, "c3": 3}):
+        group = group_of(_array(), None, numbers)
+        assert group.ids == ["c1", "c2", "c3", "c4", "c5"], numbers
+        assert group.by_number and not group.numbered
+        assert group.complete               # the known numbers are their places
+    # channel 1 on the left instead
+    turned = {"c1": 5, "c2": 4, "c4": 2, "c5": 1}
+    assert group_of(_array(), None, turned).ids == ["c5", "c4", "c3", "c2", "c1"]
+    # a gap besides: the order still holds, the count does not
+    datasets = [d for d in _array() if d.id != "c2"]
+    group = group_of(datasets, None, {"c1": 1, "c4": 4, "c5": 5})
+    assert group.ids == ["c1", "c3", "c4", "c5"] and group.by_number and not group.complete
+
+
+def test_numbers_that_do_not_run_across_the_swath_slot_nothing_in():
+    numbers = {"c1": 1, "c2": 3, "c4": 2, "c5": 4}      # not in one direction
+    group = group_of(_array(), None, numbers)
+    assert group.ids == ["c5", "c4", "c3", "c2", "c1"] and not group.by_number
+
+
+# -- which radargrams on the line belong to the array ------------------------------------------
+@dataclass
+class R(D):
+    reader: str = "gssi_dzt"
+    provenance: dict = field(default_factory=dict)
+
+
+def _swath(reader="ids_dt"):
+    return [R("a", "LA01", -0.12, reader=reader), R("m", "LA02", reader=reader),
+            R("b", "LA03", 0.12, reader=reader)]
+
+
+def test_the_middle_channel_on_the_line_belongs_to_its_array():
+    same = {"a": "LA0030", "m": "LA0030", "b": "LA0030"}
+    assert [c.dataset_id for c in channels_of(_swath(), None, same)] == ["b", "m", "a"]
+
+
+def test_another_radargram_on_the_line_is_no_channel():
+    swaths = {"a": "LA0030", "m": "LA0030", "b": "LA0030"}
+    # a file that says it is no array channel, one of another pass, and one of another
+    # format whose files never say
+    for other, said in ((R("x", "Single", reader="ids_dt"), ""),
+                        (R("x", "LA02 other", reader="ids_dt"), "LA0031"),
+                        (R("x", "GSSI", reader="gssi_dzt"), "")):
+        ids = [c.dataset_id for c in channels_of(_swath() + [other], None,
+                                                 {**swaths, "x": said})]
+        assert ids == ["b", "m", "a"], other.name
+    # nothing known about it (its file is not found): told by how it was recorded
+    like = R("x", "?", reader="ids_dt", provenance={"n_samples": 512, "window": 9e-8})
+    unlike = R("x", "?", reader="ids_dt", provenance={"n_samples": 256, "window": 9e-8})
+    datasets = _swath()
+    for d in datasets:
+        d.provenance = {"n_samples": 512, "window": 9e-8}
+    assert len(channels_of(datasets + [like], None, swaths)) == 4
+    assert len(channels_of(datasets + [unlike], None, swaths)) == 3
+
+
+def test_distances_typed_in_make_an_array_of_radargrams_recorded_alike():
+    """A format that never states an array place: the radargram on the line is the middle
+    channel when it was recorded like the ones beside it."""
+    said = {"a": "", "m": "", "b": "", "x": ""}
+    datasets = _swath("gssi_dzt")
+    for d in datasets:
+        d.provenance = {"n_samples": 64, "window": 6.4e-8}
+    other = R("x", "400 MHz", provenance={"n_samples": 1024, "window": 2e-7})
+    assert [c.dataset_id for c in channels_of(datasets + [other], None, said)] == ["b", "m", "a"]
+    pulse = R("x", "pulseEKKO", reader="pulseekko")
+    assert len(channels_of(datasets + [pulse], None, said)) == 3
+    # a radargram beside the line is a channel whatever it is
+    assert len(channels_of(datasets + [R("x", "400 MHz", 0.5, reader="pulseekko")])) == 4
+    # and one stranger beside a single radargram on the line makes no group of two
+    assert channels_of([R("a", "A", 0.3), R("x", "B", reader="pulseekko")]) == ()
 
 
 def test_two_files_with_the_same_number_leave_the_order_from_left_to_right():
