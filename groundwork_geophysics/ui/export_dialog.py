@@ -13,7 +13,7 @@ from qgis.PyQt.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButton
 from ..export.files import FORMATS, Result, export_scene
 from ..export.gather import Cancelled, gather, slices_note
 from .help import add_help_button, plugin_version
-from .package_dialog import fmt_size
+from .package_dialog import files_text, fmt_size
 
 MENU_TEXT = "Export for Other Programs…"
 MENU_TIP = ("The profiles, models, soundings, boreholes and interpretation in 3D, as files "
@@ -30,7 +30,7 @@ NO_FOLDER = "Choose the folder to write the files into."
 NO_FORMAT = "Tick at least one format."
 WORKING = "Gathering {name}…"
 WRITING = "Writing the files…"
-DONE = "The export is written:\n{folder}\n\n{n} file(s), {size}."
+DONE = "The export is written:\n{folder}\n\n{files}, {size}."
 NOTHING = "There is nothing to export yet: the project has no profile with heights."
 CANCELLED = "The export was cancelled."
 FAILED = "The export could not be written: {error}"
@@ -214,7 +214,8 @@ def run_export(store, provider, folder: Path, formats, parent=None) -> tuple:
 
 
 def done_message(result: Result) -> str:
-    text = DONE.format(folder=result.folder, n=len(result.files), size=fmt_size(result.size))
+    text = DONE.format(folder=result.folder, files=files_text(len(result.files)),
+                       size=fmt_size(result.size))
     if result.notes:
         shown = result.notes[:12] + ([f"… and {len(result.notes) - 12} more"]
                                      if len(result.notes) > 12 else [])

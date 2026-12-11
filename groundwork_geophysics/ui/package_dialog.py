@@ -32,12 +32,12 @@ NOT_PACKED = "Not packed"
 SWATH_ROW = "{profile}: {n} channel files"
 SWATH_TIP = "{first} … {last}\n{folder}\n{files} files in all"
 LAYER_TIP = "Untick to leave this layer's file out; the project keeps its place for it"
-TOTAL = "Total: {size} in {n} file(s)"
+TOTAL = "Total: {size} in {files}"
 NOT_EMPTY = "This folder is not empty. Choose a new or empty folder."
 NO_FOLDER = "Choose the folder to write the package into."
 INSIDE = "Choose a folder outside the files that are packed."
 TASK_TITLE = "Packaging the project"
-DONE = "The package is written:\n{folder}\n\n{n} file(s), {size}."
+DONE = "The package is written:\n{folder}\n\n{files}, {size}."
 DONE_ZIP = "Zip file: {path}"
 CANCELLED = "Packaging was cancelled. Nothing was written."
 FAILED = "The package could not be written: {error}"
@@ -53,6 +53,12 @@ def fmt_size(n: int) -> str:
     if n < 1000 ** 3:
         return f"{fmt(n / 1000 ** 2, 1)} MB"
     return f"{fmt(n / 1000 ** 3, 1)} GB"
+
+
+def files_text(n: int) -> str:
+    """"1 file", "200 files" (grouped as counts are)."""
+    from ..core.numbers import fmt_count
+    return f"{fmt_count(n)} {'file' if n == 1 else 'files'}"
 
 
 def default_folder(plan: Plan) -> Path:
@@ -175,7 +181,8 @@ class PackageDialog(QDialog):
         out = self.left_out()
         chosen = [i for i in self.plan.items if i.key not in out]
         self.total.setText(TOTAL.format(size=fmt_size(sum(i.size for i in chosen)),
-                                        n=sum(1 + len(i.parts) for i in chosen)))
+                                        files=files_text(sum(1 + len(i.parts)
+                                                             for i in chosen))))
 
     def problem(self) -> str | None:
         """Why the package cannot be written into the chosen folder, or None."""
@@ -237,7 +244,8 @@ class PackageTask(QgsTask):
 
 
 def done_message(result: Result) -> str:
-    text = DONE.format(folder=result.folder, n=result.files, size=fmt_size(result.size))
+    text = DONE.format(folder=result.folder, files=files_text(result.files),
+                       size=fmt_size(result.size))
     if result.zip_path is not None:
         text += "\n" + DONE_ZIP.format(path=result.zip_path)
     if result.notes:
