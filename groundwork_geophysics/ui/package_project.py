@@ -32,6 +32,9 @@ ABSOLUTE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/(?:home|Users|mnt|media|tmp|var
 ONLINE = "an online or database layer: it stays a link"
 TEMPORARY = "a temporary layer: it is in no file"
 MISSING = "its file is not found"
+MISSING_MANY = "their files are not found"
+#: more files of one profile than this that are not found are counted, not named
+NAMED = 3
 LEFT_OUT = "left out"
 
 
@@ -50,6 +53,9 @@ class Item:
     optional: bool = False
     #: for a virtual raster or vector (.vrt): the files it points to, source key -> target
     links: dict = field(default_factory=dict)
+    #: the profile whose array radar the file is a channel of ("" for any other file): the
+    #: dialog shows a swath's channel files as one row
+    swath: str = ""
 
     @property
     def key(self) -> str:
@@ -68,6 +74,8 @@ class Plan:
     #: layer id -> (provider key, source as the project holds it, its file)
     layers: dict
     logo: tuple | None = None           # (the variable's value now, its item) to rewrite
+    #: profile name -> the labels in ``skipped`` of its data files that are not found
+    missing: dict = field(default_factory=dict)
 
     def total(self, left_out=frozenset()) -> int:
         return sum(i.size for i in self.items if i.key not in left_out)
@@ -225,6 +233,29 @@ def _data_parts(path: Path, options: dict, folder: str) -> tuple[list, dict]:
     return parts, options
 
 
+def skipped_lines(plan: Plan) -> list[tuple[str, str]]:
+    """``plan.skipped`` for reading: the data files of one profile that are not found, when
+    they are more than ``NAMED``, as one line with their count."""
+    many = {label: profile for profile, labels in plan.missing.items() if len(labels) > NAMED
+            for label in labels}
+    out, said = [], set()
+    for label, reason in plan.skipped:
+        profile = many.get(label) if reason == MISSING else None
+        if profile is None:
+            out.append((label, reason))
+        elif profile not in said:
+            said.add(profile)
+            out.append((f"{profile}: {len(plan.missing[profile])} data files", MISSING_MANY))
+    return out
+
+
+def _channel_ids(provider, profile_id: str) -> set:
+    """The datasets of ``profile_id`` that are the channels of its array radar."""
+    channels = getattr(provider, "channels", None)
+    group = channels(profile_id) if channels is not None else None
+    return set() if group is None else set(group.ids)
+
+
 def make_plan(project, store, provider) -> Plan:
     """What a package of ``project`` with its Groundwork ``store`` holds. Raises ValueError
     when the QGIS project has no file yet."""
@@ -242,9 +273,12 @@ def make_plan(project, store, provider) -> Plan:
              Item("store", store_path.name, store_path, names.take("", store_path.name),
                   _size(store_path))]
     by_key = {items[1].key: items[1]}
-    skipped, datasets, layers = [], {}, {}
+    skipped, datasets, layers, missing = [], {}, {}, {}
+    from .time_slice_layers import slice_folder
+    slices = slice_folder(store).resolve()
     for profile in store.profiles():
         folder = f"{DATA_DIR}/{safe_name(profile.name)}"
+        channels = None
         for d in store.datasets(profile.id):
             if is_fill_kind(d.kind) or not d.source_path:
                 continue
@@ -252,10 +286,14 @@ def make_plan(project, store, provider) -> Plan:
             label = f"{profile.name}: {d.name or path.name}"
             if not path.is_file():
                 skipped.append((label, MISSING))
+                missing.setdefault(profile.name, []).append(label)
                 continue
             item = by_key.get(_key(path))
             if item is None:
-                item = Item("data", label, path, names.take(folder, path.name), _size(path))
+                if channels is None:
+                    channels = _channel_ids(provider, profile.id)
+                item = Item("data", label, path, names.take(folder, path.name), _size(path),
+                            swath=profile.name if d.id in channels else "")
                 by_key[item.key] = item
                 items.append(item)
             parts, options = _data_parts(path, d.reader_options, os.path.dirname(item.target))
@@ -281,7 +319,10 @@ def make_plan(project, store, provider) -> Plan:
             continue
         item = by_key.get(_key(path))
         if item is None:
-            target = names.take(LAYERS_DIR, path.name)
+            # a time slice keeps its place beside the Groundwork file: Time Slices… run
+            # again in the package writes over it
+            own = path.resolve().parent == slices
+            target = names.take(slices.name if own else LAYERS_DIR, path.name)
             item = Item("layer", layer.name(), path, target, _size(path), optional=True)
             item.parts = [] if path.is_dir() else _beside(path, target)
             if path.suffix.lower() == ".vrt":
@@ -306,7 +347,7 @@ def make_plan(project, store, provider) -> Plan:
             logo = (value, item)
         else:
             skipped.append((f"Plates' logo: {path.name}", MISSING))
-    return Plan(project_file, store_path, items, skipped, datasets, layers, logo)
+    return Plan(project_file, store_path, items, skipped, datasets, layers, logo, missing)
 
 
 def layer_sources(plan: Plan, folder: Path) -> dict:
@@ -555,7 +596,7 @@ def write_package(plan: Plan, folder: Path, sources: dict, left_out=frozenset(),
     for item in plan.items:
         if item.key in left_out:
             result.notes.append(f"{item.label}: {LEFT_OUT} (put its file at {item.target})")
-    result.notes += [f"{label}: {reason}" for label, reason in plan.skipped]
+    result.notes += [f"{label}: {reason}" for label, reason in skipped_lines(plan)]
     if left:
         result.notes.append(f"{left} other file reference(s) in the project file stay as "
                             "they are (pictures in layouts, for example).")

@@ -13,7 +13,8 @@ from qgis.PyQt.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayo
 
 from ..core.numbers import fmt
 from .help import add_help_button
-from .package_project import Cancelled, Plan, Result, layer_sources, write_package
+from .package_project import (Cancelled, Plan, Result, layer_sources, skipped_lines,
+                              write_package)
 
 MENU_TEXT = "Package Project…"
 MENU_TIP = ("A copy of the QGIS project, the Groundwork file, the model files and the local "
@@ -28,6 +29,8 @@ ZIP_TEXT = "Also write a zip file beside the folder"
 GROUPS = (("project", "Project"), ("data", "Model and data files"), ("layer", "Layers"),
           ("file", "Other files"))
 NOT_PACKED = "Not packed"
+SWATH_ROW = "{profile}: {n} channel files"
+SWATH_TIP = "{first} … {last}\n{folder}\n{files} files in all"
 LAYER_TIP = "Untick to leave this layer's file out; the project keeps its place for it"
 TOTAL = "Total: {size} in {n} file(s)"
 NOT_EMPTY = "This folder is not empty. Choose a new or empty folder."
@@ -84,10 +87,30 @@ class PackageDialog(QDialog):
                 continue
             top = QTreeWidgetItem([title])
             self.tree.addTopLevelItem(top)
+            swaths: dict = {}
+            for item in items:
+                if item.swath:
+                    swaths.setdefault(item.swath, []).append(item)
+            said = set()
             for item in items:
                 files = 1 + len(item.parts)
-                row = QTreeWidgetItem([item.label, item.target, fmt_size(item.size)])
-                row.setToolTip(0, f"{item.source}" + (f"\n{files} files" if files > 1 else ""))
+                together = swaths.get(item.swath, []) if item.swath else []
+                if len(together) > 1:               # a swath's channel files: one row
+                    if item.swath in said:
+                        continue
+                    said.add(item.swath)
+                    files = sum(1 + len(i.parts) for i in together)
+                    row = QTreeWidgetItem([
+                        SWATH_ROW.format(profile=item.swath, n=len(together)),
+                        item.target.rsplit("/", 1)[0] + "/",
+                        fmt_size(sum(i.size for i in together))])
+                    row.setToolTip(0, SWATH_TIP.format(
+                        first=together[0].source.name, last=together[-1].source.name,
+                        folder=together[0].source.parent, files=files))
+                else:
+                    row = QTreeWidgetItem([item.label, item.target, fmt_size(item.size)])
+                    row.setToolTip(0, f"{item.source}"
+                                   + (f"\n{files} files" if files > 1 else ""))
                 row.setTextAlignment(2, Qt.AlignmentFlag.AlignRight
                                      | Qt.AlignmentFlag.AlignVCenter)
                 if item.optional:
@@ -101,7 +124,7 @@ class PackageDialog(QDialog):
         if plan.skipped:
             top = QTreeWidgetItem([NOT_PACKED])
             self.tree.addTopLevelItem(top)
-            for label, reason in plan.skipped:
+            for label, reason in skipped_lines(plan):
                 row = QTreeWidgetItem([label, reason, ""])
                 row.setDisabled(True)
                 top.addChild(row)
