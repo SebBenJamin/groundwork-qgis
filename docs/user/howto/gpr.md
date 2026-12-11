@@ -457,6 +457,21 @@ the line. When a channel's radargram is removed from the profile, its pieces sta
 shown like that too. Nothing is linked from channel to channel or from profile to profile:
 each piece is its own.
 
+### The same setting for many profiles
+
+A survey of many swaths does not have to be set one by one. Set the option on one radargram,
+then right-click its row → **Apply to Other Profiles** and choose what to give: **Display…**
+(the look), **Velocity…**, **Time Zero Source…** or **Shown Channel…**. A list shows the
+profiles the setting can go to, all ticked; untick the ones to leave out. The dialog says what
+OK will change, with counts, and one line in the message bar says what was done. Only that
+setting is copied. A time zero is never copied as a number: with **First arrival** every
+radargram gets the arrival measured in its own file, with **From the file** what its own file
+states. **Shown Channel…** goes by the channel number; a swath without that number keeps its
+channel. **Ctrl+Z** in the section panel takes the whole application back in one step. For
+heights, the copy button beside **Reference Height…** gives the open profile's reference
+height to the other profiles without heights; an elevation model chosen in
+**Context Layers…** serves every profile at once and needs no copying.
+
 ## Time slices
 
 A time slice is a map of how strong the reflections are in one time window, made from many
