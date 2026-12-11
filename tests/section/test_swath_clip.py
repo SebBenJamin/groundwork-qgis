@@ -54,6 +54,7 @@ def swath(tmp_path):
     display_render.clear_cache()
     store, p = _store(tmp_path)
     prov = SectionDataProvider(store)
+    prov.active_profile_id = p.id                       # open: every channel is read
     prov.layers(p.id)                                   # the first look is set
     shown = prov.channel_group(p.id).current.dataset_id
     prov.set_group_style(p.id, replace(prov.style(shown), gain=DisplayGain(dewow_window=8 * NS)))
@@ -155,6 +156,7 @@ def test_a_channel_that_cannot_be_read_is_left_out_of_the_swath(tmp_path):
     display_render.clear_cache()
     store, p = _store(tmp_path, missing=("c3",))
     prov = SectionDataProvider(store)
+    prov.active_profile_id = p.id
     layers = {la.dataset.id: la for la in prov.layers(p.id)}
     assert layers["c3"].error is not None and layers["c3"].swath is None
     shared = layers["c1"].swath

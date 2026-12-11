@@ -371,6 +371,8 @@ def _channel_key(channel) -> tuple:
 
 
 def _swath_key(swath) -> tuple:
+    if swath.key is not None:                   # settled: its channels are not kept
+        return swath.key
     key = swath.__dict__.get("_key")
     if key is None:                             # worked out once per swath (it never changes)
         key = tuple(_channel_key(c) for c in swath.channels)
@@ -385,6 +387,8 @@ def swath_of(layer):
     swath = getattr(layer, "swath", None)
     if swath is None or layer.traces is None:
         return None
+    if swath.limits is not None and layer.style.clip_percent not in swath.limits:
+        return None                             # settled: limits at other percents only
     return swath if _values_key(layer) in _swath_key(swath) else None
 
 
@@ -419,7 +423,9 @@ def swath_sample(swath, look=None) -> np.ndarray:
 def swath_limits(swath, percent: float) -> tuple[float, float]:
     """The colour limits every channel of ``swath`` is drawn with at a clip of ``percent``:
     worked out once from all its channels and kept, so stepping through them works nothing
-    out again."""
+    out again. A settled swath holds them (``data.Swath.limits``)."""
+    if swath.limits is not None:
+        return swath.limits[percent]
     sample, limits = _swath_entry(swath)
     hit = limits.get(percent)
     if hit is None:
@@ -482,7 +488,7 @@ def shown_values(layer):
     (``trace_limits`` takes them as ``values``), when a drawing with the layer's gain is
     kept; else None. For a channel of a swath: the swath's (``swath_sample``)."""
     swath = swath_of(layer)
-    if swath is not None:
+    if swath is not None and swath.limits is None:      # a settled one holds no sample
         return swath_sample(swath)
     key = _values_key(layer)
     with _lock:

@@ -68,6 +68,7 @@ def listed(qgis_app, array):
     """(LayerList, provider, profile) showing the array's profile."""
     store, p = array
     prov = SectionDataProvider(store)
+    prov.active_profile_id = p.id                   # open in the section: every channel read
     ll = LayerList()
     ll.resize(280, 300)
     ll.set_layers(prov, prov.layers(p.id))

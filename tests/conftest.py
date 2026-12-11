@@ -88,8 +88,8 @@ def models_read_at_once(request, monkeypatch):
     from groundwork_geophysics.section.data import run_job
     from groundwork_geophysics.section.model_reading import ModelReader
 
-    def at_once(self, profile_ids, done):
-        jobs = self.provider.unread(profile_ids)
+    def at_once(self, profile_ids, done, every_channel=False):
+        jobs = self.provider.unread(profile_ids, every_channel=every_channel)
         if not jobs:
             return False
         for job in jobs:

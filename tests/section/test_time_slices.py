@@ -139,6 +139,7 @@ def test_the_offset_is_kept_from_the_reader_and_from_the_read_key(world):
 
 def test_the_offset_does_not_move_the_radargram_in_its_section(world):
     store, provider, a, b = world
+    provider.active_profile_id = a.id                   # open: every channel is read
     layers = {la.dataset.id: la for la in provider.layers(a.id)}
     assert layers["a1"].error is None and layers["a2"].error is None
     np.testing.assert_array_equal(layers["a1"].traces.section.x, layers["a2"].traces.section.x)

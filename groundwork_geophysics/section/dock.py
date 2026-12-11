@@ -522,8 +522,8 @@ class SectionDock(QDockWidget):
         (or no reader)."""
         if self.reader is None:
             return None
-        total = len(self.provider.unread([profile.id]))
-        if not self.reader.request([profile.id], then):
+        total = len(self.provider.unread([profile.id], every_channel=True))
+        if not self.reader.request([profile.id], then, every_channel=True):
             return None
         return total
 

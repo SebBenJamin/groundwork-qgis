@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import threading
+from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -381,8 +382,17 @@ class Swath:
     are drawn: their clip in percent is worked out once, from the values shown of all of
     them (``display_render.swath_limits``), so that the same amplitude has the same colour
     on every channel and stepping through them shows their true differences. A channel that
-    could not be read is not among them."""
+    could not be read is not among them.
+
+    On a profile not open in the section only the channel shown is kept: its swath is
+    "settled", without channels, known by ``key`` and holding the colour limits worked out
+    from all its channels at the clip percents in ``limits``
+    (``SectionDataProvider._settle_clip``)."""
     channels: tuple
+    #: a settled swath: what it is known by (``display_render._swath_key``); None otherwise
+    key: tuple | None = None
+    #: a settled swath: clip percent -> (lo, hi); None for a swath that holds its channels
+    limits: dict | None = None
 
 
 def shown_layer(layer: SectionLayer) -> SectionLayer:
@@ -393,6 +403,27 @@ def shown_layer(layer: SectionLayer) -> SectionLayer:
         return layer
     shown = shown_down_to(base, layer.style.max_depth)
     return replace(layer, traces=shown, whole_traces=None if shown is base else base)
+
+
+#: a colour limit not worked out yet (``_settle_clip``; None: the swath has none)
+_NOT_KNOWN = object()
+
+
+def _swath_of_layers(group, datasets: dict, made: dict) -> tuple:
+    """(the ``Swath`` of ``group``'s channels among ``made`` (layers by dataset id) that were
+    read, in the group's order, each as it is drawn, or None when fewer than two were; those
+    layers)."""
+    from .style_store import antenna_ratio
+    shown = datasets[group.current.dataset_id]
+    members = [made[c.dataset_id] for c in group.channels if c.dataset_id in made]
+    members = [la for la in members if la.error is None and la.traces is not None]
+    if len(members) < 2:
+        return None, members
+    swath = Swath(tuple(
+        SwathChannel(la.dataset.id, la.traces, la.style.gain,
+                     None if la.level_cache is None else la.level_cache[1],
+                     antenna_ratio(shown, la.dataset)) for la in members))
+    return swath, members
 
 
 def _missing_library(exc: BaseException) -> str | None:
@@ -965,6 +996,33 @@ class ReadJob:
     options: dict
     key: tuple
     cache_file: Path
+    #: the profile of the dataset ("" when not known): the reads of the profile open in the
+    #: section are never let go (``READS_BUDGET``)
+    profile_id: str = ""
+
+
+#: the reads kept in memory beyond those of the profile open in the section take together no
+#: more than this many bytes; those used longest ago are let go first (read again from the
+#: remembered read when needed). Sized for a laptop of 8 to 16 GB: half a gigabyte holds a
+#: few hundred radargrams, dozens of models or a large seismic section, so moving between
+#: profiles and through dialogs over the whole project rarely reads a file twice, while a
+#: project of a thousand radargrams no longer stays in memory as a whole
+READS_BUDGET = 512 * 1024 * 1024
+
+
+def _result_bytes(result) -> int:
+    """About what a read result holds in memory: its samples, or its mesh's arrays."""
+    total = 0
+    traces = getattr(result, "traces", None)
+    if traces is not None:
+        total += int(traces.amplitudes.nbytes) + int(np.asarray(traces.x).nbytes)
+    mesh = getattr(result, "mesh", None)
+    if mesh is not None:
+        for name in ("vertices", "cells", "values", "coverage"):
+            a = getattr(mesh, name, None)
+            if isinstance(a, np.ndarray):
+                total += int(a.nbytes)
+    return total
 
 
 @dataclass
@@ -1082,7 +1140,13 @@ class SectionDataProvider:
         self._failed: set[tuple] = set()        # (dataset id, key) of failed background reads
         self._shown_meshes: dict = {}      # (dataset, read, shown) -> (read mesh, shown mesh)
         self._readings_seen: set[str] = set()
-        self._cache: dict[str, tuple[tuple, readers.ReaderResult]] = {}
+        #: dataset id -> (read key, read result), the one used last at the end; those of
+        #: profiles not open in the section within ``READS_BUDGET`` (``_trim_reads``)
+        self._cache: OrderedDict[str, tuple[tuple, readers.ReaderResult]] = OrderedDict()
+        self._read_of: dict[str, str] = {}      # dataset id -> its profile id, of those read
+        #: the colour limits of the swaths of profiles not open in the section (their
+        #: channels are not kept), by what they are worked out from (``_settle_clip``)
+        self._swath_clips: OrderedDict = OrderedDict()
         self._guesses: dict[str, tuple] = {}   # dataset -> (read result, z_kind, guess)
         self._gathered = GatheredContext()
         self._ties: dict[str, tuple[float, list[Tie]]] = {}     # id -> (near_miss, ties)
@@ -1327,6 +1391,22 @@ class SectionDataProvider:
             self.store.remember_facts(facts)
         except Exception:                       # noqa: BLE001 - a read-only project file
             pass
+
+    def _unread_channels(self, profile_id: str, group: ChannelGroup | None = None) -> set[str]:
+        """The dataset ids of the channels of ``profile_id``'s array radar that are neither
+        read nor placed for it: all but the one shown while they are one row and the profile
+        is not open in the section (``active_profile_id``). Their samples are not needed:
+        the section, a plate or the 3D view draws the shown channel alone, and the clip the
+        channels share is worked out once and remembered (``_settle_clip``). Opening the
+        profile reads them all, so that stepping through them is quick."""
+        if profile_id == self.active_profile_id or profile_id in self._separate:
+            return set()
+        if group is None:
+            group = self._channel_info(profile_id)[0]
+        if group is None:
+            return set()
+        shown = group.current.dataset_id
+        return {c.dataset_id for c in group.channels if c.dataset_id != shown}
 
     def channels(self, profile_id: str) -> ChannelGroup | None:
         """The channels of an array radar on ``profile_id`` (``core.channel_group``), in the
@@ -2037,8 +2117,18 @@ class SectionDataProvider:
         return built
 
     def _placed_of(self, built: _Built) -> dict:
+        """The profile's datasets placed (``_placed``), each once: all of them but the
+        channels of an array radar that are not read for it (``_unread_channels``). Holds
+        more when they were placed before (the profile was open); a dataset whose read was
+        let go (``_let_go_read``) is placed again."""
         if built.placed is None:
-            built.placed = self._placed(built.profile, built.sets, built.datasets)
+            built.placed = {}
+        left = set() if built.profile is None else self._unread_channels(built.profile.id)
+        missing = [d for d in built.datasets if not is_fill_kind(d.kind)
+                   and d.id not in left and d.id not in built.placed]
+        if missing:
+            built.placed.update(self._placed(built.profile, built.sets, built.datasets,
+                                             missing))
         return built.placed
 
     def _fills_of(self, built: _Built) -> dict:
@@ -2733,6 +2823,7 @@ class SectionDataProvider:
         job = self._job(d, profile)
         hit = self._cache.get(d.id)
         if hit is not None and hit[0] == job.key:
+            self._cache.move_to_end(d.id)
             return hit[1]
         result = run_job(job)
         self.take(job, result)
@@ -2762,7 +2853,7 @@ class SectionDataProvider:
                                                           self.store.crs_authid)
         return ReadJob(d.id, d.name or d.id, "" if profile is None else (profile.name or ""),
                        path, d.reader or None, options, key,
-                       _cache_file(self.store, d.id, key))
+                       _cache_file(self.store, d.id, key), d.profile_id or "")
 
     def radar_reads(self, profile_id: str) -> tuple[Profile | None, list["RadarRead"]]:
         """The profile and what reading each of its radargrams needs (``RadarRead``), worked
@@ -2794,15 +2885,18 @@ class SectionDataProvider:
                 out.append(RadarRead(d, None, None, None, self._error_text(d, exc)))
         return profile, out
 
-    def unread(self, profile_ids) -> list["ReadJob"]:
+    def unread(self, profile_ids, every_channel: bool = False) -> list["ReadJob"]:
         """The reads ``profile_ids``' datasets still need (their current file, options and
         line are not in memory). A dataset that cannot be read is left out: drawing the
-        section reports it."""
+        section reports it. Of an array radar on a profile not open in the section only the
+        channel shown is read (``_unread_channels``), unless ``every_channel`` (a profile
+        about to be opened)."""
         out = []
         for pid in profile_ids:
             profile = self._profile(pid)
+            left = set() if every_channel else self._unread_channels(pid)
             for d in self.store.datasets(pid):
-                if is_fill_kind(d.kind):        # built from the soundings, never read
+                if is_fill_kind(d.kind) or d.id in left:    # a fill: from the soundings
                     continue
                 try:
                     job = self._job(d, profile)
@@ -2820,8 +2914,48 @@ class SectionDataProvider:
         self._failed.add((job.dataset_id, job.key))
 
     def take(self, job: "ReadJob", result: readers.ReaderResult) -> None:
-        """Keep a read made elsewhere (a reading task) as ``job``'s result."""
+        """Keep a read made elsewhere (a reading task) as ``job``'s result; reads used
+        longest ago are let go beyond ``READS_BUDGET`` (``_trim_reads``)."""
         self._cache[job.dataset_id] = (job.key, result)
+        self._cache.move_to_end(job.dataset_id)
+        if job.profile_id:
+            self._read_of[job.dataset_id] = job.profile_id
+        self._trim_reads(keep=job.dataset_id)
+
+    def _trim_reads(self, keep: str | None = None) -> None:
+        """Let go of the reads used longest ago while those of profiles not open in the
+        section take more than ``READS_BUDGET`` together: the read, its placement in its
+        profile and what was worked out from it. The reads of the open profile (and
+        ``keep``, the one just taken) stay. A read let go is read again (from the remembered
+        read) when it is needed."""
+        sizes = {did: _result_bytes(hit[1]) for did, hit in self._cache.items()
+                 if not self._is_open_read(did)}
+        total = sum(sizes.values())
+        if total <= READS_BUDGET:
+            return
+        for did in list(sizes):                 # oldest first
+            if total <= READS_BUDGET:
+                break
+            if did == keep:
+                continue
+            total -= sizes[did]
+            self._let_go_read(did)
+
+    def _is_open_read(self, dataset_id: str) -> bool:
+        open_id = self.active_profile_id
+        return open_id is not None and self._read_of.get(dataset_id) == open_id
+
+    def _let_go_read(self, dataset_id: str) -> None:
+        """Forget ``dataset_id``'s read and what holds its samples: its placement in its
+        profile (placed again when needed), its pseudosection and model guess."""
+        self._cache.pop(dataset_id, None)
+        self._read_of.pop(dataset_id, None)
+        self._guesses.pop(dataset_id, None)
+        for k in [k for k in self._shown_meshes if k[0] == dataset_id]:
+            del self._shown_meshes[k]
+        for built in self._builds.values():
+            if built.placed is not None:
+                built.placed.pop(dataset_id, None)
 
     def _place(self, d: Dataset, dmap: DistanceMap | None,
                profile: Profile | None = None) -> tuple:
@@ -2840,15 +2974,18 @@ class SectionDataProvider:
         return mesh, d.reader_options.get("z_kind") or result.z_kind
 
     def _placed(self, profile: Profile | None, sets: list[StationSet],
-                datasets: list[Dataset]) -> dict:
-        """Every dataset placed in chainage by id: ``_place``'s (mesh, z kind), or a
-        ``_Failed`` with the message of what reading or placing it raised (that layer's
-        error). Resolved once. A soundings fill is not among them (``_fills_of``)."""
-        layout = None if profile is None else self._layout_sources(profile, datasets).layout
+                datasets: list[Dataset], only: list[Dataset] | None = None) -> dict:
+        """Every dataset (of ``only`` when given) placed in chainage by id: ``_place``'s
+        (mesh, z kind), or a ``_Failed`` with the message of what reading or placing it
+        raised (that layer's error). The layout comes from all ``datasets``. A soundings fill
+        is not among them (``_fills_of``)."""
+        layout = None
         out = {}
-        for d in datasets:
+        for d in datasets if only is None else only:
             if is_fill_kind(d.kind):
                 continue
+            if layout is None and profile is not None and not is_map_dataset(d):
+                layout = self._layout_sources(profile, datasets).layout
             try:
                 dmap = None
                 if profile is not None and not is_map_dataset(d):
@@ -3074,31 +3211,134 @@ class SectionDataProvider:
         shown = by_id[group.current.dataset_id]
         made = {shown.id: self._layer(shown, placed[shown.id], surface)}
         layers = []
+        unread = False
         for d in self.ordered(profile_id, built.datasets):
             if d.id not in made and group.index_of(d.id) is not None:
-                made[d.id] = self._layer(d, placed[d.id], surface,
-                                         self._member_style(group, by_id, d))
+                style = self._member_style(group, by_id, d)
+                if d.id in placed:
+                    made[d.id] = self._layer(d, placed[d.id], surface, style)
+                else:                           # not read for a profile that is not open
+                    made[d.id] = SectionLayer(d, None, style, None)
+                    unread = True
             layers.append(made[d.id] if d.id in made
                           else self._layer(d, placed[d.id], surface))
-        self._share_clip(group, by_id, made)
+        if unread:
+            self._settle_clip(built, group, by_id, made, surface)
+        else:
+            self._share_clip(group, by_id, made)
         return layers, built.sets, surface
 
     @staticmethod
     def _share_clip(group: ChannelGroup, datasets: dict, made: dict) -> None:
         """Give the layers of ``group``'s channels (``made``, by dataset id) their ``Swath``:
         those that were read, in the group's order, each as it is drawn."""
-        from .style_store import antenna_ratio
-        shown = datasets[group.current.dataset_id]
-        members = [made[c.dataset_id] for c in group.channels if c.dataset_id in made]
-        members = [la for la in members if la.error is None and la.traces is not None]
-        if len(members) < 2:
-            return
-        swath = Swath(tuple(
-            SwathChannel(la.dataset.id, la.traces, la.style.gain,
-                         None if la.level_cache is None else la.level_cache[1],
-                         antenna_ratio(shown, la.dataset)) for la in members))
-        for la in members:
+        swath, members = _swath_of_layers(group, datasets, made)
+        for la in members if swath is not None else ():
             la.swath = swath
+
+    def _settle_clip(self, built: _Built, group: ChannelGroup, datasets: dict, made: dict,
+                     surface: Surface | None) -> None:
+        """Give the shown channel's layer (in ``made``) of a profile whose other channels are
+        not read (``_unread_channels``) a settled ``Swath``: the colour limits at its clip
+        percent that the swath of all its channels has (``_share_clip``), worked out once
+        and remembered by what they depend on (``_clip_key``), so that the channels' samples
+        need not be kept."""
+        from .display_render import _values_key
+        la = made[group.current.dataset_id]
+        percent = la.style.clip_percent
+        if percent is None or la.error is not None or la.traces is None:
+            return                              # no clip: the swath is not asked
+        key = self._clip_key(built, group, datasets, surface)
+        hit = self._swath_clips.get((key, percent), _NOT_KNOWN)
+        if hit is _NOT_KNOWN:
+            hit = self._work_out_clip(built, group, datasets, made, surface, percent)
+            self._swath_clips[(key, percent)] = hit
+            while len(self._swath_clips) > 4096:
+                self._swath_clips.popitem(last=False)
+        else:
+            self._swath_clips.move_to_end((key, percent))
+        if hit:
+            la.swath = Swath((), key=(("settled", key), _values_key(la)),
+                             limits={percent: hit})
+
+    def _clipped_at(self, profile_id: str, la: SectionLayer) -> SectionLayer:
+        """``la`` (a plate frame's layer, styled by its look) with a settled swath that also
+        holds the colour limits at the look's clip percent, as the swath of all channels
+        gives them at any percent; any other layer as it is."""
+        swath, percent = la.swath, la.style.clip_percent
+        if swath is None or swath.limits is None or percent is None or \
+                percent in swath.limits or la.traces is None:
+            return la
+        built = self._build(profile_id)
+        group, by_id = self._channel_info(profile_id, built.datasets)
+        if group is None or group.current.dataset_id != la.dataset.id:
+            return la
+        surface = self._surface_of(built)
+        key = self._clip_key(built, group, by_id, surface)
+        hit = self._swath_clips.get((key, percent), _NOT_KNOWN)
+        if hit is _NOT_KNOWN:
+            hit = self._work_out_clip(built, group, by_id, {la.dataset.id: la}, surface,
+                                      percent)
+            self._swath_clips[(key, percent)] = hit
+        if not hit:
+            return la
+        return replace(la, swath=Swath((), key=swath.key, limits={**swath.limits,
+                                                                    percent: hit}))
+
+    def _clip_key(self, built: _Built, group: ChannelGroup, datasets: dict,
+                  surface: Surface | None) -> str:
+        """What the colour limits of a swath depend on besides the clip percent, without
+        reading its channels: the profile's line, station sets and datasets with their files
+        and options (``_inputs_key``), the channels in order with the display options each
+        is drawn with, the surface the channels hang from and the plugin's read format."""
+        looks = []
+        for c in group.channels:
+            if c.dataset_id in datasets:
+                style = self._member_style(group, datasets, datasets[c.dataset_id])
+                looks.append((c.dataset_id, repr(style.gain), repr(style.max_depth)))
+        ground = None if surface is None else (
+            surface.kind, bool(surface.local), _array_key(np.asarray(surface.line[0], float)),
+            _array_key(np.asarray(surface.line[1], float)))
+        text = repr((built.key, group.current.dataset_id, looks, ground, _cache_version()))
+        return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()
+
+    def _work_out_clip(self, built: _Built, group: ChannelGroup, datasets: dict, made: dict,
+                       surface: Surface | None, percent: float) -> tuple | None:
+        """The colour limits at ``percent`` of the swath of ``group``'s channels as
+        ``_share_clip`` makes it: the channels not read are read and placed (held only while
+        the limits are worked out: their reads are let go and their placements never kept),
+        drawn as the section would draw them, and their values sampled as for any swath (``display_render.
+        swath_limits``: of each a bounded selection of its traces). None when fewer than two
+        channels could be read."""
+        from .display_render import swath_limits
+        profile = built.profile
+        held = set(self._cache)
+        layers = dict(made)
+        layout = None
+        try:
+            for c in group.channels:
+                d = datasets.get(c.dataset_id)
+                had = layers.get(c.dataset_id)
+                if d is None or (had is not None and (had.traces is not None
+                                                      or had.error is not None)):
+                    continue                    # drawn already, or failed as drawn
+                try:
+                    dmap = None
+                    if profile is not None and not is_map_dataset(d):
+                        if layout is None:
+                            layout = self._layout_sources(profile, built.datasets).layout
+                        dmap = resolve(profile, built.sets, d, layout).map
+                    placed = self._place(d, dmap, profile)
+                except Exception as exc:        # left out of the swath, as when drawn
+                    placed = _Failed(self._error_text(d, exc))
+                layers[d.id] = self._layer(d, placed, surface,
+                                           self._member_style(group, datasets, d))
+            swath, _members = _swath_of_layers(group, datasets, layers)
+            return None if swath is None else swath_limits(swath, percent)
+        finally:
+            for did in [i for i in self._cache if i not in held]:
+                self._cache.pop(did, None)
+                self._read_of.pop(did, None)
 
     def layers(self, profile_id: str) -> list[SectionLayer]:
         return self._assemble(profile_id)[0]
@@ -3260,7 +3500,8 @@ class SectionDataProvider:
         topo = None if surface is None else surface.line
         local = surface is not None and surface.local
         if look is not None:
-            layers = _layers_for_look(layers, look)
+            layers = [self._clipped_at(profile_id, la)
+                      for la in _layers_for_look(layers, look)]
         electrodes = self.electrodes(profile_id)
         # heights: plain z, unchanged by mirroring; NaN for derived electrodes
         stations, heights = station_marks(sets, electrodes)
