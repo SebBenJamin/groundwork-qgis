@@ -25,7 +25,8 @@ def test_pick_button_next_to_profile_list(plugin):
     button = plugin.dock.pick_button
     assert button.defaultAction() is plugin.pick_action
     assert button.isCheckable() or button.defaultAction().isCheckable()
-    assert button.toolTip() == "Pick a profile on the map"
+    assert button.toolTip() == ("Pick a profile on the map: click its line, or a channel of an "
+                                "array radar. Esc ends.")
     assert not button.icon().isNull()
     from qgis.PyQt.QtWidgets import QHBoxLayout
     top = next(lay for lay in plugin.dock.findChildren(QHBoxLayout)

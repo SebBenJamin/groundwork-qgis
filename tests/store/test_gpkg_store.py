@@ -138,6 +138,11 @@ def test_dataset_fields_order_and_delete(tmp_path):
     assert (a.version, a.parent_id, a.quantity, a.unit, a.name) == (3, "z", "q", "u", "n")
     assert ds[0].parent_id is None and ds[0].source_mtime == 12.5
     assert ds[0].reader_options == {"a": 1, "b": 2.5} and ds[0].provenance == {"c": [1, 2]}
+    # without a profile: the datasets of every profile, read at once
+    st.save_dataset(Dataset("o", "other", "s", "ert_model", "src", 1.0, "", "rd", {}, {}))
+    assert [d.id for d in st.datasets("p")] == ["z", "a"]
+    assert [(d.id, d.profile_id) for d in st.datasets()] == [("z", "p"), ("a", "p"),
+                                                             ("o", "other")]
     st.delete_dataset("nope")
     st.delete_dataset("z")
     assert [d.id for d in st.datasets("p")] == ["a"]

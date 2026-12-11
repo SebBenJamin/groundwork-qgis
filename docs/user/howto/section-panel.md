@@ -13,7 +13,8 @@ crossing lines and your interpretation.
 
 - Choose it in the **Profile** list, or
 - click the button next to the list (**Pick Profile on Map**), then click the profile's line
-  on the map.
+  on the map. On the swath of an [array radar](gpr.md#section-and-map) the click also shows
+  the channel that ran nearest to it. **Esc** ends picking.
 
 - The arrows on either side of the list, or **Page Up** / **Page Down** while the panel has
   the focus, step to the previous or next profile in the list.
@@ -53,7 +54,9 @@ for an e-mail or a quick report. For a printed, scaled section use a
 
 - **Zoom Map to Profile** (the magnifier next to the **Profile** list, also in its right-click
   menu) zooms the map to the open profile's line and flashes it.
-- Moving the mouse over the section moves a marker along the profile on the map.
+- Moving the mouse over the section moves a marker along the profile on the map. On a profile
+  with the channels of an [array radar](gpr.md#section-and-map) the marker lies where the
+  shown channel ran, and a line in QGIS's selection colour marks that channel's way.
 - With **Pick Profile on Map** on, moving the mouse near the open profile on the map moves a red
   dashed guide line through the section.
 - In the [3D view](3d-view.md#pointing-in-3d-shows-the-place-in-the-section), pointing at a

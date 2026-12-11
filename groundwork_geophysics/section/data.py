@@ -1380,6 +1380,53 @@ class SectionDataProvider:
             pass
         return ChannelLine(profile.chainage, lateral_offset(d.reader_options))
 
+    def channel_place(self, profile: Profile, dataset_id: str | None = None):
+        """Where the channel ``dataset_id`` of ``profile`` ran on the map
+        (``core.channel_place``: its own track, or the line moved sideways); without
+        ``dataset_id`` the channel the section shows. None when the profile has no channels,
+        ``dataset_id`` is none of them, or no channel is named while they are separate
+        layers. Nothing is read from the store for a profile whose channels are known."""
+        group, datasets = self._channel_info(profile.id)
+        if group is None:
+            return None
+        if dataset_id is None:
+            if profile.id in self._separate:
+                return None
+            dataset_id = group.current.dataset_id
+        if group.index_of(dataset_id) is None or dataset_id not in datasets:
+            return None
+        return self._channel_place(datasets[dataset_id], profile)
+
+    def channel_at(self, xy, tolerance: float) -> tuple[str, str, float] | None:
+        """(profile id, dataset id, distance in m) of the channel of an array radar that ran
+        nearest to the map position ``xy`` (the store's CRS), no farther from it than
+        ``tolerance`` (m); None when no channel ran that near. Swaths whose channels are
+        shown as separate layers are left out (none of their channels is the one shown), and
+        only the swaths the position can lie in are asked for their channels' ways."""
+        best = None
+        of_profile: dict[str, list[Dataset]] = {}
+        for d in self.store.datasets():
+            of_profile.setdefault(d.profile_id, []).append(d)
+        for profile in self.store.profiles():
+            datasets = of_profile.get(profile.id)
+            try:
+                away = abs(float(profile.chainage.project(xy)[1][0])) if datasets else 0.0
+            except ValueError:                  # a line without length
+                continue
+            if not datasets or profile.id in self._separate:
+                continue
+            reach = max((abs(lateral_offset(d.reader_options)) for d in datasets
+                         if is_radar_kind(d.kind)), default=0.0)
+            # a channel with positions of its own need not keep its distance beside the line
+            if not reach or away > 2.0 * reach + tolerance:
+                continue
+            group, by_id = self._channel_info(profile.id, datasets)
+            for channel in (group.channels if group is not None else ()):
+                dist = self._channel_place(by_id[channel.dataset_id], profile).distance(xy)
+                if dist <= tolerance and (best is None or dist < best[2]):
+                    best = (profile.id, channel.dataset_id, dist)
+        return best
+
     def channel_places(self, version_id: str | None = None) -> dict:
         """channel dataset id -> where that channel ran on the map, for the channels the
         pieces of ``version_id`` (None: the current version) were drawn on. A channel is one

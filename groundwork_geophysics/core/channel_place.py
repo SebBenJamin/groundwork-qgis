@@ -21,6 +21,17 @@ TOLERANCE = 0.01
 END_STRETCH = 1.0
 
 
+def _distance(path: np.ndarray, xy) -> float:
+    """How far the map position ``xy`` lies from the line through the points ``path``."""
+    p = np.asarray(xy, dtype=np.float64).reshape(2)
+    a, d = path[:-1], np.diff(path, axis=0)
+    length = np.einsum("kc,kc->k", d, d)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        t = np.where(length > 0, np.einsum("kc,kc->k", p - a, d) / length, 0.0)
+    away = p - (a + np.clip(t, 0.0, 1.0)[:, None] * d)
+    return float(np.hypot(away[:, 0], away[:, 1]).min())
+
+
 class ChannelLine:
     """A channel that ran ``offset`` metres beside the profile's line (``chainage``; positive
     to the left of its direction): the same place the time slices put its traces at."""
@@ -35,6 +46,16 @@ class ChannelLine:
 
     def to_xy(self, s) -> np.ndarray:
         return np.round(offset_xy(self._chainage, s, self._offset), DECIMALS)
+
+    def path(self) -> np.ndarray:
+        """The channel's way on the map, (n, 2): the line's vertices moved sideways."""
+        xy = self._chainage.xy
+        s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        return self.to_xy(s)
+
+    def distance(self, xy) -> float:
+        """How far the map position ``xy`` lies from the channel's way."""
+        return _distance(self.path(), xy)
 
 
 def _kept(s: np.ndarray, xy: np.ndarray, tolerance: float) -> np.ndarray:
@@ -89,6 +110,14 @@ class ChannelTrack:
     @property
     def xy(self) -> np.ndarray:
         return self._xy.copy()
+
+    def path(self) -> np.ndarray:
+        """The channel's way on the map, (n, 2): the places where the track bends."""
+        return np.round(self._xy, DECIMALS)
+
+    def distance(self, xy) -> float:
+        """How far the map position ``xy`` lies from the channel's way."""
+        return _distance(self._xy, xy)
 
     def _direction(self, end: int) -> np.ndarray:
         """Map metres per metre along the profile at the track's first (0) or last (-1)

@@ -160,7 +160,9 @@ class WorkbenchPlugin:
                                            checkable=True)
         self.map_link.tool.setAction(self.pick_action)   # unchecks when another tool takes over
         self.pick_action.setIcon(QgsApplication.getThemeIcon("/mActionSelect.svg"))
-        self.pick_action.setProperty("enabled_tip", "Pick a profile on the map")
+        self.pick_action.setProperty(
+            "enabled_tip", "Pick a profile on the map: click its line, or a channel of an array "
+                           "radar. Esc ends.")
         self.dock.set_pick_action(self.pick_action)
         self.menu.addSeparator()
         from .ui import help as help_links

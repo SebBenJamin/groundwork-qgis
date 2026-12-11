@@ -361,6 +361,24 @@ profile.
 Radargrams that all lie on the line (see
 [Two antennas on one line](#two-antennas-on-one-line)) are never put in one row.
 
+### Section and map
+
+While a swath is open in the section panel, the map shows where the channel on screen ran:
+a thin line in QGIS's selection colour (the one selected features are drawn in) along the
+channel's own positions, or beside the profile line by the channel's
+distance where its file brings none. The line follows each step to another channel, and the
+marker that follows the mouse over the section lies on it. Line and marker are only drawn on
+the map: they are no layer, and nothing of them is kept in the project. They go when the
+panel is closed.
+
+The other way round, switch on **Pick Profile on Map** (the button next to the **Profile**
+list) and click on the swath on the map, for example on an anomaly in a
+[time slice](#time-slices): the profile of that pass opens with the channel that ran
+nearest to the click. A click on the swath that is open already only changes the channel
+and leaves the view as it is. The click has to be within ten pixels of a channel's way, so
+zoom in where passes lie close together. With **Show Channels as Separate Layers** ticked
+there is no channel line, and a click opens the profile by its line as for any profile.
+
 ### Interpreting on a channel
 
 Many objects show in one or two channels only. So what you draw with the

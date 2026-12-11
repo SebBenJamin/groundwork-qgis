@@ -80,3 +80,18 @@ def test_the_place_of_a_piece_is_its_channels_or_its_profiles_line():
     assert place_of(_piece("point", [(1.0, 1.0)], "gone"), chainages, {"c4": place}) is LINE
     assert place_of(_piece("point", [(1.0, 1.0)], "c4"), chainages) is LINE
     assert place_of(_piece("point", [(1.0, 1.0)], "c4"), {}, {}) is None
+
+
+def test_a_channel_says_how_far_a_map_position_lies_from_its_way():
+    left = ChannelLine(LINE, 0.36)
+    assert np.allclose(left.path(), [[100, 200.36], [110, 200.36]])
+    assert left.distance([104.0, 200.30]) == pytest.approx(0.06)
+    assert left.distance([104.0, 199.90]) == pytest.approx(0.46)
+    assert left.distance([97.0, 200.36]) == pytest.approx(3.0)      # before its start
+    track = ChannelTrack([0.0, 5.0, 10.0], [[100.0, 200.3], [105.0, 200.3], [110.0, 201.3]])
+    assert np.allclose(track.path(), [[100, 200.3], [105, 200.3], [110, 201.3]])
+    assert track.distance([102.0, 200.5]) == pytest.approx(0.2)
+    assert track.distance([110.0, 201.3]) == pytest.approx(0.0)
+    assert track.distance([113.0, 205.3]) == pytest.approx(5.0)     # beyond its end
+    path = ChannelLine(LINE, 0.123456).path()
+    assert np.array_equal(path, np.round(path, 2))                  # to the centimetre

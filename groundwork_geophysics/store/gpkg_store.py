@@ -710,9 +710,12 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
         f["seq"] = seq
         lyr.CreateFeature(f)
 
-    def datasets(self, profile_id: str) -> list[Dataset]:
+    def datasets(self, profile_id: str | None = None) -> list[Dataset]:
+        """The datasets of ``profile_id`` in their order; without it those of every profile
+        (read at once)."""
         with self._ds() as ds:
-            rows = self._select(ds.GetLayerByName("datasets"), f"profile_id = {_q(profile_id)}")
+            rows = self._select(ds.GetLayerByName("datasets"),
+                                None if profile_id is None else f"profile_id = {_q(profile_id)}")
             rows.sort(key=lambda f: f.GetFieldAsInteger64("seq"))
             return [Dataset(
                 _text(f, "id"), _text(f, "profile_id"), _text(f, "station_set_id"),
