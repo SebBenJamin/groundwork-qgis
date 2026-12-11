@@ -3,8 +3,10 @@ QGIS's 3D view, and how each model stands there. One tick per model and per prof
 boreholes (a profile's own tick sets all of them) and a representation per model; below,
 whether the section pictures show the interpretation, a button that restyles the
 interpretation's 3D layers from 2D at once, and the sizes of borehole columns and station
-spheres. Non-modal: Apply shows the choice in the open 3D view and keeps the dialog open,
-so looks can be compared there; OK applies and closes."""
+spheres. A line under the list says when so many section pictures are ticked that each is
+drawn coarser (they share the 3D view's memory, ``section.picture``). Non-modal: Apply shows
+the choice in the open 3D view and keeps the dialog open, so looks can be compared there; OK
+applies and closes."""
 from __future__ import annotations
 
 from qgis.gui import QgsCollapsibleGroupBox, QgsDoubleSpinBox
@@ -60,6 +62,13 @@ RESTYLE_TEXT = "Restyle Interpretation from 2D"
 RESTYLE_TIP = ("Now: the interpretation's 3D style follows its 2D style (Symbology) again "
                "for every entity, also ones you restyled in the layer's 3D View")
 APPLY_TIP = "Show the choice in the 3D view and keep this dialog open"
+#: under the list, only while the ticked section pictures are more than have full detail
+COARSER_TEXT = ("{count} section pictures: they are drawn coarser so that the 3D view stays "
+                "within memory. With {full} or fewer, each has full detail.")
+TOO_MANY_TEXT = ("{count} section pictures are more than the 3D view can hold in memory. "
+                 "Tick fewer profiles: up to {most} can stand as section pictures.")
+TOO_MANY_TIP = ("Too many section pictures for the 3D view's memory ({count}, at most "
+                "{most}). Tick fewer profiles.")
 SIZES_TITLE = "Sizes"
 BOREHOLE_LABEL = "Borehole column width"
 BOREHOLE_TIP = "The diameter of the borehole columns in 3D.\nAuto: {} m from the station spacing"
@@ -127,6 +136,11 @@ class View3dDialog(QDialog):
         self.tree.setMinimumSize(420, 260)          # room for model names; grows with the dialog
         self._looks: dict[str, QComboBox] = {}
         self._look_items: dict[str, QTreeWidgetItem] = {}
+        self.budget_note = QLabel()
+        self.budget_note.setWordWrap(True)
+        self.budget_note.setObjectName("budget_note")
+        self.budget_note.hide()
+        self.buttons = None                     # made below; the note sets OK and Apply
         for profile in store.profiles():
             top = QTreeWidgetItem([profile.name])
             top.setFlags(top.flags() | Qt.ItemFlag.ItemIsUserCheckable
@@ -168,6 +182,7 @@ class View3dDialog(QDialog):
                 top.setDisabled(True)
                 top.setToolTip(0, LOCAL_TIP)
         self.tree.itemChanged.connect(lambda *_: self._enable_looks())
+        self.tree.itemChanged.connect(lambda *_: self._note_budget())
         self._enable_looks()
         self.interpretation = QCheckBox(INTERP_TEXT)
         self.interpretation.setToolTip(INTERP_TIP)
@@ -232,14 +247,60 @@ class View3dDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(intro)
         layout.addWidget(self.tree, 1)
+        layout.addWidget(self.budget_note)
         layout.addLayout(ticks)
         layout.addLayout(interp)
         layout.addWidget(self.sizes)
         layout.addWidget(self.buttons)
+        self._note_budget()
 
     def _ok(self) -> None:
         self.applied.emit()
         self.accept()
+
+    def picture_count(self) -> int:
+        """The section pictures the ticks give: one per profile (one that can be shown) with
+        a ticked model standing as a section picture."""
+        count = 0
+        for i in range(self.tree.topLevelItemCount()):
+            top = self.tree.topLevelItem(i)
+            if top.isDisabled():
+                continue
+            for k in range(top.childCount()):
+                item = top.child(k)
+                if item.checkState(0) != Qt.CheckState.Checked:
+                    continue
+                kind = item.data(0, _KIND)
+                combo = self.tree.itemWidget(item, 1)
+                if kind == "swath" or (kind == "model" and combo is not None
+                                       and combo.currentData() == "picture"):
+                    count += 1
+                    break
+        return count
+
+    def _note_budget(self) -> None:
+        """Say under the list when the ticked section pictures are drawn coarser to stay
+        within the 3D view's memory; beyond what even the coarsest level holds, OK and
+        Apply wait for fewer ticks and say so."""
+        if self.buttons is None:                # still being built
+            return
+        from ..section import picture
+        count = self.picture_count()
+        level = picture.budget_level(count)
+        too_many = level > picture.COARSEST_LEVEL
+        if too_many:
+            self.budget_note.setText(TOO_MANY_TEXT.format(count=count,
+                                                          most=picture.most_pictures()))
+        elif level:
+            self.budget_note.setText(COARSER_TEXT.format(
+                count=count, full=picture.full_detail_pictures()))
+        self.budget_note.setVisible(level > 0)
+        tip = TOO_MANY_TIP.format(count=count, most=picture.most_pictures())
+        for which, usual in ((QDialogButtonBox.StandardButton.Ok, ""),
+                             (QDialogButtonBox.StandardButton.Apply, APPLY_TIP)):
+            button = self.buttons.button(which)
+            button.setEnabled(not too_many)
+            button.setToolTip(tip if too_many else usual)
 
     def _tick_all(self, ticked: bool) -> None:
         """Tick or untick every model and boreholes entry of the profiles that can be shown
@@ -310,6 +371,7 @@ class View3dDialog(QDialog):
                 combo.addItem(text, value)
                 combo.setItemData(combo.count() - 1, tip, Qt.ItemDataRole.ToolTipRole)
         combo.setCurrentIndex(max(0, combo.findData(look)))
+        combo.currentIndexChanged.connect(lambda _i: self._note_budget())
         self.tree.setItemWidget(item, 1, combo)
         return combo
 

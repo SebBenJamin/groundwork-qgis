@@ -35,6 +35,8 @@ class Job3D:
     to_ecef: object = None
     #: where the picture hangs when not on the profile's line (``view3d_layers.PlaceLine``)
     place: object = None
+    #: how coarse the picture is drawn (``view3d_layers.picture_level`` of all shown)
+    level: int = 0
 
 
 def pending_3d(store, provider, project) -> list[Job3D]:
@@ -78,13 +80,14 @@ def _pending_pictures(store, provider, project, choice, topos: dict) -> list[Job
     context = project.transformContext()
     to_ecef = v3.ecef_transform(store.crs_authid, context)
     gathered = v3._gather(store, provider, choice)
-    for pid, (profile, layers, gap) in v3.pictured_by_profile(provider, gathered,
-                                                              choice).items():
+    by_profile = v3.pictured_by_profile(provider, gathered, choice)
+    level = v3.picture_level(len(by_profile))   # as the fill counts them: the same files
+    for pid, (profile, layers, gap) in by_profile.items():
         if pid not in topos:
             topos[pid] = v3._surface_line(provider, pid)
         topo = topos[pid]
         layers, interp, gap, path, place = v3.picture_plan(
-            store, provider, profile, layers, topo, choice.interpretation, gap)
+            store, provider, profile, layers, topo, choice.interpretation, gap, level)
         if path.exists() and path.with_suffix(".glb").exists():
             continue
         if interp is not None:
@@ -96,7 +99,7 @@ def _pending_pictures(store, provider, project, choice, topos: dict) -> list[Job
         mine = replace(profile, xy=profile.xy.copy(), metadata=dict(profile.metadata))
         jobs.append(Job3D("picture", path, profile.name, store.crs_authid, mine, None, None,
                           topo, copies, interp, gap, panel_colour(), context, to_ecef,
-                          place))
+                          place, level))
     return jobs
 
 
@@ -107,7 +110,7 @@ def run_job3d(job: Job3D) -> None:
     elif job.kind == "picture":
         v3._write_picture(job.path, job.crs_authid, job.transform_context, job.profile,
                           job.layers, job.topo, job.interpretation, job.gap, job.base,
-                          job.to_ecef, place=job.place)
+                          job.to_ecef, place=job.place, level=job.level)
     else:
         v3._contour_rows(job.path, job.profile, job.dataset, job.section_layer, job.topo)
 
@@ -117,6 +120,7 @@ class Prepare3DTask(QgsTask):
         super().__init__(TASK_TITLE, QgsTask.Flag.CanCancel)
         self.jobs = jobs
         self.errors: list[str] = []
+        self.ran: list[Job3D] = []              # the jobs tried, with a file or without
 
     def run(self) -> bool:
         for i, job in enumerate(self.jobs):
@@ -126,5 +130,6 @@ class Prepare3DTask(QgsTask):
                 run_job3d(job)
             except Exception as exc:            # noqa: BLE001 - the fill logs it again
                 self.errors.append(f"{job.name}: {exc}")
+            self.ran.append(job)
             self.setProgress(100.0 * (i + 1) / len(self.jobs))
         return True

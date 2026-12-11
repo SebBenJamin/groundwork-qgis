@@ -58,7 +58,7 @@ class WorkbenchPlugin:
         self.gatherer: ContextGatherer | None = None
         #: reads models in the background for the section panel and the 3D view
         self.model_reader = None
-        self._prepared_3d: set = set()          # cloud / contour files a task has made
+        self._prepared_3d: set = set()          # 3D files a task tried and could not make
         self._prepare_tasks: list = []          # the running "Preparing 3D" tasks
         self._waiting_3d: list = []             # refills asked for while one prepares
         self.style_watch: StyleWatch | None = None
@@ -360,6 +360,11 @@ class WorkbenchPlugin:
             self.provider.on_change.append(self._schedule_3d)
             self.provider.on_channel.append(self._channel_shown)
             self.provider.on_data_change.append(lambda: self._schedule_3d(boreholes=True))
+            try:        # pictures saved before they shared one budget: never loaded again
+                view3d_layers.release_heavy_pictures(store, project)
+            except Exception as exc:            # never raises out of opening
+                QgsMessageLog.logMessage(f"3D view layers: {exc}", MENU_TITLE,
+                                         Qgis.MessageLevel.Warning)
             self._sync_3d()
             self._context_logged.clear()
             self.source = register_source(self.provider)
@@ -515,13 +520,16 @@ class WorkbenchPlugin:
             return False
         if not jobs:
             return False
-        self._prepared_3d.update(j.path for j in jobs)     # once: an empty cloud is no file
         task = Prepare3DTask(jobs)
         self._prepare_tasks.append(task)
 
         def finished(ok: bool) -> None:
             if task in self._prepare_tasks:
                 self._prepare_tasks.remove(task)
+            # once: an empty cloud is no file, and is not asked for again. A file that was
+            # written may be asked for again once it is gone: pictures are written anew
+            # when another number of them is shown, and never on the main thread
+            self._prepared_3d.update(j.path for j in task.ran if not j.path.exists())
             for error in task.errors:
                 QgsMessageLog.logMessage(f"3D view: {error}", MENU_TITLE,
                                          Qgis.MessageLevel.Warning)

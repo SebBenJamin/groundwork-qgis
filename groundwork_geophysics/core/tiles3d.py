@@ -99,3 +99,25 @@ def tileset(content_uri: str, east, north, up, origin, centre, half) -> dict:
                      "boundingVolume": {"box": [float(v) for v in box]},
                      "geometricError": 0.0, "refine": "ADD",
                      "content": {"uri": content_uri}}}
+
+
+def glb_pixels(path) -> int:
+    """The pixels of all the PNG pictures in the binary glTF at ``path`` (as ``glb`` writes
+    it), read from their headers: what the pictures take once decoded, without decoding
+    them. 0 for a file that is not there or not such a glTF."""
+    try:
+        with open(path, "rb") as handle:
+            magic, _version, _total, n, kind = struct.unpack("<IIIII", handle.read(20))
+            if magic != 0x46546C67 or kind != 0x4E4F534A:
+                return 0
+            doc = json.loads(handle.read(n))
+            base = 20 + n + 8
+            pixels = 0
+            for image in doc.get("images", []):
+                view = doc["bufferViews"][image["bufferView"]]
+                handle.seek(base + view.get("byteOffset", 0) + 16)      # the PNG's IHDR
+                width, height = struct.unpack(">II", handle.read(8))
+                pixels += width * height
+            return pixels
+    except (OSError, ValueError, KeyError, IndexError, TypeError, struct.error):
+        return 0

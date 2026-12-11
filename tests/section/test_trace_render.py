@@ -447,3 +447,59 @@ def test_the_reader_cache_keeps_its_own_files(qgis_app, cached_layer, tmp_path):
     kept.write_bytes(b"")
     _forget_others(kept, "s1")
     assert len(_level_files(tmp_path)) == 1
+
+
+def test_the_3d_section_picture_is_never_finer_than_the_data(qgis_app, make_trace_layer):
+    """A radargram with a trace every 5 cm and a sample every 2 cm gets a column per trace
+    and a row per sample, not 100 pixels a metre: nothing is lost and the 3D view holds a
+    fraction of the pixels."""
+    from qgis.PyQt.QtGui import QColor
+
+    from groundwork_geophysics.section import picture
+    rng = np.random.default_rng(1)
+    a = rng.normal(size=(200, 120)).astype(np.float32)
+    layer = make_trace_layer(a, x=np.arange(200) * 0.05, domain="depth")
+    layer.traces.depths = np.arange(120) * 0.02             # 2 cm samples
+    box = picture.joint_extent([layer], None)
+    assert picture.data_density([layer]) == pytest.approx((20.0, 50.0))
+    assert picture.resolution([layer], box) == pytest.approx((20.0, 50.0))
+    (pic,) = picture.section_pictures([layer], None, base=QColor(255, 0, 0))
+    assert pic.image.width() <= 200 and pic.image.height() <= 120
+    assert pic.image.width() >= 190 and pic.image.height() >= 110     # and no coarser
+    px = _pixels(pic.image)
+    assert (px[10:-10, 10:-10] != RED).all()                # still the whole radargram
+    # under a share of a 3D view's pixels both ways get coarser alike
+    along, down = picture.resolution([layer], box, max_pixels=6000)
+    assert along / down == pytest.approx(20.0 / 50.0)
+    assert (box[1] - box[0]) * (box[3] - box[2]) * along * down == pytest.approx(6000)
+
+
+def test_a_coarse_file_is_not_drawn_finer_but_a_fine_one_is_capped(qgis_app, trace_layer,
+                                                                   make_trace_layer):
+    from groundwork_geophysics.section import picture
+    # the 11 traces 10 m apart with 1 m samples: far coarser than 100 pixels a metre
+    assert picture.data_density([trace_layer]) == pytest.approx((0.1, 1.0))
+    # traces every 2 mm: the picture's own 100 pixels a metre is the limit
+    fine = make_trace_layer(np.ones((300, 50), np.float32), x=np.arange(300) * 0.002)
+    box = picture.joint_extent([fine], None)
+    assert picture.resolution([fine], box)[0] == 100
+
+
+def test_lines_or_text_over_a_radargram_keep_square_pixels(qgis_app, make_trace_layer):
+    """With the interpretation painted in, pens and letters must keep their shape: the
+    picture has as many pixels a metre down as along, the finer of the data's two."""
+    from groundwork_geophysics.section import picture
+    layer = make_trace_layer(np.ones((200, 120), np.float32), x=np.arange(200) * 0.05)
+    box = picture.joint_extent([layer], None)
+    along, down = picture.resolution([layer], box, drawn_over=True)
+    assert along == down > 20.0
+    plain = picture.resolution([layer], box)
+    assert plain[0] == pytest.approx(20.0) and plain[1] == pytest.approx(1.0)
+
+
+def test_a_model_with_cells_in_the_picture_keeps_its_resolution(qgis_app, trace_layer):
+    from dataclasses import replace as _replace
+
+    from groundwork_geophysics.section import picture
+    cells = _replace(trace_layer, traces=None)              # stands for a layer with a mesh
+    assert picture.data_density([trace_layer, cells]) is None

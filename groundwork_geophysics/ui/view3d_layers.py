@@ -930,6 +930,57 @@ def _delete_stale(in_use: set) -> None:
             pass
 
 
+#: <profile id>-<signature>.json or .glb: a section picture's two files
+_PICTURE_NAME = re.compile(r".+-[0-9a-f]{10}\.(json|glb)$")
+
+
+def _sweep_pictures(folder: Path, keep: set) -> None:
+    """Delete the section pictures in ``folder`` (the plugin's own, by their names) that are
+    not among ``keep`` (tileset files; their glTF is kept with them): ones a session left
+    behind that ended before it could tidy up, or that were written for another number of
+    pictures. Without this they would pile up, megabytes each. A file still held open
+    stays for the next time."""
+    kept = set().union(*(_companions(f) for f in keep)) if keep else set()
+    try:
+        files = [f for f in folder.iterdir() if _PICTURE_NAME.fullmatch(f.name)]
+    except OSError:                             # no folder yet
+        return
+    for path in files:
+        if path not in kept:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def release_heavy_pictures(store, project: QgsProject) -> int:
+    """For a project saved before the section pictures shared one budget of pixels
+    (``section.picture.TOTAL_PIXELS``): when the pictures its layers show hold more than
+    that together, their glTF files (the plugin's own, in its folder) are deleted, so that
+    a 3D view cannot load them and run the computer out of memory before the next fill
+    (``sync``) has written them anew within the budget. The layers stay as they are and
+    show nothing until then. Returns how many pictures were let go (0: within budget)."""
+    from ..core.tiles3d import glb_pixels
+    from ..section.picture import TOTAL_PIXELS
+    folder = cloud_folder(store)
+    files = [f.with_suffix(".glb") for f in map(_picture_file, _picture_layers(project))
+             if f is not None and f.parent == folder and _OWN_NAME.match(f.name)]
+    # the budget counts whole pictures; rounding each side to pixels may add a little
+    if sum(glb_pixels(f) for f in files) <= TOTAL_PIXELS * 1.02:
+        return 0
+    gone = 0
+    for path in files:
+        try:
+            path.unlink(missing_ok=True)
+            gone += 1
+        except OSError:                         # held open: the fill replaces it later
+            pass
+    if gone:
+        _log(f"3D view: {gone} section pictures were more than a 3D view can hold in "
+             "memory together. They are drawn anew, coarser, when a 3D view opens.")
+    return gone
+
+
 def _drop_cloud(project, layer) -> None:
     _let_go(Path(layer.source()))
     project.removeMapLayer(layer.id())
@@ -1041,10 +1092,12 @@ def _interp_signature(interpretation) -> str:
 
 
 def _picture_signature(layers, profile, topo, interpretation=None, gap: float = 0.0,
-                       place=None) -> str:
+                       place=None, level: int = 0) -> str:
     """A short stable fingerprint of what a profile's picture shows: everything the section
-    draws of its models (in their order) and, when painted in, the interpretation; and
-    where it hangs when that is not the profile's line (``place``, a ``PlaceLine``)."""
+    draws of its models (in their order) and, when painted in, the interpretation; where it
+    hangs when that is not the profile's line (``place``, a ``PlaceLine``); and its
+    ``level`` (``picture.budget_level``) when that makes it coarser: a picture the level
+    leaves as it is keeps its file, at level 0 the one it always had."""
     from ..section import picture
     h = hashlib.sha1()
     for section_layer in layers:
@@ -1059,6 +1112,8 @@ def _picture_signature(layers, profile, topo, interpretation=None, gap: float = 
     h.update(_interp_signature(interpretation).encode())
     if place is not None:
         h.update(place.signature())
+    if picture.coarser_at(layers, topo, interpretation, level):
+        h.update(repr(("level", int(level))).encode())
     return h.hexdigest()[:10]
 
 
@@ -1085,22 +1140,23 @@ def ecef_transform(crs_authid: str, transform_context):
 
 def _write_picture(path: Path, crs_authid: str, transform_context, profile, layers, topo,
                    interpretation=None, gap: float | None = None, base=None,
-                   to_ecef=None, place=None) -> bool:
+                   to_ecef=None, place=None, level: int = 0) -> bool:
     """The profile's section picture of ``layers`` (bottom first; with ``interpretation``
     over them) as a tileset at ``path`` (and its glTF beside it), each face ``gap`` back from
     the plane, on the colour ``base``; False when nothing is painted. The plane follows the
     profile's line, or ``place`` (a ``PlaceLine``: the way of the channel pictured). Runs in
     any thread when given copies and ``to_ecef`` (``ecef_transform``, made on the main
-    thread): a "Preparing 3D" task paints the pictures."""
+    thread): a "Preparing 3D" task paints the pictures. ``level``: the picture's share of
+    the pixels all pictures shown have together (``picture.budget_level``)."""
     from qgis.core import QgsCoordinateTransform, QgsVector3D
 
     from ..core.tiles3d import enu_axes, glb, tileset
     from ..core.view3d import bend_chainages, curtain_gap, left_normals, picture_strip
-    from ..section.picture import section_pictures
+    from ..section.picture import level_pixels, section_pictures
     bends = bend_chainages(profile.chainage) if place is None else place.bends
     gap = gap or curtain_gap(profile.chainage.length)
     raw = []
-    for pic in section_pictures(layers, topo, interpretation, base):
+    for pic in section_pictures(layers, topo, interpretation, base, level_pixels(level)):
         if not pic.alpha.any():
             continue
         sz, tris = picture_strip(pic.alpha, pic.s0, pic.s1, pic.z0, pic.z1, bends, step=0.5)
@@ -1228,19 +1284,28 @@ def _section_order(provider, profile_id: str, layers: list) -> list:
     return sorted(layers, key=lambda la: order.get(la.dataset.id, len(order)))
 
 
-def picture_plan(store, provider, profile, layers, topo, interpretation: bool, gap):
+def picture_plan(store, provider, profile, layers, topo, interpretation: bool, gap,
+                 level: int = 0):
     """What a profile's section picture of ``layers`` needs: (its layers in the section's
     order, the interpretation or None, its gap, its file, where it hangs when not on the
     line: ``picture_place``). The same plan gives the same file, so a picture painted
-    beforehand (``view3d_prepare``) is picked up by the fill."""
+    beforehand (``view3d_prepare``) is picked up by the fill. ``level``: ``picture_level``
+    of all the pictures shown."""
     from ..core.view3d import curtain_gap
     layers = _section_order(provider, profile.id, layers)
     interp = _interpretation(provider, profile.id) if interpretation else None
     gap = gap or curtain_gap(profile.chainage.length)
     place = picture_place(provider, profile, layers)
-    signature = _picture_signature(layers, profile, topo, interp, gap, place)
+    signature = _picture_signature(layers, profile, topo, interp, gap, place, level)
     path = cloud_folder(store) / f"{profile.id}-{signature}.json"
     return layers, interp, gap, path, place
+
+
+def picture_level(count: int) -> int:
+    """How coarse each of ``count`` section pictures is drawn so that all of them together
+    stay within the 3D view's memory (``section.picture.budget_level``; 0: full detail)."""
+    from ..section.picture import budget_level
+    return budget_level(count)
 
 
 def pictured_by_profile(provider, gathered, choice) -> dict:
@@ -1257,10 +1322,11 @@ def pictured_by_profile(provider, gathered, choice) -> dict:
 
 
 def _sync_pictures(store, provider, project, chosen, interpretation: bool, may_create, retry,
-                   topo_of, gaps: dict) -> dict:
+                   topo_of, gaps: dict, planned: set) -> dict:
     """One section picture per profile of the ``chosen`` models (shown ones), all of them in
     it as the section stacks them; with ``interpretation``, the profile's interpretation
-    painted over them; ``gaps[profile id]`` back from the plane. By profile id."""
+    painted over them; ``gaps[profile id]`` back from the plane. By profile id. ``planned``
+    is filled with the file of every picture wanted, also of one that is not shown."""
     wanted: dict = {}
     for profile, _d, section_layer in chosen:
         if _pictured(section_layer):
@@ -1270,28 +1336,32 @@ def _sync_pictures(store, provider, project, chosen, interpretation: bool, may_c
         pid = layer.customProperty(_PROFILE)
         if pid not in wanted or existing.get(pid) is not layer:
             _drop_picture(project, layer)           # also one saved per model, before 0.14
+    level = picture_level(len(wanted))          # many pictures: each coarser, not more memory
     out = {}
     for pid, (profile, layers) in wanted.items():
         layer = existing.get(pid)
         allowed = may_create(f"picture:{pid}")
-        if layer is None and not allowed:
-            continue                            # e.g. the user removed it
+        if layer is None and not allowed:       # e.g. the user removed it
+            # its painted files stay: the preparation would only paint them again
+            planned.update(cloud_folder(store).glob(f"{pid}-*.json"))
+            continue
         if layer is not None:
             _follow_name(layer, profile.name)
         topo = topo_of(pid)
         failed = False
         try:
             layers, interp, gap, path, place = picture_plan(
-                store, provider, profile, layers, topo, interpretation, gaps.get(pid))
+                store, provider, profile, layers, topo, interpretation, gaps.get(pid), level)
+            planned.add(path)
+            ready = path.exists() and path.with_suffix(".glb").exists()
             if layer is not None and layer.isValid() and _picture_file(layer) == path \
-                    and path.exists():
+                    and ready:
                 out[pid] = layer
                 continue
             # the same signature always gives the same files: ones already there are reused
-            painted = (path.exists() and path.with_suffix(".glb").exists()) or \
-                _busy(lambda: _write_picture(
-                    path, store.crs_authid, project.transformContext(), profile, layers,
-                    topo, interp, gap, place=place))
+            painted = ready or _busy(lambda: _write_picture(
+                path, store.crs_authid, project.transformContext(), profile, layers,
+                topo, interp, gap, place=place, level=level))
         except Exception as exc:
             _log(f"3D view: the section picture of '{profile.name}' could not be drawn: {exc}")
             painted, failed = False, True
@@ -2087,8 +2157,9 @@ def _sync(store, provider, project: QgsProject, create: bool, boreholes: bool) -
     contours = _sync_contours(store, project, lines, may_create, topo_of)
     if contours is not None:
         out["contours"] = contours
+    planned: set = set()
     pictures = _sync_pictures(store, provider, project, pictured, choice.interpretation,
-                              may_create, needs.discard, topo_of, picture_gaps)
+                              may_create, needs.discard, topo_of, picture_gaps, planned)
     if pictures:
         out["pictures"] = pictures
     ticked = {p.id for p, _d, _la in gathered} | set(choice.boreholes)
@@ -2102,6 +2173,7 @@ def _sync(store, provider, project: QgsProject, create: bool, boreholes: bool) -
     in_use = {Path(la.source()) for la in clouds_3d(project).values()}
     in_use |= {f for f in map(_picture_file, pictures_3d(project).values()) if f is not None}
     _delete_stale(set().union(*(_companions(f) for f in in_use)) if in_use else set())
+    _sweep_pictures(cloud_folder(store), in_use | planned)
     layer = layers_3d(project).get("boreholes")
     if not boreholes and layer is not None:
         # a redraw: of the boreholes, only hiding or showing one in a section can change
