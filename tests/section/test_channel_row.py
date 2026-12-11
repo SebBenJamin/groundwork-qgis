@@ -292,6 +292,7 @@ def test_the_channels_share_one_row_that_says_where_the_shown_one_stands(listed)
     assert row.previous_button.toolTip() == PREVIOUS_CHANNEL_TIP
     assert row.next_button.toolTip() == NEXT_CHANNEL_TIP
     assert "Shift+Page Up" in PREVIOUS_CHANNEL_TIP and "Shift+Page Down" in NEXT_CHANNEL_TIP
+    assert "Left arrow key" in PREVIOUS_CHANNEL_TIP and "Right arrow key" in NEXT_CHANNEL_TIP
     # the usual controls of a row
     assert row.opacity.isEnabled() and row.scale_button.full_text().startswith("clip 98 %")
 
@@ -522,6 +523,126 @@ def test_the_keys_step_while_the_panel_has_the_keyboard(qgis_app, panel):
     dock.previous_channel_shortcut.activated.emit()
     assert dock.shown_channel().dataset_id == "c3"
     assert dock.current_profile_id() == p.id
+
+
+def _key(app, widget, key):
+    from qgis.PyQt.QtTest import QTest
+    QTest.keyClick(widget, key)
+    app.processEvents()
+
+
+def test_the_arrow_keys_step_while_the_section_has_the_keyboard(qgis_app, panel):
+    from qgis.PyQt.QtCore import Qt
+    from qgis.PyQt.QtTest import QTest
+    dock, prov, p = panel
+    QTest.mouseClick(dock.canvas.viewport(), Qt.MouseButton.LeftButton)   # a click: focus
+    qgis_app.processEvents()
+    assert qgis_app.focusWidget() is dock.canvas
+    assert dock.shown_channel().dataset_id == "c3"
+    _key(qgis_app, dock.canvas, Qt.Key.Key_Right)
+    assert dock.shown_channel().dataset_id == "c2"          # as the row's arrow to the right
+    _key(qgis_app, dock.canvas, Qt.Key.Key_Left)
+    _key(qgis_app, dock.canvas, Qt.Key.Key_Left)
+    assert dock.shown_channel().dataset_id == "c4"
+    for _ in range(5):                                      # stops at the end of the pass
+        _key(qgis_app, dock.canvas, Qt.Key.Key_Left)
+    assert dock.shown_channel().dataset_id == "c5"
+    # Shift+Page Down is still there
+    _key(qgis_app, dock.canvas, Qt.Key.Key_Right)
+    assert dock.shown_channel().dataset_id == "c4"
+    row = dock.layer_list._rows[CHANNELS_ROW]
+    assert "Left arrow key" in row.previous_button.toolTip() or \
+        "Left arrow key" in PREVIOUS_CHANNEL_TIP
+    assert "Right arrow key" in NEXT_CHANNEL_TIP
+
+
+def test_a_click_on_the_rows_arrow_gives_the_keyboard_to_the_row(qgis_app, panel):
+    from qgis.PyQt.QtCore import Qt
+    from qgis.PyQt.QtTest import QTest
+    dock, prov, p = panel
+    row = dock.layer_list._rows[CHANNELS_ROW]
+    QTest.mouseClick(row.next_button, Qt.MouseButton.LeftButton)
+    qgis_app.processEvents()
+    assert dock.shown_channel().dataset_id == "c2"
+    assert qgis_app.focusWidget() is row
+    _key(qgis_app, row, Qt.Key.Key_Right)
+    assert dock.shown_channel().dataset_id == "c1"
+
+
+def test_the_arrow_keys_stay_a_fields_own_while_it_is_typed_in(qgis_app, panel):
+    from qgis.PyQt.QtCore import Qt
+    from qgis.PyQt.QtWidgets import QAbstractSpinBox, QComboBox, QLineEdit
+    dock, prov, p = panel
+    row = dock.layer_list._rows[CHANNELS_ROW]
+    fields = [w for kind in (QLineEdit, QAbstractSpinBox, QComboBox)
+              for w in dock.findChildren(kind) if w.isVisible() and w.isEnabled()]
+    assert fields
+    tried = set()
+    for field in fields + [row.opacity]:
+        field.setFocus()
+        qgis_app.processEvents()
+        if qgis_app.focusWidget() is not field:
+            continue
+        tried.add(type(field).__name__)
+        assert not dock.next_arrow_shortcut.isEnabled(), type(field).__name__
+        _key(qgis_app, field, Qt.Key.Key_Right)
+        _key(qgis_app, field, Qt.Key.Key_Left)
+        _key(qgis_app, field, Qt.Key.Key_Left)
+        assert dock.shown_channel().dataset_id == "c3", type(field).__name__
+    assert len(tried) >= 3 and "QSlider" in tried, tried
+    dock.canvas.setFocus()
+    qgis_app.processEvents()
+    assert dock.next_arrow_shortcut.isEnabled()
+
+
+def test_the_arrow_keys_do_not_step_while_a_tool_is_in_the_middle_of_an_action(qgis_app, panel):
+    from qgis.PyQt.QtCore import Qt
+    dock, prov, p = panel
+    dock.canvas.setFocus()
+    qgis_app.processEvents()
+
+    class Drawing:                                          # a tool with points set
+        points = [(0.1, 499.0)]
+
+    dock.canvas.tool = lambda: Drawing()
+    try:
+        _key(qgis_app, dock.canvas, Qt.Key.Key_Right)
+        assert dock.shown_channel().dataset_id == "c3"
+    finally:
+        del dock.canvas.tool
+    _key(qgis_app, dock.canvas, Qt.Key.Key_Right)
+    assert dock.shown_channel().dataset_id == "c2"
+
+
+def test_the_arrow_keys_are_left_alone_without_a_row_of_channels(qgis_app, panel, tmp_path):
+    from qgis.PyQt.QtCore import Qt
+    dock, prov, p = panel
+    dock.canvas.setFocus()
+    dock.layer_list.set_channels_separate(p.id, True)       # separate layers: no such row
+    dock._refresh_now()
+    qgis_app.processEvents()
+    assert not dock.layer_list.has_channel_row()
+    assert not dock.next_arrow_shortcut.isEnabled()
+    assert not dock.previous_arrow_shortcut.isEnabled()
+    _key(qgis_app, dock.canvas, Qt.Key.Key_Right)
+    assert prov.channels(p.id).current.dataset_id == "c3"
+    dock.layer_list.set_channels_separate(p.id, False)
+    dock._refresh_now()
+    qgis_app.processEvents()
+    assert dock.next_arrow_shortcut.isEnabled()
+    from swath_store import add_dzt, add_profile            # a profile without an array
+    plain, s = add_profile(prov.store, "Plain")
+    add_dzt(prov.store, tmp_path, plain, s, "one", 1)
+    prov.notify_changed()
+    dock.open_profile(plain.id)
+    dock._refresh_now()
+    qgis_app.processEvents()
+    assert not dock.layer_list.has_channel_row() and not dock.next_arrow_shortcut.isEnabled()
+    before = dock.canvas.visibleDistanceRange()
+    _key(qgis_app, dock.canvas, Qt.Key.Key_Right)
+    after = dock.canvas.visibleDistanceRange()
+    assert (after.lower(), after.upper()) == (before.lower(), before.upper())
+    assert dock.current_profile_id() == plain.id
 
 
 def test_stepping_keeps_the_view(qgis_app, panel):

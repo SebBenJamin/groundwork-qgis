@@ -94,8 +94,11 @@ CHANNELS_ROW = "channels"
 #: Up and Page Down alone step through the profiles)
 PREVIOUS_CHANNEL_KEY = "Shift+PgUp"
 NEXT_CHANNEL_KEY = "Shift+PgDown"
-PREVIOUS_CHANNEL_TIP = "Previous channel (Shift+Page Up)"
-NEXT_CHANNEL_TIP = "Next channel (Shift+Page Down)"
+#: the arrow keys step too, while the section panel has the keyboard and no field is typed in
+PREVIOUS_CHANNEL_ARROW = "Left"
+NEXT_CHANNEL_ARROW = "Right"
+PREVIOUS_CHANNEL_TIP = "Previous channel (Left arrow key, or Shift+Page Up)"
+NEXT_CHANNEL_TIP = "Next channel (Right arrow key, or Shift+Page Down)"
 FIRST_CHANNEL_TIP = "This is the first channel of this pass"
 LAST_CHANNEL_TIP = "This is the last channel of this pass"
 #: the files state no channel numbers: the place among the channels from left to right
@@ -103,8 +106,9 @@ CHANNEL_POSITION = "{i} of {n} · {offset} m"
 #: the files number the channels 1 to n / with a gap (a channel's file is not in the project)
 CHANNEL_NUMBER = "Channel {number} of {n} · {offset} m"
 CHANNEL_NUMBER_ALONE = "Channel {number} · {offset} m"
-CHANNEL_STEP_TIP = ("Step through the channels with the arrows, the mouse wheel over this "
-                    "row, or Shift+Page Up and Shift+Page Down. The view and the display stay.")
+CHANNEL_STEP_TIP = ("Step through the channels with the arrows, the Left and Right arrow keys, "
+                    "the mouse wheel over this row, or Shift+Page Up and Shift+Page Down. The "
+                    "view and the display stay.")
 CHANNEL_POSITION_TIP = ("Channel {i} of {n}, counted from the left of the line (the files "
                         "state no channel numbers); it ran {beside}.\n" + CHANNEL_STEP_TIP)
 CHANNEL_NUMBER_TIP = ("Channel {number} as its file numbers it, {i} of {n} on this profile; "
@@ -320,6 +324,18 @@ def _exec_once(menu: QMenu, pos) -> None:
     """Show a context menu, then free it (it is parented to the list and would pile up)."""
     menu.exec(pos)
     menu.deleteLater()
+
+
+def typed_in_types() -> tuple:
+    """The kinds of widget that use the arrow keys themselves (fields, spin boxes, lists,
+    sliders): while one of them has the keyboard the arrow keys are its own."""
+    from qgis.PyQt.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpinBox,
+                                     QComboBox, QLineEdit, QPlainTextEdit, QTextEdit)
+    return (QLineEdit, QAbstractSpinBox, QComboBox, QAbstractSlider, QTextEdit,
+            QPlainTextEdit, QAbstractItemView)
+
+
+TYPED_IN = typed_in_types()
 
 
 class _ElidedCheck(QCheckBox):
@@ -601,6 +617,7 @@ class _ChannelRow(_LayerRow):
         self._wheel = 0
         super().__init__(layer, owner)
         self.key = CHANNELS_ROW
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)     # a click: the arrow keys step
 
     def _add_lines(self, box: QVBoxLayout) -> None:
         self.previous_button, self.next_button = QToolButton(), QToolButton()
@@ -612,7 +629,7 @@ class _ChannelRow(_LayerRow):
             button.setAutoRepeatDelay(400)
             button.setAutoRepeatInterval(150)
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-            button.clicked.connect(lambda _=False, s=step: self._owner.step_channel(s))
+            button.clicked.connect(lambda _=False, s=step: self._step_clicked(s))
         self.position = QLabel()
         self.position.setAlignment(Qt.AlignmentFlag.AlignCenter)
         line = QHBoxLayout()
@@ -637,6 +654,17 @@ class _ChannelRow(_LayerRow):
         self.check.set_full_text(layer_name(layer.dataset))
         super().update_from(layer)
         self._sync_position()
+
+    def _step_clicked(self, step: int) -> None:
+        """An arrow of the row was pressed: step, and take the keyboard, so that the arrow
+        keys step on from here (a field being typed in keeps it)."""
+        from qgis.PyQt.QtWidgets import QApplication, QDockWidget
+        has, panel = QApplication.focusWidget(), self._owner
+        while panel.parentWidget() is not None and not isinstance(panel, QDockWidget):
+            panel = panel.parentWidget()
+        if not (isinstance(has, TYPED_IN) and panel.isAncestorOf(has)):
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
+        self._owner.step_channel(step)
 
     def set_missing(self, n: int) -> None:
         """Say that the files of ``n`` of the swath's channels are not found (0: nothing)."""
@@ -1083,6 +1111,10 @@ class LayerList(QWidget):
         row = self._rows.get(CHANNELS_ROW)
         if row is not None:
             row.update_from(self._layers[now.current.dataset_id], now)
+
+    def has_channel_row(self) -> bool:
+        """Whether the list shows the row of an array radar's channels."""
+        return CHANNELS_ROW in self._rows
 
     def step_channel(self, step: int) -> bool:
         """Show the channel ``step`` places on (negative: the previous ones) in the row of

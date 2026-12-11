@@ -337,6 +337,10 @@ channel ran beside the line, + to the left. Where the files state no channel num
 Step to the next or the previous channel with
 
 - the arrows **◀ ▶** beside the position (hold one down to run on),
+- the **Right** and **Left arrow keys** while the section panel has the keyboard: click the
+  section or one of the row's arrows first. While you type in a field of the panel, or a
+  slider or list there has the keyboard, the arrow keys stay that field's own; they also do
+  not step while you are in the middle of drawing or dragging,
 - **Shift+Page Down** and **Shift+Page Up** while the section panel has the keyboard (Page
   Down and Page Up alone step through the profiles),
 - the mouse wheel over the row (over the section the wheel zooms, as ever).
@@ -363,7 +367,16 @@ any channel's row) to get the one row back. The switch is kept per
 profile.
 
 Radargrams that all lie on the line (see
-[Two antennas on one line](#two-antennas-on-one-line)) are never put in one row.
+[Two antennas on one line](#two-antennas-on-one-line)) are never put in one row. Another
+radargram on a swath's profile, a single line recorded with another antenna for example,
+keeps a row of its own: a radargram on the line counts as the array's middle channel only
+when its file names the same pass as the channels beside it, or, where the files name no
+pass, when it was recorded like them (same instrument format, sample count and time window).
+
+The order of the channels does not depend on whether their files are found just now: what a
+file says about its pass and channel number is kept with its radargram the first time it is
+read. A channel whose number is not known stands among the numbered ones by its distance
+beside the line, and its row then counts its place (*4 of 7*) without claiming a number.
 
 ### Section and map
 
@@ -382,6 +395,11 @@ nearest to the click. A click on the swath that is open already only changes the
 and leaves the view as it is. The click has to be within ten pixels of a channel's way, so
 zoom in where passes lie close together. With **Show Channels as Separate Layers** ticked
 there is no channel line, and a click opens the profile by its line as for any profile.
+
+When you move or redraw a profile's line, channels placed by their own coordinates stay
+where they were recorded; their distance beside the new line is measured again (to the
+centimetre), so the row and **Dataset info…** say the true distance, and a click on the map
+still finds each channel where it ran.
 
 ### Interpreting on a channel
 
@@ -419,6 +437,10 @@ slice is a raster layer (a GeoTIFF beside the Groundwork project) in the group *
 and you style it in QGIS like any raster.
 
 A slice is a picture made from the radargrams, not data. The radargrams are not changed.
+A slice is not made again by itself: after you move a profile's line, change a channel's
+distance beside the line, remove a radargram or delete a profile, the slices made before
+show the old state. Groundwork says so where it asks or reports the change; run
+**Time Slices…** again with the same window to write over them.
 
 1. Add the radargrams to their profiles, each with its **time zero**. The time window is
    counted from each radargram's own time zero, so a wrong one puts that radargram at another

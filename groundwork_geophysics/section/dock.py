@@ -327,6 +327,18 @@ class SectionDock(QDockWidget):
                                (self.next_channel_shortcut, 1)):
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(partial(self.step_channel, step))
+        # the arrow keys too, on a profile with a row of channels and while no field, list or
+        # slider of the panel has the keyboard (``_sync_arrow_keys``): elsewhere the keys
+        # stay what they are
+        from .layer_list import NEXT_CHANNEL_ARROW, PREVIOUS_CHANNEL_ARROW
+        self.previous_arrow_shortcut = QShortcut(QKeySequence(PREVIOUS_CHANNEL_ARROW), self)
+        self.next_arrow_shortcut = QShortcut(QKeySequence(NEXT_CHANNEL_ARROW), self)
+        for shortcut, step in ((self.previous_arrow_shortcut, -1),
+                               (self.next_arrow_shortcut, 1)):
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.setEnabled(False)
+            shortcut.activated.connect(partial(self._arrow_step, step))
+        QApplication.instance().focusChanged.connect(self._sync_arrow_keys)
         self._warmer = ChannelWarmer()
         self._channel_timer = QTimer(self)      # steps in a burst: one drawing, the last
         self._channel_timer.setSingleShot(True)
@@ -551,6 +563,34 @@ class SectionDock(QDockWidget):
         if self.provider is None or self._profile is None:
             return False
         return self.layer_list.step_channel(step)
+
+    def _sync_arrow_keys(self, *_args) -> None:
+        """The arrow keys step through the channels only where they have no other job: the
+        open profile has a row of channels and the keyboard is not in a field, a list or a
+        slider."""
+        if sip.isdeleted(self) or "layer_list" not in self.__dict__:
+            return
+        from .layer_list import TYPED_IN
+        on = self.layer_list.has_channel_row() and \
+            not isinstance(QApplication.focusWidget(), TYPED_IN)
+        for shortcut in (self.previous_arrow_shortcut, self.next_arrow_shortcut):
+            if shortcut.isEnabled() != on:
+                shortcut.setEnabled(on)
+
+    def _tool_busy(self) -> bool:
+        """Whether a drawing or editing tool is in the middle of an action (points set and
+        not finished, a vertex being dragged, a mouse button held)."""
+        tool = self.canvas.tool()
+        return bool(getattr(tool, "points", None)) or \
+            getattr(tool, "_preview", None) is not None or \
+            QApplication.mouseButtons() != Qt.MouseButton.NoButton
+
+    def _arrow_step(self, step: int) -> bool:
+        """An arrow key: the previous or the next channel, unless a tool is in the middle of
+        an action."""
+        if self._tool_busy():
+            return False
+        return self.step_channel(step)
 
     def _on_channel(self, profile_id: str, dataset_id) -> None:
         """The provider shows another channel: the open profile's row and section follow at
@@ -898,6 +938,7 @@ class SectionDock(QDockWidget):
         self.fit.reset()
         self.canvas.clear()
         self.layer_list.set_layers(self.provider, [])
+        self._sync_arrow_keys()
         self.layer_list.set_fill_offers([])
         self._show_errors([])
         self._update_info()
@@ -917,6 +958,7 @@ class SectionDock(QDockWidget):
     def _sync_layers(self) -> None:
         layers = self._current_layers()
         self.layer_list.set_layers(self.provider, layers)
+        self._sync_arrow_keys()
         if not layers and self._profile is not None and self.provider is not None:
             self.layer_list.set_columns_shown(self._shows_columns(self._profile.id))
         self.layer_list.set_fill_offers(self._fill_offers())
