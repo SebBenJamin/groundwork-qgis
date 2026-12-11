@@ -157,6 +157,63 @@ def trace_look_text(clip_percent, gain, scale=None, max_depth=None) -> str:
     return " · ".join([text] + words)
 
 
+#: Dataset info…: said after a section's display steps
+DISPLAY_ONLY = "Only the picture is changed: the traces in the file are unchanged."
+#: and for a channel of an array radar shown in its group
+DISPLAY_SWATH = "The {n} channels of this swath share this look and one clip."
+_BACKGROUND_WORDS = {"all": "whole line", "window": "moving window, {n} traces"}
+
+
+def display_steps(style, time_zero: float | None = None, radar: bool = True,
+                  depth: bool = False) -> str:
+    """What a trace section's picture is shown with, each step with its setting: "time zero
+    3.7 ns, band-pass 135–540 MHz, background (whole line), AGC 18.5 ns; clip 98 %". The
+    steps stand in processing order and in the words of the row's summary
+    (``trace_look_text``), with the Display dialog's units (ns and MHz for a radargram, ms
+    and Hz for another time section, m for a ``depth`` section); the clip (or the typed
+    limits) and the depth shown come last. ``time_zero`` (s): said first when given.
+    Numbers in the QGIS locale."""
+    from ..core.numbers import fmt_trim
+    gain = style.gain
+
+    def corner(v) -> float:                     # a corner that is off: 0
+        return float(v) if v is not None and float(v) > 0 else 0.0
+    unit, per = ("m", 1.0) if depth else ("ns", 1e9) if radar else ("ms", 1e3)
+    hertz, per_hz = ("MHz", 1e-6) if radar else ("Hz", 1.0)
+    steps = []
+    if time_zero is not None and not depth:
+        steps.append(f"time zero {fmt_trim(time_zero * per, 2)} {unit}")
+    if gain.dewow_window is not None and gain.dewow_window > 0:
+        steps.append(f"dewow {fmt_trim(gain.dewow_window * per, 1)} {unit}")
+    low, high = corner(gain.band_low) * per_hz, corner(gain.band_high) * per_hz
+    if not depth and low > 0 and high > 0:
+        steps.append(f"band-pass {fmt_trim(low, 1)}–{fmt_trim(high, 1)} {hertz}")
+    elif not depth and (low > 0 or high > 0):
+        steps.append(f"band-pass from {fmt_trim(low, 1)} {hertz}" if low > 0
+                     else f"band-pass up to {fmt_trim(high, 1)} {hertz}")
+    if gain.background in _BACKGROUND_WORDS:
+        words = _BACKGROUND_WORDS[gain.background].format(n=max(3, gain.background_traces | 1))
+        steps.append(f"background ({words})")
+    powered = gain.time_power is not None and gain.time_power != 0
+    if powered:
+        steps.append(f"gain with {'depth' if depth else 'time'} "
+                     f"(power {fmt_trim(gain.time_power, 1)})")
+    if gain.agc_window is not None and gain.agc_window > 0:
+        steps.append(f"AGC {fmt_trim(gain.agc_window * per, 1)} {unit}")
+    if gain.balance_traces:                     # "gain" in the row's summary too
+        balanced = "traces balanced against each other"
+        steps.append(balanced if powered else f"gain ({balanced})")
+    if gain.reverse_polarity:
+        steps.append("polarity swapped")
+    if style.clip_percent is not None or style.scale is None:
+        last = clip_text(98.0 if style.clip_percent is None else style.clip_percent)
+    else:
+        last = f"limits {format_value(style.scale.vmin)} to {format_value(style.scale.vmax)}"
+    if style.max_depth is not None and style.max_depth > 0:
+        last += f", shown down to {depth_text(style.max_depth)} m"
+    return "; ".join(part for part in (", ".join(steps), last) if part)
+
+
 def depth_text(metres: float) -> str:
     """"8", "2.5", "0.25": a depth limit to the centimetre without trailing zeros, in the
     QGIS locale."""

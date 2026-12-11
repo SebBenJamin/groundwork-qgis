@@ -6,7 +6,9 @@ A reflection section also shows its traces and samples and how it is hung (the v
 rows of "SEG-Y Section": samples in time or depth, sample step, velocity, where time zero
 lies and its height), which can be changed here; how its traces are placed cannot. A
 radargram shows the vertical rows of "Radargram" (velocity or dielectric constant, time zero,
-where time zero lies and its height). When the change moves the section and the profile has
+where time zero lies and its height). Below its rows one line names the display steps its
+picture is shown with (``section.layer_list.display_steps``), since they change the picture
+only and never the file's traces. When the change moves the section and the profile has
 drawings in the shown interpretation version, the user is asked first (the drawings stay at
 their heights)."""
 from __future__ import annotations
@@ -143,6 +145,9 @@ class DatasetInfoDialog(QDialog):
         #: channel follows on the map
         self.beside_changed = False
         self.segy_box = self.radar_box = self.traces_label = self.text_button = None
+        #: a trace section's display steps in words; None for a model, without the section's
+        #: provider and before the section was drawn (it has no look yet)
+        self.display_label = None
         self._text = ""
         self._time_zero_shown = None                # a radargram's time zero when not stored
         self.setWindowTitle(f"Dataset info – {self.dataset.name or self.dataset.id}")
@@ -264,6 +269,7 @@ class DatasetInfoDialog(QDialog):
             self.problems.setObjectName("segy_problems")
             self.problems.setWordWrap(True)
             box_layout.addWidget(self.problems)
+            self._display_row(box_layout)
             return group
         self.segy_box = SegyBox(vertical_only=True)
         self.segy_box.setTitle("")                  # its rows sit in this group, unframed
@@ -280,6 +286,7 @@ class DatasetInfoDialog(QDialog):
         self.problems.setObjectName("segy_problems")
         self.problems.setWordWrap(True)
         box_layout.addWidget(self.problems)
+        self._display_row(box_layout)
         self.text_button = QPushButton("Text Header…")
         self._text = info.text if info is not None else ""
         self.text_button.setEnabled(bool(self._text))
@@ -292,6 +299,37 @@ class DatasetInfoDialog(QDialog):
         row.addStretch(1)
         box_layout.addLayout(row)
         return group
+
+    def _drawn_look(self):
+        """The style the section is drawn with (a channel's: its swath's look); None without
+        the provider and before it was drawn."""
+        if self.provider is None:
+            return None
+        style = self.provider.drawn_style(self.dataset)
+        return style if style.scale is not None else None
+
+    def _display_row(self, box_layout) -> None:
+        if self._drawn_look() is None:
+            return
+        self.display_label = QLabel()
+        self.display_label.setObjectName("display_label")
+        self.display_label.setWordWrap(True)
+        box_layout.addWidget(self.display_label)
+
+    def _show_display(self) -> None:
+        """The display steps in words, with the time zero as it stands in the rows."""
+        from ..section.layer_list import DISPLAY_ONLY, DISPLAY_SWATH, display_steps
+        style = self._drawn_look()
+        if self.display_label is None or style is None:
+            return
+        radar = self.radar_box is not None
+        zero = self.radar_box.time_zero() if radar else self.segy_box.options().get("time_zero")
+        depth = not radar and self.segy_box.domain() == "depth"
+        text = f"Display: {display_steps(style, zero, radar, depth)}. {DISPLAY_ONLY}"
+        group = self.provider.channel_group(self.dataset.profile_id)
+        if group is not None and group.index_of(self.dataset.id) is not None:
+            text += " " + DISPLAY_SWATH.format(n=len(group.channels))
+        self.display_label.setText(text)
 
     def _show_text(self) -> None:
         from .segy_box import TextHeaderDialog
@@ -323,6 +361,7 @@ class DatasetInfoDialog(QDialog):
         self.problems.setVisible(bool(problems or warnings))
         self.ok_button.setEnabled(not problems)
         self.ok_button.setToolTip(" ".join(problems))
+        self._show_display()
 
     def new_options(self) -> dict:
         """The dataset's reader options with the vertical rows' values (placement kept)."""

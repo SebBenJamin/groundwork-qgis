@@ -24,3 +24,8 @@ Only what is known is shown. An empty field is left out; nothing is guessed.
 A model read as [coarser cells](add-data.md) says so in the dialog, e.g. "averaged from
 623 241 cells of 0.25 × 0.1 m to 1 × 0.5 m", and its provenance line on a plate ends with
 "averaged to 1 × 0.5 m cells".
+
+For a [radargram](gpr.md) or a [reflection section](reflection-sections.md) the dialog names
+the display steps its picture is shown with, e.g. "Display: time zero 3.7 ns, dewow 7.4 ns,
+background (whole line), AGC 18.5 ns; clip 98 %". These steps change the picture only: the
+traces in the file are unchanged. Change them in **Display…**.

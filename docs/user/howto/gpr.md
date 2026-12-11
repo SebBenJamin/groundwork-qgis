@@ -474,7 +474,10 @@ What to keep in mind when reading a slice:
 - **[Dataset info](dataset-info.md)** shows the antenna, the number of traces and samples and
   the time window, and edits the velocity (or dielectric constant), time zero, where time zero
   lies, the smoothing of the ground and how far the antenna ran beside the line (for
-  [time slices](#time-slices)).
+  [time slices](#time-slices)). One line names the display steps the picture is shown with and
+  their settings, e.g. "Display: time zero 3.7 ns, dewow 7.4 ns, background (whole line),
+  AGC 18.5 ns; clip 98 %". They change the picture only; the traces in the file are unchanged.
+  For a channel of an array radar the line says that the swath shares the look and one clip.
 - **[Report plates](plates.md)** draw the radargram in its frame with a small *Amplitude* key,
   and the line under the section states the velocity.
 - **[The 3D view](3d-view.md)** shows a radargram as a section picture under its profile.
