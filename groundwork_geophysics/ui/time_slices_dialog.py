@@ -12,15 +12,15 @@ from dataclasses import asdict, dataclass, field
 
 from qgis.core import QgsProject
 from qgis.gui import QgsCollapsibleGroupBox, QgsDoubleSpinBox, QgsSpinBox
-from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QGridLayout, QGroupBox,
-                                 QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                                 QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
+                                 QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
-from ..core.numbers import fmt_count, fmt_trim
+from ..core.numbers import fmt_trim
 from ..section.time_slices import (DEWOW_PERIODS, RadarProfile, SliceOptions, radar_profiles,
                                    shared_velocity, shortest_record, suggested_dewow)
 from .help import add_help_button
+from .profile_checklist import (DESELECT_ALL_TIP, NO_PROFILE, SELECT_ALL_TIP,  # noqa: F401
+                                ProfileChecklist, counted)
 from .project_actions import SCOPE
 from .time_slice_layers import window_text
 
@@ -36,9 +36,6 @@ MAX_SLICES = 50
 #: without a recorded time to go by, the window first offered (ns)
 DEFAULT_WINDOW = (10.0, 20.0)
 AUTOMATIC = "Automatic"
-NO_PROFILE = "Tick at least one profile."
-SELECT_ALL_TIP = "Tick every profile"
-DESELECT_ALL_TIP = "Untick every profile, to tick only the few that are wanted"
 NO_THICKNESS = "To must be later than From."
 DEWOW_TIP = ("The slow drift of each trace is taken off as a running mean over this time. "
              f"{AUTOMATIC}: {fmt_trim(DEWOW_PERIODS, 1)} periods of each radargram's antenna "
@@ -183,56 +180,24 @@ class TimeSlicesDialog(QDialog):
     def _profiles_group(self, saved: SliceSettings) -> QGroupBox:
         group = QGroupBox("Profiles")
         box = QVBoxLayout(group)
-        self.profile_list = QListWidget()
+        rows = [(p.id, f"{p.name} ({counted(len(p.datasets), 'radargram', 'radargrams')})",
+                 p.id not in saved.unticked) for p in self.profiles]
+        self.checklist = ProfileChecklist(
+            rows, self._count_text, "slice",
+            "The radargrams of the ticked profiles go into the slice")
+        self.profile_list = self.checklist.list
         self.profile_list.setObjectName("slice_profiles")
-        self.profile_list.setToolTip("The radargrams of the ticked profiles go into the slice")
-        for p in self.profiles:
-            n = len(p.datasets)
-            item = QListWidgetItem(f"{p.name} ({fmt_count(n)} "
-                                   f"{'radargram' if n == 1 else 'radargrams'})")
-            item.setData(Qt.ItemDataRole.UserRole, p.id)
-            item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
-            item.setCheckState(Qt.CheckState.Unchecked if p.id in saved.unticked
-                               else Qt.CheckState.Checked)
-            self.profile_list.addItem(item)
-        # as tall as its profiles, between two and six rows (more scroll): the dialog fits a
-        # laptop screen whatever the survey's size
-        row = max(16, self.profile_list.sizeHintForRow(0))
-        frame = 2 * self.profile_list.frameWidth() + 4
-        self.profile_list.setMinimumHeight(2 * row + frame)
-        self.profile_list.setMaximumHeight(max(2, min(8, len(self.profiles))) * row + frame)
-        self.profile_list.itemChanged.connect(self._sync)
-        self.count_label = QLabel()
-        self.count_label.setObjectName("slice_count")
-        self.select_all = QPushButton("Select All")
-        self.select_all.setObjectName("slice_select_all")
-        self.select_all.setToolTip(SELECT_ALL_TIP)
-        self.select_all.clicked.connect(lambda: self._tick_all(True))
-        self.deselect_all = QPushButton("Deselect All")
-        self.deselect_all.setObjectName("slice_deselect_all")
-        self.deselect_all.setToolTip(DESELECT_ALL_TIP)
-        self.deselect_all.clicked.connect(lambda: self._tick_all(False))
-        ticks = QHBoxLayout()
-        ticks.addWidget(self.select_all)
-        ticks.addWidget(self.deselect_all)
-        ticks.addStretch(1)
-        ticks.addWidget(self.count_label)
-        box.addWidget(self.profile_list, 1)
-        box.addLayout(ticks)
+        self.count_label = self.checklist.count_label
+        self.select_all = self.checklist.select_all
+        self.deselect_all = self.checklist.deselect_all
+        self.checklist.changed.connect(lambda: self._sync())
+        box.addWidget(self.checklist)
         return group
 
     def _tick_all(self, on: bool) -> None:
         """Tick or untick every profile at once (the texts are brought up to date once, not
         for each profile)."""
-        state = Qt.CheckState.Checked if on else Qt.CheckState.Unchecked
-        self.profile_list.blockSignals(True)
-        try:
-            for i in range(self.profile_list.count()):
-                self.profile_list.item(i).setCheckState(state)
-        finally:
-            self.profile_list.blockSignals(False)
-        self.profile_list.viewport().update()
-        self._sync()
+        self.checklist.tick_all(on)
 
     def _window_group(self, saved: SliceSettings) -> QGroupBox:
         group = QGroupBox("Time Window")
@@ -325,9 +290,7 @@ class TimeSlicesDialog(QDialog):
     # -- out -----------------------------------------------------------------------------------
     def profile_ids(self) -> list[str]:
         """The ticked profiles' ids."""
-        items = (self.profile_list.item(i) for i in range(self.profile_list.count()))
-        return [item.data(Qt.ItemDataRole.UserRole) for item in items
-                if item.checkState() == Qt.CheckState.Checked]
+        return self.checklist.ticked()
 
     def windows(self) -> list[tuple[float, float]]:
         """The (from, to) of every slice asked for, in ns after time zero."""
@@ -369,12 +332,11 @@ class TimeSlicesDialog(QDialog):
         super().accept()
 
     # -- state ---------------------------------------------------------------------------------
-    def _count_text(self) -> str:
-        ticked = set(self.profile_ids())
+    def _count_text(self, ticked=None) -> str:
+        ticked = set(self.profile_ids() if ticked is None else ticked)
         profiles = [p for p in self.profiles if p.id in ticked]
         n, m = len(profiles), sum(len(p.datasets) for p in profiles)
-        return (f"{fmt_count(n)} {'profile' if n == 1 else 'profiles'}, "
-                f"{fmt_count(m)} {'radargram' if m == 1 else 'radargrams'}")
+        return f"{counted(n, 'profile', 'profiles')}, {counted(m, 'radargram', 'radargrams')}"
 
     def _depth_text(self, first: float, last: float) -> str:
         """The window as depth when the radargrams share a velocity, else ""."""
@@ -400,7 +362,6 @@ class TimeSlicesDialog(QDialog):
         return text[:1].upper() + text[1:]
 
     def _sync(self, *_args) -> None:
-        self.count_label.setText(self._count_text())
         self.dewow_spin.setEnabled(self.dewow_check.isChecked())
         text = self._window_text()
         self.window_note.setText(text)
