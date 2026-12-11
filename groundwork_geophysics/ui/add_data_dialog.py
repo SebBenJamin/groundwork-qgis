@@ -1137,7 +1137,8 @@ class AddDataDialog(QDialog):
         z_kind = self.columns_group.columns().vertical_kind if table else \
             self.z_combo.currentData()
         if radar and result.traces is not None:
-            self._offer_time_zero(result)
+            if self._offer_time_zero(result) and several:
+                self._check_files(True)             # the rows waited for this time zero
             self.summary_label.setText(describe_radar(result.traces, self._reader_options()))
         else:
             self.summary_label.setText(describe(result, z_kind,
@@ -1254,18 +1255,21 @@ class AddDataDialog(QDialog):
                 return True
         return False
 
-    def _offer_time_zero(self, result) -> None:
+    def _offer_time_zero(self, result) -> bool:
         """The first arrival of the file just read (its leading samples that are not data
         left out), measured once per read: offered as time zero when the file states none
         (the box keeps a number from the file or the user), and beside the file's own value
-        when it states one, so that the box can say where the two differ."""
+        when it states one, so that the box can say where the two differ. True when it was
+        measured just now."""
         key = (self._radar_key, id(result))
         if key == self._estimated_for:
-            return
+            return False
         self._estimated_for = key
         if self._radar_info is not None:
             skip = int(result.provenance.get("reserved_samples") or 0)
             self.radar_box.set_estimate(*measured_arrival(result.traces, skip=skip))
+            return True
+        return False
 
     def _radar_line(self) -> None:
         """The line through a radargram's coordinate file, in the store's CRS, for the

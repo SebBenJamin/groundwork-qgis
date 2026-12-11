@@ -321,6 +321,23 @@ def test_a_remembered_coordinate_file_choice_is_not_taken_where_no_file_has_one(
     assert with_tables.radar_box.position() == "table"
 
 
+def test_with_the_last_settings_the_rows_are_ready_without_another_edit(
+        qgis_app, make_dialog, project_store, tmp_path):
+    import json
+
+    from qgis.core import QgsSettings
+
+    from groundwork_geophysics.ui.add_data_dialog import RADAR_SETTINGS_KEY
+    st, prj = project_store
+    QgsSettings().setValue(RADAR_SETTINGS_KEY, json.dumps(
+        {"position": "table", "zero": "ground", "velocity": 1.0e8}))
+    dlg = make_dialog(st, prj)
+    dlg.set_files(_swath_files(tmp_path, 34))
+    # the first file's time zero is measured while the dialog reads it: its row (and the
+    # others) are checked again then, not only after the next edit
+    assert [s for _n, s in _rows(dlg)] == ["Ready"] * 3, _rows(dlg)
+
+
 def test_many_files_left_out_are_counted_by_reason():
     from groundwork_geophysics.ui.add_data_dialog import left_out_lines
     left = [f"f{i}.dt (already on this profile)" for i in range(9)] + ["g.dt (file not found)"]
