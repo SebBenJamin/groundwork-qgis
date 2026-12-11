@@ -53,6 +53,9 @@ def _q(v: str) -> str:
 class InterpStoreMixin:
     # -- schema ------------------------------------------------------------------------------
     def has_interpretation(self) -> bool:
+        return self._kept(("has_interpretation",), self._read_has_interpretation)
+
+    def _read_has_interpretation(self) -> bool:
         with self._ds() as ds:
             return ds.GetLayerByName("interp_versions") is not None
 
@@ -79,6 +82,9 @@ class InterpStoreMixin:
 
     # -- versions ----------------------------------------------------------------------------
     def versions(self) -> list[InterpVersion]:
+        return self._kept(("versions",), self._read_versions)
+
+    def _read_versions(self) -> list[InterpVersion]:
         with self._ds() as ds:
             out = [InterpVersion(f["id"], f["name"] or "", bool(f["frozen"]), f["created"] or "",
                                  f["note"] or "") for f in ds.GetLayerByName("interp_versions")]

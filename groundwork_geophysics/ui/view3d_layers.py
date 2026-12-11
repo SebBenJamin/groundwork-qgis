@@ -531,13 +531,18 @@ def _model_features(layer, profile, dataset, section_layer, gap: float) -> list[
 
 
 def _chosen_models(store, choice: Choice) -> list[tuple]:
-    """(profile, dataset) of every chosen model that still exists."""
-    out = []
-    for profile in store.profiles():
-        for d in store.datasets(profile.id):
-            if d.id in choice.models and in_3d(d.kind):
-                out.append((profile, d))
-    return out
+    """(profile, dataset) of every chosen model that still exists. The store is asked for
+    all datasets at once, not once per profile, and not at all when no model is chosen."""
+    if not choice.models:
+        return []
+    of_profile: dict[str, list] = {}
+    for d in store.datasets():
+        if d.id in choice.models and in_3d(d.kind):
+            of_profile.setdefault(d.profile_id, []).append(d)
+    if not of_profile:
+        return []
+    return [(profile, d) for profile in store.profiles()
+            for d in of_profile.get(profile.id, ())]
 
 
 def _drop(layer, built: dict, dataset_id: str) -> None:
@@ -1855,8 +1860,9 @@ def prune(store, project: QgsProject) -> None:
     name, ground line and boreholes, must not stay in the Layers panel and the saved project.
     Everything else waits for a 3D view (``sync``)."""
     choice = read_choice(project)
-    chosen = _chosen_models(store, choice)
-    profiles = {p.id for p in store.profiles()}
+    with store.reading():                       # one open store for its questions
+        chosen = _chosen_models(store, choice)
+        profiles = {p.id for p in store.profiles()}
     models = {d.id for _p, d in chosen}
     pictured = {p.id for p, d in chosen if choice.look_for(d) == "picture"}
     as_picture = {d.id for _p, d in chosen if choice.look_for(d) == "picture"}

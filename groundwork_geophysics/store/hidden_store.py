@@ -17,6 +17,10 @@ def _q(v: str) -> str:
 
 class HiddenBoreholesMixin:
     def hidden_boreholes(self, profile_id: str) -> set[tuple[str, str]]:
+        return self._kept(("hidden_boreholes", profile_id),
+                          lambda: self._read_hidden_boreholes(profile_id))
+
+    def _read_hidden_boreholes(self, profile_id: str) -> set[tuple[str, str]]:
         with self._ds() as ds:
             lyr = ds.GetLayerByName(TABLE)
             if lyr is None:

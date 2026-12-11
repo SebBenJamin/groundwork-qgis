@@ -26,6 +26,9 @@ def _q(v: str) -> str:
 
 class FieldNotesMixin:
     def has_field_notes(self) -> bool:
+        return self._kept(("has_field_notes",), self._read_has_field_notes)
+
+    def _read_has_field_notes(self) -> bool:
         with self._ds() as ds:
             return ds.GetLayerByName("field_notes") is not None
 

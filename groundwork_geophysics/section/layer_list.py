@@ -912,6 +912,11 @@ class LayerList(QWidget):
     def _update_style(self, dataset_id: str, **changes) -> None:
         if self.provider is None:
             return
+        with self.provider.store.reading():     # one open file for what follows the change
+            self._change_style(dataset_id, **changes)
+        self.style_changed.emit(dataset_id)
+
+    def _change_style(self, dataset_id: str, **changes) -> None:
         layer = self._layers.get(dataset_id)
         if layer is not None and self._group is not None \
                 and self._group.index_of(dataset_id) is not None:
@@ -921,7 +926,6 @@ class LayerList(QWidget):
             self.provider.set_group_style(profile_id, style)
             self.sync_channels()
             self._fit_width()
-            self.style_changed.emit(dataset_id)
             return
         style = replace(self.provider.style(dataset_id), **changes)
         self.provider.set_style(dataset_id, style)
@@ -931,7 +935,6 @@ class LayerList(QWidget):
             if row is not None:
                 row.update_from(layer)
                 self._fit_width()               # the scale text may have grown
-        self.style_changed.emit(dataset_id)
 
     # -- the channels of an array radar --------------------------------------------------------
     def sync_channels(self) -> None:

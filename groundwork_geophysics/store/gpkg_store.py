@@ -3,8 +3,9 @@
 One GeoPackage holds a whole workbench project: spatial layers ``profiles`` and ``stations``
 (which QGIS can display via :meth:`ProjectStore.layer_uri`) and attribute tables
 ``station_sets``, ``datasets`` and ``wb_meta``.  Every operation opens the file, does its work
-and closes it again, so no file lock outlives a call.  GDAL exceptions are enabled only inside
-``gdal.ExceptionMgr`` blocks, never process-wide.
+and closes it again, so no file lock outlives a call; the reads of one pass
+(``ProjectStore.reading``) share one open file, closed when the pass ends.  GDAL exceptions are
+enabled only inside ``gdal.ExceptionMgr`` blocks, never process-wide.
 """
 from __future__ import annotations
 
@@ -519,17 +520,36 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
     @contextmanager
     def reading(self):
         """Reads inside share one open file (in this thread): a pass that asks the store many
-        small questions (the 3D layers, a section's assembly) opens it once instead of each
-        time, which is slow on a USB stick. A write in between closes it, so the next read
-        sees what was written. Nested passes are one pass."""
+        small questions (the 3D layers, a section's assembly, a redraw) opens it once instead
+        of each time, and asks each of the questions drawing a section repeats (a profile,
+        its station sets, its datasets, …) once (``_kept``). A write through the store in
+        between closes the file and forgets the answers, so the next read sees what was
+        written. Nested passes are one pass. When the outermost pass ends the file is closed
+        and nothing is kept: a pass must be one uninterrupted piece of work (no dialog, no
+        return to the event loop), so that nothing else can change the file meanwhile."""
         local = self._pass()
         local.depth = getattr(local, "depth", 0) + 1
+        if local.depth == 1:
+            local.memo = {}
         try:
             yield self
         finally:
             local.depth -= 1
             if not local.depth:
                 local.ds = None
+                local.memo = {}
+
+    def _kept(self, key: tuple, read):
+        """``read()``'s answer. Inside a ``reading`` pass it is asked for once per ``key``
+        and kept until the pass ends or something is written; every caller gets a copy of
+        its own (it may change it, as it may what the store reads afresh)."""
+        local = self._pass()
+        if not getattr(local, "depth", 0):
+            return read()
+        memo = local.memo
+        if key not in memo:
+            memo[key] = read()
+        return copy.deepcopy(memo[key])
 
     @contextmanager
     def _ds(self, write: bool = False):
@@ -537,6 +557,7 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
         if getattr(local, "depth", 0):
             if write:
                 local.ds = None                 # what is written must be read afresh
+                local.memo = {}
             elif getattr(local, "ds", None) is not None:
                 yield local.ds
                 return
@@ -550,6 +571,8 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
                 yield ds
             finally:
                 ds = None
+                if write and getattr(local, "depth", 0):
+                    local.memo = {}             # nor what was read while it was written
 
     @contextmanager
     def _tx(self):
@@ -603,11 +626,17 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
                        json.loads(_text(f, "metadata") or "{}"))
 
     def profiles(self) -> list[Profile]:
+        return self._kept(("profiles",), self._read_profiles)
+
+    def _read_profiles(self) -> list[Profile]:
         with self._ds() as ds:
             out = [self._profile_from(f) for f in ds.GetLayerByName("profiles")]
         return sorted(out, key=lambda p: (p.name, p.id))
 
     def profile(self, profile_id: str) -> Profile:
+        return self._kept(("profile", profile_id), lambda: self._read_profile(profile_id))
+
+    def _read_profile(self, profile_id: str) -> Profile:
         with self._ds() as ds:
             rows = self._select(ds.GetLayerByName("profiles"), f"id = {_q(profile_id)}")
             if not rows:
@@ -647,6 +676,10 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
             pts.CreateFeature(f)
 
     def station_sets(self, profile_id: str) -> list[StationSet]:
+        return self._kept(("station_sets", profile_id),
+                          lambda: self._read_station_sets(profile_id))
+
+    def _read_station_sets(self, profile_id: str) -> list[StationSet]:
         out = []
         with self._ds() as ds:
             pts = ds.GetLayerByName("stations")
@@ -713,6 +746,11 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
     def datasets(self, profile_id: str | None = None) -> list[Dataset]:
         """The datasets of ``profile_id`` in their order; without it those of every profile
         (read at once)."""
+        if profile_id is None:                  # asked by who wants them all at once: not kept
+            return self._read_datasets(None)
+        return self._kept(("datasets", profile_id), lambda: self._read_datasets(profile_id))
+
+    def _read_datasets(self, profile_id: str | None) -> list[Dataset]:
         with self._ds() as ds:
             rows = self._select(ds.GetLayerByName("datasets"),
                                 None if profile_id is None else f"profile_id = {_q(profile_id)}")

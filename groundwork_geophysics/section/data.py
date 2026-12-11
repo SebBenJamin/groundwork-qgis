@@ -1507,12 +1507,13 @@ class SectionDataProvider:
                 snap = replace(snap, layers=layers, channel_shown=group.current.dataset_id)
                 self._drawn = (drawn[0], drawn[1], snap)
             return snap
-        match = self.match_curve(xy, tol)
-        if match is None:
-            return None
-        profile, reverse = match
-        self._stepped.discard(profile.id)
-        snap = self.snapshot(profile.id, reverse=reverse)
+        with self.store.reading():              # one open file for all its questions
+            match = self.match_curve(xy, tol)
+            if match is None:
+                return None
+            profile, reverse = match
+            self._stepped.discard(profile.id)
+            snap = self.snapshot(profile.id, reverse=reverse)
         self._drawn = ((self._epoch, key, tol), profile.id, snap)
         return snap
 
@@ -2868,7 +2869,12 @@ class SectionDataProvider:
         """Detached plain-data copy for a generator thread. ``reverse`` mirrors chainage
         (s -> length - s) for a profile curve drawn end-to-start. ``look`` (a plate frame's
         ``core.plates.FrameLook``) replaces the panel's look: only its models, with its scale,
-        mode and opacity; its interpretation version; boreholes, notes, context as it says."""
+        mode and opacity; its interpretation version; boreholes, notes, context as it says.
+        The store is asked in one pass (``ProjectStore.reading``)."""
+        with self.store.reading():
+            return self._snapshot(profile_id, reverse, look)
+
+    def _snapshot(self, profile_id: str, reverse: bool, look) -> SectionSnapshot:
         layers, sets, surface = self._assemble(profile_id)
         if look is not None and self.finish_context_fetches is not None:
             profile = self._profile(profile_id)

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import replace
-from functools import partial
+from functools import partial, wraps
 
 import numpy as np
 from qgis.core import (QgsApplication, QgsCoordinateReferenceSystem, QgsLineString, QgsPoint,
@@ -131,6 +131,21 @@ def counted(boreholes: int, soundings: int) -> str:
 
 def show_hidden_text(count: int, boreholes: bool = True, soundings: bool = False) -> str:
     return f"Show Hidden {hidden_words(boreholes, soundings)} ({count})"
+
+
+def one_pass(method):
+    """``method`` of a widget with a ``provider``, its questions to the project store asked in
+    one pass (``ProjectStore.reading``): the file is opened once, and what a redraw asks again
+    and again is read once. Only for work that never waits for the user (no dialog)."""
+    @wraps(method)
+    def call(self, *args, **kwargs):
+        reading = getattr(getattr(getattr(self, "provider", None), "store", None),
+                          "reading", None)
+        if reading is None:
+            return method(self, *args, **kwargs)
+        with reading():
+            return method(self, *args, **kwargs)
+    return call
 
 
 def _registered_source_for(provider):
@@ -580,6 +595,7 @@ class SectionDock(QDockWidget):
                 wanted.append(as_shown)
         self._warmer.request(wanted)
 
+    @one_pass
     def _refresh_now(self) -> None:
         if self.provider is None:
             return
@@ -976,6 +992,7 @@ class SectionDock(QDockWidget):
         self._info_parts = parts
         self._show_info()
 
+    @one_pass
     def _show_info(self, *_args) -> None:
         """The line under the section: ``_update_info``'s parts and, at the current zoom,
         how many soundings have no pixel of their own (said again as the view changes)."""
@@ -999,6 +1016,7 @@ class SectionDock(QDockWidget):
         self.errors.setVisible(bool(lines))
 
     # -- view --------------------------------------------------------------------------------
+    @one_pass
     def _fit_extent(self):
         """Data, topography, station heights and context z (view_extent.data_extent). While
         only the shown channel changes, the extent last worked out stands: every channel
@@ -1012,6 +1030,7 @@ class SectionDock(QDockWidget):
         self._extent_kept = (key, extent)
         return extent
 
+    @one_pass
     def _fit_headroom(self) -> float:
         """Pixels the band and label rows need above the data (view_extent.headroom_px)."""
         return 0.0 if self._profile is None else headroom_px(self)
@@ -1039,6 +1058,7 @@ class SectionDock(QDockWidget):
         self.ve_spin.setValue(self._typed_ve.get(profile_id, AUTO_VE))
         self.ve_spin.blockSignals(False)
 
+    @one_pass
     def _jobs_changed(self, count: int) -> None:
         self.fit.jobs_changed(count)
         timer = getattr(self, "_working_timer", None)
