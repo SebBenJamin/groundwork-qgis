@@ -1773,15 +1773,31 @@ class SectionDataProvider:
         """Point ``dataset_id`` at its file where it lies now (Locate File…): the link and
         the file's fingerprint change, everything else of the dataset stays; its cached
         read is dropped and the listeners are told."""
-        for profile in self.store.profiles():
+        if not self.set_sources({dataset_id: (source_path, mtime, sha1)}):
+            raise KeyError(dataset_id)
+
+    def set_sources(self, sources: dict[str, tuple[str, float, str]]) -> int:
+        """``set_source`` for several datasets at once (dataset id -> (path as saved, mtime,
+        sha1)); the listeners are told once. How many datasets were found and changed."""
+        done = 0
+        for profile in self.store.profiles() if sources else []:
             for d in self.store.datasets(profile.id):
-                if d.id == dataset_id:
-                    self.store.save_dataset(replace(d, source_path=source_path,
-                                                    source_mtime=mtime, source_sha1=sha1))
-                    self._cache.pop(dataset_id, None)
-                    self.notify_changed()
-                    return
-        raise KeyError(dataset_id)
+                if d.id in sources:
+                    path, mtime, sha1 = sources[d.id]
+                    self.store.save_dataset(replace(d, source_path=path, source_mtime=mtime,
+                                                    source_sha1=sha1))
+                    self._cache.pop(d.id, None)
+                    done += 1
+        if done:
+            self.notify_changed()
+        return done
+
+    def missing_files(self) -> list[Dataset]:
+        """The datasets of the project whose file is not found now (fills between soundings
+        have no file of their own)."""
+        return [d for profile in self.store.profiles() for d in self.store.datasets(profile.id)
+                if d.source_path and not is_fill_kind(d.kind)
+                and not os.path.isfile(self.source_path(d))]
 
     def remove_dataset(self, dataset_id: str) -> None:
         """Delete ``dataset_id`` from the store (the model file stays), forget its style,

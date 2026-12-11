@@ -29,6 +29,16 @@ REMOVE_TEXT = "Remove from profile…"
 LOCATE_TEXT = "Locate File…"
 LOCATE_TIP = ("The file of this layer is not found. Choose it where it is now: the display "
               "and the placement are kept.")
+#: after one file was located: the other missing files found beside it
+LOCATED_MORE = "{n} more missing {files} found in the same folder and linked again."
+LOCATED_DIFFER = ("{n} {files} of the same name there {have} other content than the project's "
+                  "and {were} left as {they}: use Locate File… on {them} to take {them}.")
+LOCATED_LEFT = "{n} {files} of the project {are} still not found."
+#: under the name of a swath's row while files of its channels are not found
+CHANNELS_MISSING = "{n} of {total} files not found"
+CHANNELS_MISSING_TIP = ("The files of {n} of this swath's {total} channels are not found. "
+                        "Right-click the row and choose Locate File…: choose one of them where "
+                        "it is now, the others are looked for in the same folder.")
 LOCATE_OTHER = ("“{new}” is not the file this layer was made from (its content differs "
                 "from “{old}”).\n\nUse it anyway? The display and the placement are kept "
                 "as they are and may not fit other data.")
@@ -250,6 +260,26 @@ def offset_text(offset: float) -> str:
     return ("+" if v > 0 else "") + QLocale().toString(v, "f", 2)
 
 
+def located_text(found: int, differ: int, left: int) -> str:
+    """What Locate File… did about the other missing files, in a sentence each ("" when
+    there were none)."""
+    def files(n):
+        return "file" if n == 1 else "files"
+    parts = []
+    if found:
+        parts.append(LOCATED_MORE.format(n=found, files=files(found)))
+    if differ:
+        one = differ == 1
+        parts.append(LOCATED_DIFFER.format(
+            n=differ, files=files(differ), have="has" if one else "have",
+            were="was" if one else "were", they="it is" if one else "they are",
+            them="it" if one else "them"))
+    if left:
+        parts.append(LOCATED_LEFT.format(n=left, files=files(left),
+                                         are="is" if left == 1 else "are"))
+    return " ".join(parts)
+
+
 def channel_position_text(group) -> str:
     """"Channel 4 of 7 · 0.00 m": which channel of its pass a group shows, by the number its
     file states, and how far it ran beside the line; "Channel 4 · 0.00 m" when the numbers
@@ -321,6 +351,31 @@ class _ElidedCheck(QCheckBox):
         room = max(10, self.width() - indicator)
         super().setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideMiddle,
                                                       room))
+
+    def resizeEvent(self, event):
+        self._elide()
+        super().resizeEvent(event)
+
+
+class _ElidedLabel(QLabel):
+    """A note on one line that takes the room there is and is cut at its end with "…": it
+    never makes its row wider (the full text is in the tooltip)."""
+
+    def __init__(self):
+        super().__init__()
+        self._full = ""
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def full_text(self) -> str:
+        return self._full
+
+    def set_full_text(self, text: str) -> None:
+        self._full = text
+        self._elide()
+
+    def _elide(self) -> None:
+        super().setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight,
+                                                      max(10, self.width())))
 
     def resizeEvent(self, event):
         self._elide()
@@ -566,7 +621,11 @@ class _ChannelRow(_LayerRow):
         for widget in (self.previous_button, self.position, self.next_button):
             widget.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
             line.addWidget(widget)
-        line.addStretch(1)
+        self.missing = _ElidedLabel()               # takes the room left, never widens the row
+        self.missing.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.missing.hide()
+        line.addWidget(self.missing, 1)
+        line.addStretch(0)
         box.addLayout(line)
         self._stepper = line
         self.opacity.installEventFilter(self)   # the wheel steps over the whole row
@@ -578,6 +637,13 @@ class _ChannelRow(_LayerRow):
         self.check.set_full_text(layer_name(layer.dataset))
         super().update_from(layer)
         self._sync_position()
+
+    def set_missing(self, n: int) -> None:
+        """Say that the files of ``n`` of the swath's channels are not found (0: nothing)."""
+        total = len(self._group.channels)
+        self.missing.set_full_text(CHANNELS_MISSING.format(n=n, total=total) if n else "")
+        self.missing.setToolTip(CHANNELS_MISSING_TIP.format(n=n, total=total) if n else "")
+        self.missing.setVisible(bool(n))
 
     def _sync_position(self) -> None:
         from dataclasses import replace as with_
@@ -800,6 +866,8 @@ class LayerList(QWidget):
                     row.update_from(shown[key])
         for row in self._rows.values():          # one layer: there is no order to change
             row.handle.setVisible(len(self._rows) > 1)
+        if CHANNELS_ROW in self._rows:
+            self._rows[CHANNELS_ROW].set_missing(len(self.missing_channels()))
         self._empty.setVisible(not keys)
         self._empty.setText(NO_DATASETS)
         self._fit_height()
@@ -1079,10 +1147,14 @@ class LayerList(QWidget):
             action.setEnabled(self._install_task is None)
             action.triggered.connect(lambda: self.install_library(name))
             menu.addSeparator()
-        if self.file_missing(dataset_id):
+        lost = dataset_id if self.file_missing(dataset_id) else None
+        if lost is None and self._group is not None and dataset_id in self._group.ids \
+                and CHANNELS_ROW in self._rows:     # a channel that is not shown just now
+            lost = next(iter(self.missing_channels()), None)
+        if lost is not None:
             action = menu.addAction(LOCATE_TEXT)
             action.setToolTip(LOCATE_TIP)
-            action.triggered.connect(lambda: self.locate_file(dataset_id))
+            action.triggered.connect(lambda: self.locate_file(lost))
             menu.setToolTipsVisible(True)
             menu.addSeparator()
         display = menu.addAction(DISPLAY_TEXT)
@@ -1209,6 +1281,40 @@ class LayerList(QWidget):
             return False
         return not os.path.isfile(self.provider.source_path(layer.dataset))
 
+    def missing_channels(self) -> list[str]:
+        """The channels of the row of channels whose files are not found now (dataset ids,
+        in the order they are stepped through)."""
+        group = self._group
+        return [] if group is None else [i for i in group.ids if self.file_missing(i)]
+
+    def locate_others(self, folder: str, but: str = "") -> tuple[int, int, int]:
+        """After one file was located in ``folder``: the other datasets of the project whose
+        files are not found are looked for there by file name and linked again when the file
+        is the one they were made from (the same content, as Locate File… checks; a file of
+        other content is left). (linked again, left for other content, still not found)."""
+        import os
+        from pathlib import Path
+
+        from ..core.model import file_fingerprint
+        from ..ui.project_actions import model_source_path
+        found, differ, left = {}, 0, 0
+        for d in self.provider.missing_files():
+            if d.id == but:
+                continue
+            there = os.path.join(folder, os.path.basename(d.source_path.replace("\\", "/")))
+            try:
+                mtime, sha1 = file_fingerprint(there) if os.path.isfile(there) else (0.0, "")
+            except OSError:
+                sha1 = ""
+            if not sha1:
+                left += 1
+            elif d.source_sha1 and sha1 != d.source_sha1:
+                differ += 1
+            else:
+                found[d.id] = (model_source_path(self.provider.store, Path(there)), mtime, sha1)
+        self.provider.set_sources(found)
+        return len(found), differ, left
+
     def locate_file(self, dataset_id: str) -> bool:
         """Locate File…: point the layer at its file where it lies now. Another file than
         the one it was made from is said and asked first. Its display and placement stay."""
@@ -1241,8 +1347,18 @@ class LayerList(QWidget):
             if answer != QMessageBox.StandardButton.Yes:
                 return False
         from pathlib import Path
-        self.provider.set_source(dataset_id, model_source_path(self.provider.store, Path(path)),
-                                 mtime, sha1)
+
+        from qgis.PyQt.QtWidgets import QApplication
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)    # files are read whole
+        try:
+            self.provider.set_source(
+                dataset_id, model_source_path(self.provider.store, Path(path)), mtime, sha1)
+            counts = self.locate_others(os.path.dirname(path), dataset_id)
+        finally:
+            QApplication.restoreOverrideCursor()
+        text = located_text(*counts)
+        if text:
+            self.say(text)
         return True
 
     def remove_dataset(self, dataset_id: str) -> bool:
