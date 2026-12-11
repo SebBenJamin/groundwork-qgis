@@ -119,7 +119,9 @@ def test_local_switch_state(qgis_app, tmp_path, make_dock):
     dock.open_profile(p.id)
     combo, button = dock.topo_combo, dock.topo.reference_button
     assert [combo.itemData(i) for i in range(combo.count())] == ["stations", "dem", "local",
-                                                                 "model", "soundings"]
+                                                                 "model", "soundings", None,
+                                                                 "apply"]
+    assert combo.view().isRowHidden(6)          # nothing to give: no Stations / DEM choice
     assert combo.currentText() == "Local" and combo.currentData() == "local"
     assert [combo.model().item(i).isEnabled() for i in range(4)] == [False, False, True, False]
     assert combo.view().isRowHidden(3)                  # "Model top": only for a model's top

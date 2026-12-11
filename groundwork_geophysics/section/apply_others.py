@@ -73,7 +73,7 @@ LEFT_WHY = {"no_value": "the file states no time zero", "not_found": "file not f
 MEASURING = "Measuring the first arrival: file {i} of {n}"
 CANCELLED = "Cancelled: nothing was changed."
 FAILED = "Could not write the Groundwork file: {error}. Nothing was changed."
-#: the Topography button beside Reference Height…
+#: Apply to Other Profiles… at the end of the Topography list
 TOPO_REFERENCE_TIP = ("Apply to Other Profiles…: give this profile's reference height to "
                       "other profiles without heights")
 TOPO_CHOICE_TIP = ("Apply to Other Profiles…: set Topography on other profiles that have "
@@ -449,6 +449,24 @@ def topography_plan(provider, profile_id: str) -> Plan | None:
     return plan
 
 
+#: the message-bar line after an Apply to Other Profiles step is undone or done again
+UNDONE, REDONE = "Undone", "Done again"
+AGAIN = "{word}: {step} ({n} {profiles})."
+
+
+def _profiles_in(provider, state) -> int:
+    """How many profiles an Apply step's state touches: its keys are profile ids or dataset
+    ids (then their profiles are counted)."""
+    try:
+        keys = set(state)
+        ids = {p.id for p in provider.store.profiles()}
+        if keys <= ids:
+            return len(keys)
+        return len({d.profile_id for d in provider.store.datasets() if d.id in keys})
+    except Exception:                           # noqa: BLE001 - only a count in a message
+        return 0
+
+
 def left_text(left: dict) -> str:
     """"6 left as they were: file not found (4), no clear first arrival (2).": the
     radargrams that kept their time zero, by why (``LEFT_WHY``); "" when none was left."""
@@ -464,7 +482,7 @@ def left_text(left: dict) -> str:
 
 class ApplyOthers:
     """Apply to Other Profiles… of the section panel ``dock``: the entries of a radargram's
-    row, the button beside Reference Height…, the list dialog, the application as one undo
+    row, the Topography list and the Reference Height dialog, the list dialog, the application as one undo
     step and the message that says what was done."""
 
     def __init__(self, dock):
@@ -620,7 +638,31 @@ class ApplyOthers:
         dock.layer_list.say(text)
 
     def _push(self, apply, text: str, before, after) -> None:
-        self.dock.interp.undo.push_with(apply, text, before, after)
+        """One undo step named ``text`` (the Undo and Redo buttons' tooltips show it). When it
+        is undone or done again, one line in the message bar says so, with how many
+        profiles it touches, and the readout's sentence about the step goes."""
+        n = _profiles_in(self.dock.provider, before)
+        calls = [0]
+        proxy = self
+
+        def run(state, other):
+            ok = apply(state, other)
+            calls[0] += 1
+            if calls[0] > 1 and ok is not False:  # the first call is the step itself
+                proxy._said_again(UNDONE if calls[0] % 2 == 0 else REDONE, text, n)
+            return ok
+        self.dock.interp.undo.push_with(run, text, before, after)
+
+    def _said_again(self, word: str, text: str, n: int) -> None:
+        try:
+            dock = self.dock
+        except ReferenceError:                  # the panel went meanwhile
+            return
+        line = AGAIN.format(word=word, step=text, n=fmt_count(n),
+                            profiles="profile" if n == 1 else "profiles")
+        if dock.readout.text() and dock.readout.text() != line:
+            dock.readout.setText("")            # the step's own sentence no longer holds
+        dock.layer_list.say(line)
 
     # -- velocity and time zero: reader options ------------------------------------------------
     def _options_step(self, text: str, after: dict) -> None:
@@ -644,7 +686,7 @@ class ApplyOthers:
         return True
 
     def _do_velocity(self, plan: Plan, targets: list) -> None:
-        self._options_step("Apply velocity to other profiles",
+        self._options_step("Apply Velocity to Other Profiles",
                            {i: dict(plan.value) for t in targets for i in t.items})
 
     def _apply_time_zero(self, plan: Plan, targets: list):
@@ -676,7 +718,7 @@ class ApplyOthers:
             t.items = taken.get(t.profile_id, [])
         ids = [t.profile_id for t in targets if t.items]
         if after:
-            self._options_step("Apply time zero source to other profiles", after)
+            self._options_step("Apply Time Zero Source to Other Profiles", after)
         extra = left_text(left)
         if after and self._error is None and self._slices_old(ids):
             from ..ui.time_slice_layers import SLICES_OLD
@@ -704,7 +746,7 @@ class ApplyOthers:
         before = {i: provider.style(i) for i in wanted if i in datasets}
         after = {i: applied(style, before[i], antenna_ratio(source, datasets[i]))
                  for i in before}
-        self._push(dock._apply_styles, "Apply display to other profiles", before, after)
+        self._push(dock._apply_styles, "Apply Display to Other Profiles", before, after)
 
     # -- the channel shown ---------------------------------------------------------------------
     def _do_channel(self, plan: Plan, targets: list) -> None:
@@ -715,7 +757,7 @@ class ApplyOthers:
             group = provider.channel_group(profile_id)
             if group is not None:
                 before[profile_id] = group.current.dataset_id
-        self._push(self._show_channels, "Show channel on other profiles", before,
+        self._push(self._show_channels, "Show Channel on Other Profiles", before,
                    {i: after[i] for i in before})
 
     def _show_channels(self, state, _other) -> bool:
@@ -728,7 +770,7 @@ class ApplyOthers:
         ids = {t.profile_id for t in targets}
         before = {p.id: {"topography": p.metadata.get("topography")}
                   for p in provider.store.profiles() if p.id in ids}
-        self._push(self._set_metadata, "Apply topography to other profiles", before,
+        self._push(self._set_metadata, "Apply Topography to Other Profiles", before,
                    {i: dict(plan.value) for i in before})
 
     def _set_metadata(self, state, _other) -> bool:
@@ -766,7 +808,7 @@ class ApplyOthers:
         before = {"plain": plain_before, "careful": careful_before}
         after = {"plain": {i: {"reference_height": dict(wanted)} for i in plain_before},
                  "careful": careful_after}
-        self._push(self._set_references, "Apply reference height to other profiles",
+        self._push(self._set_references, "Apply Reference Height to Other Profiles",
                    before, after)
 
     def _set_references(self, state, other) -> bool:

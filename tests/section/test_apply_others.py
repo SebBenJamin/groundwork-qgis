@@ -271,10 +271,19 @@ def test_the_shown_channel_by_its_number_and_swaths_without_it_keep_theirs(panel
     assert prov.channel_group(b).current.dataset_id == "B3"
     assert prov.channel_group(c).current.dataset_id == "C1"
     assert bar.said == ["Channel 3 is shown on 1 profile. " + ao.UNDO_HINT]
+    # the buttons name the step; undoing and doing it again each say so in one line, and the
+    # readout's sentence about the step goes
+    buttons = dock.interp.buttons
+    assert buttons["undo"].toolTip() == "Undo: Show Channel on Other Profiles"
+    assert dock.readout.text().startswith("Channel 3 is shown on 1 profile.")
     _undo(dock).undo()
     assert prov.channel_group(b).current.dataset_id == "B1"
+    assert bar.said[-1] == "Undone: Show Channel on Other Profiles (1 profile)."
+    assert not dock.readout.text().startswith("Channel 3 is shown")
+    assert buttons["redo"].toolTip() == "Redo: Show Channel on Other Profiles"
     _undo(dock).redo()
     assert prov.channel_group(b).current.dataset_id == "B3"
+    assert bar.said[-1] == "Done again: Show Channel on Other Profiles (1 profile)."
     # all show it now, or have none
     assert not dock.apply_others.start("channel", "A3")
     assert bar.said[-1] == ("No other swath can show channel 3: they show it already or have "
@@ -303,14 +312,25 @@ def test_the_rows_menu_has_the_entries_and_a_disabled_one_says_why(panel):
 def test_a_reference_height_goes_to_the_other_profiles_without_heights(panel):
     dock, store, profiles, bar = panel(heights=False)
     a, b, c = (profiles[n].id for n in "ABC")
-    button = dock.topo.apply_button
-    assert not button.isEnabled() and button.toolTip() == ao.TOPO_NO_REFERENCE_TIP
-    dock.set_reference_height(1.0, 12.5)
-    assert button.isEnabled() and button.toolTip() == ao.TOPO_REFERENCE_TIP
-    assert dock.readout.text() != ""
     dock.provider.set_reference_height(c, 0.0, 3.0)     # C has one of its own
-    button.click()
-    [plan] = dock.asked
+    asked = []
+
+    def ask(parent, electrodes, length, current):         # the dialog, its tick ticked
+        asked.append(dock.topo._others)
+        return (1.0, 12.5, True)
+    dock.topo.ask_reference = ask
+    planned = []
+    real_plan = ao.reference_plan
+    ao_plan = lambda provider, pid: planned.append(real_plan(provider, pid)) or planned[-1]
+    import groundwork_geophysics.section.apply_others as module
+    module.reference_plan, saved = ao_plan, module.reference_plan
+    try:
+        dock.topo.reference_button.click()
+    finally:
+        module.reference_plan = saved
+    assert asked == [1]                                 # offered for B alone
+    assert store.profile(a).metadata["reference_height"] == {"s": 1.0, "z": 12.5}
+    [plan] = planned
     assert plan.header == "Reference height 12.5 m at 1 m along the profile, as on A"
     assert [(t.text, t.ticked) for t in plan.targets] == \
         [("B", True), ("C (has 3 m at 0 m)", False)]
@@ -353,9 +373,21 @@ def test_what_was_drawn_without_heights_moves_with_its_profile_and_back(panel):
 
 def test_a_profile_with_heights_offers_no_reference_to_give(panel):
     dock, store, profiles, bar = panel()                # stations with heights, no model
-    button = dock.topo.apply_button
-    assert not button.isEnabled() and button.toolTip() == ao.TOPO_NO_CHOICE_TIP
-    assert button.text() == ao.BUTTON_TEXT
+    topo = dock.topo
+    item = topo.combo.model().item(topo.apply_index)
+    assert item.text() == ao.BUTTON_TEXT                # the last entry of the list
+    assert not item.isEnabled() and item.toolTip() == ao.TOPO_NO_CHOICE_TIP
+
+
+def test_the_reference_dialog_offers_the_others_unticked(qgis_app):
+    from groundwork_geophysics.ui.reference_height_dialog import ReferenceHeightDialog
+    dlg = ReferenceHeightDialog(None, 10.0, None, None, others=13)
+    assert not dlg.also.isHidden() and not dlg.also.isChecked()
+    assert dlg.also.text() == "Also give it to the 13 other profiles without heights"
+    dlg.deleteLater()
+    dlg = ReferenceHeightDialog(None, 10.0, None, None)
+    assert dlg.also.isHidden()
+    dlg.deleteLater()
 
 
 def test_the_choice_of_stations_or_dem_goes_to_the_profiles_that_have_both(panel, monkeypatch):
@@ -364,6 +396,13 @@ def test_the_choice_of_stations_or_dem_goes_to_the_profiles_that_have_both(panel
     monkeypatch.setattr(ao, "has_choice", lambda provider, pid: pid in (a, b))
     dock.provider.set_profile_metadata({a: {"topography": "dem"}})
     assert dock.apply_others.start("topography")
+    # the same from the last entry of the Topography list, which goes back to the choice
+    topo = dock.topo
+    if topo.apply_what == "topography":
+        dock.provider.set_profile_metadata({b: {"topography": "stations"}})
+        topo.combo.setCurrentIndex(topo.apply_index)
+        assert topo.combo.currentData() != "apply" and len(dock.asked) == 2
+        dock.asked.pop()
     [plan] = dock.asked
     assert plan.header == "Topography “DEM”, as on A"
     assert [t.text for t in plan.targets] == ["B"]      # C has no choice: not listed
