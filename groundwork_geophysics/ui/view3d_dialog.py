@@ -33,8 +33,21 @@ SOUNDINGS_TIP = ("The soundings this profile's section shows, as resistivity col
 BOTH = "Boreholes and Soundings"
 BOTH_TIP = ("The boreholes and soundings this profile's section shows, at their map "
             "position")
-LOCAL_TIP = ("This profile has no real heights, so it has no place in 3D. Give it a "
-             "reference height in the section panel first.")
+LOCAL_TIP = ("This profile has no real heights, so it has no place in 3D. Choose an "
+             "elevation model in Groundwork › Context Layers…, or set Reference Height… in "
+             "the section panel.")
+#: under a list whose profiles without heights are left out (Show in 3D, Export)
+NO_HEIGHTS_LINE = ("{n} {profiles} no heights, so {they} cannot {what}: choose an elevation "
+                   "model in Groundwork › Context Layers…, or set Reference Height… in the "
+                   "section panel.")
+
+
+def no_heights_text(n: int, what: str) -> str:
+    """"14 profiles have no heights, so they cannot stand in 3D: …" ("" for none)."""
+    if n <= 0:
+        return ""
+    return NO_HEIGHTS_LINE.format(n=n, profiles="profile has" if n == 1 else "profiles have",
+                                  they="it" if n == 1 else "they", what=what)
 #: (representation, combo text, tooltip)
 LOOK_ITEMS = (
     ("section", "As in the Section",
@@ -181,6 +194,12 @@ class View3dDialog(QDialog):
             if profile.id in local:
                 top.setDisabled(True)
                 top.setToolTip(0, LOCAL_TIP)
+        # greyed rows say why in a line everyone sees, not only in a tooltip
+        n_local = sum(1 for p in store.profiles() if p.id in local)
+        self.local_note = QLabel(no_heights_text(n_local, "stand in 3D"))
+        self.local_note.setWordWrap(True)
+        self.local_note.setObjectName("local_note")
+        self.local_note.setVisible(n_local > 0)
         self.tree.itemChanged.connect(lambda *_: self._enable_looks())
         self.tree.itemChanged.connect(lambda *_: self._note_budget())
         self._enable_looks()
@@ -247,6 +266,7 @@ class View3dDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(intro)
         layout.addWidget(self.tree, 1)
+        layout.addWidget(self.local_note)
         layout.addWidget(self.budget_note)
         layout.addLayout(ticks)
         layout.addLayout(interp)

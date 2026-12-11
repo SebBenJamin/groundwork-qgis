@@ -87,8 +87,9 @@ def test_profiles_without_heights_say_how_many_pieces_stay_behind(site):
     assert provider.is_local(flat.id)
     notes = _gather(site).notes
     assert notes[0] == ("Profile Flat has no heights yet and is left out, with 2 "
-                        "interpretation pieces on it: its section is drawn in depth. Set a "
-                        "reference height to export it.")
+                        "interpretation pieces on it: its section is drawn in depth. Choose "
+                        "an elevation model in Groundwork › Context Layers…, or set Reference "
+                        "Height… in the section panel to export it.")
     # many such profiles: one note with the counts, not one per profile
     for k in range(6):
         store.save_profile(profile_from_polyline(f"F{k}", store.crs_authid,
@@ -96,8 +97,34 @@ def test_profiles_without_heights_say_how_many_pieces_stay_behind(site):
     provider.notify_changed()
     notes = [n for n in _gather(site).notes if "heights" in n]
     assert notes == ["7 profiles have no heights yet and are left out, with 2 interpretation "
-                     "pieces on them: their sections are drawn in depth. Set a reference "
-                     "height to export them (F0, F1, F2, F3, F4 and 2 more)."]
+                     "pieces on them: their sections are drawn in depth. Choose an elevation "
+                     "model in Groundwork › Context Layers…, or set Reference Height… in the "
+                     "section panel to export them (F0, F1, F2, F3, F4 and 2 more)."]
+    # said before the export runs, in the words Show in 3D… uses
+    from groundwork_geophysics.ui.export_dialog import before_notes
+    assert before_notes(store, provider) == [
+        "Radargrams are not part of this export (5 radargrams on 1 profile).",
+        "7 profiles have no heights, so they cannot be exported: choose an elevation model in "
+        "Groundwork › Context Layers…, or set Reference Height… in the section panel."]
+
+
+def test_the_export_dialog_says_before_exporting_what_it_leaves_out(site, tmp_path):
+    from groundwork_geophysics.ui.export_dialog import ExportDialog, before_notes
+    store, provider, *_ = site
+    assert before_notes(store, provider) == [
+        "Radargrams are not part of this export (5 radargrams on 1 profile)."]
+    (tmp_path / "p_slices").mkdir()
+    (tmp_path / "p_slices" / "slice_20-32ns.tif").write_bytes(b"")
+    notes = before_notes(store, provider)
+    assert notes == ["Radargrams and time slices are not part of this export (5 radargrams on 1 "
+                     "profile)."]
+    dialog = ExportDialog(tmp_path / "out", notes=notes)
+    assert dialog.notes.text() == notes[0] and not dialog.notes.isHidden()
+    # every text gets the height it needs at the dialog's width: none is clipped
+    for label in (dialog.notes, dialog.findChildren(type(dialog.notes))[0]):
+        assert label.minimumHeight() >= label.heightForWidth(600)
+    assert dialog.height() <= 580
+    dialog.deleteLater()
 
 
 def test_nothing_exportable_answers_without_reading_anything(site, monkeypatch, tmp_path):

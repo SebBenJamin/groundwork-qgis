@@ -169,6 +169,21 @@ def test_separate_channels_have_a_row_each(setup):
     dlg.deleteLater()
 
 
+def test_profiles_without_heights_are_counted_in_a_line_under_the_list(setup):
+    from groundwork_geophysics.ui.view3d_dialog import View3dDialog
+    from groundwork_geophysics.ui.view3d_layers import Choice
+    store, p, provider, _prj = setup
+    dlg = View3dDialog(store, Choice(), with_boreholes=set())
+    assert dlg.local_note.isHidden()
+    dlg.deleteLater()
+    dlg = View3dDialog(store, Choice(), local={p.id}, with_boreholes=set())
+    assert not dlg.local_note.isHidden()
+    assert dlg.local_note.text() == (
+        "1 profile has no heights, so it cannot stand in 3D: choose an elevation model in "
+        "Groundwork › Context Layers…, or set Reference Height… in the section panel.")
+    dlg.deleteLater()
+
+
 # -- the plugin ----------------------------------------------------------------------------
 def test_a_step_asks_for_the_3d_layers_later_not_at_once(qgis_app, fake_iface, tmp_path,
                                                          monkeypatch):

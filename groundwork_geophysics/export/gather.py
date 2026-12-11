@@ -19,11 +19,13 @@ from .scene import LINES, ON_VERTICES, POINTS, SURFACE, Element, Scene, Table, V
 PROFILES, STATIONS, MODELS = "Profiles", "Stations", "Models"
 SOUNDINGS, BOREHOLES, INTERPRETATION = "Soundings", "Boreholes", "Interpretation"
 NO_HEIGHTS = ("Profile {name} has no heights yet and is left out{pieces}: its section is "
-              "drawn in depth. Set a reference height to export it.")
+              "drawn in depth. Choose an elevation model in Groundwork › Context Layers…, or "
+              "set Reference Height… in the section panel to export it.")
 #: several profiles without heights are named in one note (the first ``NAMED`` by name)
 NO_HEIGHTS_MANY = ("{n} profiles have no heights yet and are left out{pieces}: their "
-                   "sections are drawn in depth. Set a reference height to export them "
-                   "({names}).")
+                   "sections are drawn in depth. Choose an elevation model in Groundwork › "
+                   "Context Layers…, or set Reference Height… in the section panel to export "
+                   "them ({names}).")
 NAMED = 5
 NOT_READ = "{name} could not be read and is left out: {error}"
 #: "7 radargrams on 1 profile and 2 seismic sections on 2 profiles are not exported"

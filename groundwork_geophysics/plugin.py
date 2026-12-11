@@ -633,7 +633,8 @@ class WorkbenchPlugin:
             return
         parent = self.iface.mainWindow()
         dialog = export_dialog.ExportDialog(
-            export_dialog.default_folder(QgsProject.instance(), self.store), parent)
+            export_dialog.default_folder(QgsProject.instance(), self.store), parent,
+            export_dialog.before_notes(self.store, self.provider))
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         result, message = export_dialog.run_export(self.store, self.provider,

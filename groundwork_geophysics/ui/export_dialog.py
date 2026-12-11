@@ -19,6 +19,8 @@ MENU_TEXT = "Export for Other Programs…"
 MENU_TIP = ("The profiles, models, soundings, boreholes and interpretation in 3D, as files "
             "for Leapfrog, CAD, ParaView, Python and spreadsheets")
 TITLE = "Export for Other Programs"
+#: px: the dialog's width, which its texts are wrapped to
+WIDTH = 640
 INTRO = ("The profiles, stations, models, soundings, boreholes and the interpretation of "
          "this project in 3D, as open files other programs read. Every model cell and "
          "every record is written as it is; a text file beside them says what is where.")
@@ -44,12 +46,58 @@ def scene_name(project: QgsProject, store) -> str:
     return project.title() or Path(project.fileName() or store.path).stem
 
 
+def _count(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def before_notes(store, provider) -> list[str]:
+    """What the export will leave out, said before it runs: the radargrams (and seismic
+    sections) and the time slices, which no export holds, with counts; and the profiles that
+    have no heights."""
+    from ..core.dataset_types import is_radar_kind, is_trace_kind
+    from ..export.gather import slices_note
+    from .view3d_dialog import no_heights_text
+    radar: dict = {}
+    seismic: dict = {}
+    for d in store.datasets():
+        if is_trace_kind(d.kind):
+            counts = radar if is_radar_kind(d.kind) else seismic
+            counts[d.profile_id] = counts.get(d.profile_id, 0) + 1
+    slices = bool(slices_note(store))
+    parts = []
+    for counts, one, many in ((radar, "radargram", "radargrams"),
+                              (seismic, "seismic section", "seismic sections")):
+        if counts:
+            parts.append(f"{_count(sum(counts.values()), one, many)} on "
+                         f"{_count(len(counts), 'profile', 'profiles')}")
+    out = []
+    what = [w for w, on in (("radargrams", radar), ("seismic sections", seismic),
+                            ("time slices", slices)) if on]
+    if what:
+        text = ", ".join(what[:-1]) + " and " + what[-1] if len(what) > 1 else what[0]
+        out.append(f"{text[:1].upper()}{text[1:]} are not part of this export"
+                   + (f" ({', '.join(parts)})." if parts else "."))
+    if provider is not None:
+        try:
+            n = sum(1 for p in store.profiles() if provider.is_local(p.id))
+        except Exception:                       # noqa: BLE001 - only a note
+            n = 0
+        if n:
+            out.append(no_heights_text(n, "be exported"))
+    return out
+
+
 class ExportDialog(QDialog):
-    def __init__(self, folder: Path, parent=None):
+    def __init__(self, folder: Path, parent=None, notes=()):
         super().__init__(parent)
         self.setWindowTitle(TITLE)
         intro = QLabel(INTRO)
         intro.setWordWrap(True)
+        #: what the export leaves out, said before it runs
+        self.notes = QLabel("\n".join(notes))
+        self.notes.setObjectName("export_notes")
+        self.notes.setWordWrap(True)
+        self.notes.setVisible(bool(notes))
         self.folder = QgsFileWidget()
         self.folder.setStorageMode(QgsFileWidget.StorageMode.GetDirectory)
         self.folder.setFilePath(str(folder))
@@ -76,9 +124,20 @@ class ExportDialog(QDialog):
         layout.addLayout(form)
         for box in self.checks.values():
             layout.addWidget(box)
+        layout.addWidget(self.notes)
         layout.addWidget(self.message)
         layout.addWidget(self.buttons)
-        self.resize(640, 0)
+        # the texts get the height they need at the dialog's width (a word-wrapped label
+        # asks for too little by itself and is clipped)
+        margins = layout.contentsMargins()
+        inner = WIDTH - margins.left() - margins.right()
+        for label in (intro, self.notes):
+            label.setMinimumHeight(label.heightForWidth(inner))
+        self.message.setText(NO_FORMAT)
+        self.message.setMinimumHeight(self.message.heightForWidth(inner))
+        screen = self.screen().availableGeometry()
+        self.resize(min(WIDTH, screen.width() - 80),
+                    min(self.sizeHint().height(), 580, screen.height() - 80))
         self._check()
 
     def target(self) -> Path | None:
