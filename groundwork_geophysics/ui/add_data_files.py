@@ -23,6 +23,9 @@ from ..readers.radar_info import ArrayPlace
 
 FILES_HINT = ("Format, columns and method are read from the first file and used for every "
               "file. Each file goes to the profile in its row.")
+#: the hint for radargrams, which have no columns
+FILES_HINT_RADAR = ("Format and method are taken from the first file and used for every file. "
+                    "Each file goes to the profile in its row.")
 CHOOSE_PROFILE = "Choose a profile…"
 NEW_PROFILE = "New profile from its coordinates"
 NEW_TIP = "A new profile through the file's own map coordinates, named after the file"
@@ -31,9 +34,9 @@ NEW_SWATH_TIP = ("A new profile along the middle channel of the swath, from its 
                  "file; the other channels of the swath are placed on it by their own "
                  "coordinates")
 READY = "Ready"
-COLUMNS = ("File", "Profile", "Beside line", "Read as cells of", "Time zero", "Status")
+COLUMNS = ("File", "Profile", "Beside the line (m)", "Read as cells of", "Time Zero", "Status")
 BESIDE_TIP = ("How far this antenna sits beside the line, in m: positive to the left of the "
-              "line's direction. Empty: not known, the radargram is taken to lie on the line")
+              "direction of travel. Empty: not known, the radargram is taken to lie on the line")
 BESIDE_PLACEHOLDER = "not known"
 MAX_TABLE_HEIGHT = 200
 
@@ -52,7 +55,7 @@ class FilesBox(QGroupBox):
         self._on_map = False
         self._places: dict[str, ArrayPlace] = {}
         self._typed: list[str] = []                 # the text each Beside line cell was given
-        hint = QLabel(FILES_HINT)
+        self.hint_label = hint = QLabel(FILES_HINT)
         hint.setWordWrap(True)
         self.summary_label = QLabel()
         self.summary_label.setObjectName("files_summary")
@@ -197,6 +200,27 @@ class FilesBox(QGroupBox):
         combo.setCurrentIndex(max(0, combo.findData(target)))
         combo.blockSignals(False)
 
+    def profiles(self) -> list[tuple[str, str]]:
+        """The (id, name) of the profiles offered in the rows."""
+        return list(self._profiles)
+
+    def set_profiles(self, profiles: list[tuple[str, str]]) -> None:
+        """The project's profiles changed (one made or deleted while the dialog is open): each
+        row offers them; a row's chosen profile stays while it exists, a row without one (or
+        whose profile is gone) takes the profile its name points to, as at the start."""
+        self._profiles = list(profiles)
+        ids = {pid for pid, _n in self._profiles}
+        for row, path in enumerate(self._paths):
+            combo = self._combo(row)
+            target = combo.currentData()
+            place = self._places.get(path)
+            if target is None or (target != self.NEW and target not in ids):
+                target = guess_profile(place.swath if place else Path(path).stem,
+                                       self._profiles)
+            self._fill_combo(combo, target, place)
+        self._fit()
+        self.changed.emit()
+
     def set_on_map(self, on_map: bool) -> None:
         """Map files may go to a new profile; files in distance along the line may not."""
         if on_map == self._on_map:
@@ -240,8 +264,10 @@ class FilesBox(QGroupBox):
         return self.table.item(row, self.STATUS).text()
 
     def show_time_zero(self, shown: bool) -> None:
-        """The "Time zero" column: for radargrams, each file's own."""
+        """The "Time zero" column: for radargrams, each file's own (and the hint without
+        columns: radargrams have none)."""
         self.table.setColumnHidden(self.TIME_ZERO, not shown)
+        self.hint_label.setText(FILES_HINT_RADAR if shown else FILES_HINT)
 
     def show_cells(self, shown: bool) -> None:
         """The "Read as cells of" column: for text tables only."""
@@ -273,7 +299,7 @@ class FilesBox(QGroupBox):
         edit = self._beside(row)
         if self._paths[row] in self._places and edit.text().strip() and \
                 self.offset(row) is None:
-            return "Beside line is not a number"
+            return "Beside the line is not a number"
         return ""
 
     def set_measured(self, row: int, value: float | None, tip: str = "") -> None:

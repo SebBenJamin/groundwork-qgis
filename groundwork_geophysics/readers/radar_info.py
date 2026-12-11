@@ -209,8 +209,12 @@ def named_after(path: Path, antenna: str) -> str:
 def partner(path: Path, suffix: str) -> Path | None:
     """The file beside ``path`` with the same name and the suffix ``suffix`` (any case);
     None when there is none."""
+    from .coordinate_files import listing
     stem, want = path.stem.lower(), suffix.lower()
     exact = path.with_suffix(suffix)
+    on_disk = listing(path.parent).get(exact.name.lower())   # its name as written on disk
+    if on_disk is not None and on_disk.is_file():
+        return on_disk
     if exact.is_file():
         return exact
     try:

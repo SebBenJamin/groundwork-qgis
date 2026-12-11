@@ -60,7 +60,7 @@ Choose several files in **Browse…** (Ctrl or Shift while clicking). The dialog
 - **Time zero** (radar files only): each file's own, from its header or estimated from its
   traces. The velocity in the dialog is used for all, and so is the
   [source of time zero](gpr.md#from-the-file-or-the-first-arrival).
-- **Beside line** (the channels of array radars only): how far each antenna sits beside the
+- **Beside the line (m)** (the channels of array radars only): how far each antenna sits beside the
   line. See [Array radar: swaths](gpr.md#array-radar-swaths), which also covers one
   coordinate file beside each radar file.
 - **Status** says whether the file is ready: a file with other columns than the first one, or

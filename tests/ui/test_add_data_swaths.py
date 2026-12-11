@@ -177,9 +177,11 @@ def test_without_coordinates_and_without_a_profile_a_line_is_needed(
     combo = box.table.cellWidget(0, 1)
     assert all("New profile" not in combo.itemText(i) for i in range(combo.count()))
     assert {box.status(r) for r in range(3)} == {
-        "Choose a profile; a line is needed, so make the profile first"}
-    assert box.summary_label.text() == (
-        "1 swath, 3 radargrams: all without a profile yet. 3 cannot be added yet.")
+        "No profile yet"}
+    assert "New Profile" in box.table.item(0, box.STATUS).toolTip()
+    # the project has no profile at all: the real blocker is said at once
+    assert box.summary_label.text().startswith("These files bring no coordinates, so each swath")
+    assert "Groundwork › New Profile…" in box.summary_label.text()
 
 
 def test_the_offset_can_be_typed_over_and_is_stored_in_cm(
@@ -198,7 +200,7 @@ def test_the_offset_can_be_typed_over_and_is_stored_in_cm(
     assert box.offset(0) == -0.24
     edit.setText("left")
     edit.editingFinished.emit()
-    assert box.status(0) == "Beside line is not a number"
+    assert box.status(0) == "Beside the line is not a number"
     edit.setText("0.24")
     edit.editingFinished.emit()
     dlg.accept()
@@ -220,7 +222,8 @@ def test_a_coordinate_file_beside_each_file_is_found_and_its_layout_applies_to_a
     assert "LA010034.dt.gps.sav" in rbox.rule_note.text()
     opts = rbox.coords.options_box.options()             # layout guessed on the first file
     assert (opts.delimiter, opts.header) == ("comma", False)
-    assert {s for _n, s in _rows(dlg)} == {"Complete the radargram settings first (above)"}
+    # the columns are proposed from the content (trace number counting 1, 2, 3 …)
+    assert {s for _n, s in _rows(dlg)} == {"Ready"}
     _by_coordinates(dlg)
     # one choice, six files ready, each with its own table
     assert [s for _n, s in _rows(dlg)] == ["Ready"] * 6, _rows(dlg)
@@ -239,7 +242,7 @@ def test_a_file_without_its_coordinate_file_is_left_out_and_the_rest_added(
     _hang(dlg)
     _by_coordinates(dlg)
     status = dict(_rows(dlg))
-    assert status["LA030034.dt"] == "No coordinate file LA030034.dt.gps.sav beside it"
+    assert status["LA030034.dt"] == "No coordinate file named LA030034.dt.gps.sav beside it"
     assert status["LA010034.dt"] == status["LA020034.dt"] == "Ready"
     dlg.accept()
     assert dlg.result() == 1, warnings_shown
@@ -389,9 +392,9 @@ def test_a_typed_rule_names_the_coordinate_files(
     _by_coordinates(dlg)
     assert {s for _n, s in _rows(dlg)} == {"Ready"}
     _type(dlg.radar_box.rule_edit, ".nothing")
-    assert {s for _n, s in _rows(dlg)} == {"No coordinate file LA010034.dt.nothing beside it",
-                                           "No coordinate file LA020034.dt.nothing beside it",
-                                           "No coordinate file LA030034.dt.nothing beside it"}
+    assert {s for _n, s in _rows(dlg)} == {"No coordinate file named LA010034.dt.nothing beside it",
+                                           "No coordinate file named LA020034.dt.nothing beside it",
+                                           "No coordinate file named LA030034.dt.nothing beside it"}
     _type(dlg.radar_box.rule_edit, "")
     assert {s for _n, s in _rows(dlg)} == {
         "Enter how the name of each file's coordinate file is made from the file's name."}
@@ -411,11 +414,11 @@ def test_impulseradar_channels_group_with_their_offset_and_a_note_about_the_side
     dlg = make_dialog(st, prj)
     dlg.set_files([p.with_suffix(".iprh") for p in paths])       # the header stands for the pair
     box = dlg.files_box
-    assert [n.lower() for n, _s in _rows(dlg)] == [
-        "site_001_a01.iprb", "site_001_a02.iprb", "site_002_a01.iprb", "site_002_a02.iprb"]
+    assert [n for n, _s in _rows(dlg)] == [                       # the names as on disk
+        "Site_001_A01.iprb", "Site_001_A02.iprb", "Site_002_A01.iprb", "Site_002_A02.iprb"]
     assert [box.offset(r) for r in range(4)] == [-0.04, 0.04, -0.04, 0.04]
     assert [t for _p, t in box.targets()] == [p1.id, p1.id, p2.id, p2.id]
-    assert "does not say which side is positive" in box.note_label.text()
+    assert "but not which side is positive" in box.note_label.text()
     _hang(dlg)
     dlg.accept()
     assert dlg.result() == 1, warnings_shown
@@ -434,6 +437,158 @@ def test_single_files_and_ordinary_radar_lines_are_not_swaths(
     assert box.table.isColumnHidden(box.BESIDE) and not box.summary_label.isVisible()
     assert [n for n, _s in _rows(dlg)] == ["line_a.dt", "line_b.dt"]
     assert box.table.isColumnHidden(box.CELLS)                  # cells are for text tables
+
+
+def test_the_rule_that_finds_tables_beside_most_files_wins_over_a_stray_file(
+        qgis_app, make_dialog, project_store, tmp_path):
+    st, prj = project_store
+    files = _swath_files(tmp_path, 34) + _swath_files(tmp_path, 35, y0=2100.0)
+    # beside the first file only: a copy of its table as .gps, and an NMEA log as <stem>.gps
+    first = Path(files[0])
+    (tmp_path / f"{first.name.lower()}.gps").write_text(
+        (tmp_path / f"{first.name}.gps.sav").read_text())
+    (tmp_path / f"{first.stem}.gps").write_text(
+        "$GPGGA,134410.40,4045.0191185,N,01429.6402890,E,4,17,1.9,19.957,M,47.345,M,0.4,0009*7E\n"
+        * 20)
+    dlg = make_dialog(st, prj)
+    dlg.set_files(files)
+    _hang(dlg)
+    dlg.radar_box.by_table.setChecked(True)
+    assert dlg.radar_box.rule() == ".gps.sav"
+
+
+def test_an_nmea_log_is_not_a_table_of_coordinates(tmp_path):
+    from groundwork_geophysics.readers import coordinate_files
+    log = tmp_path / "LA010001.gps"
+    log.write_text("$GPGGA,134410.40,4045.0191185,N,01429.6402890,E,4,17,1.9,19.957,M\n" * 5)
+    table = tmp_path / "LA010001.dt.gps.sav"
+    table.write_text(" 457284.68, 4511163.88, 19.95,0, 1, 0\n 457284.71, 4511163.90, 19.96,0, 2, 0\n")
+    named = tmp_path / "named.csv"
+    named.write_text("x;y;nr\n1,5;2,5;1\n")
+    assert not coordinate_files.holds_numbers(log)
+    assert coordinate_files.holds_numbers(table) and coordinate_files.holds_numbers(named)
+
+
+def test_the_summary_counts_the_files_with_and_without_a_coordinate_file(
+        qgis_app, make_dialog, project_store, tmp_path):
+    st, prj = project_store
+    files = _swath_files(tmp_path, 34)
+    (tmp_path / "LA030034.dt.gps.sav").unlink()
+    dlg = make_dialog(st, prj)
+    dlg.set_files(files)
+    _hang(dlg)
+    _by_coordinates(dlg)
+    assert dlg.files_box.summary_label.text() == (
+        "1 swath, 3 radargrams: 2 with a coordinate file, 1 without; 1 new profile from the "
+        "coordinate files. 1 cannot be added yet.")
+
+
+def test_files_left_out_are_grouped_by_a_reason_without_their_names():
+    from groundwork_geophysics.ui.add_data_dialog import (left_out_lines, left_out_reason,
+                                                          left_out_sentence)
+    paths = [f"LA{c:02d}{s:04d}.DT" for s in range(1, 41) for c in range(1, 8)]
+    statuses = [f"No coordinate file named {p}.gps beside it" for p in paths]
+    reasons = [left_out_reason(s, p) for s, p in zip(statuses, paths)]
+    assert set(reasons) == {"No coordinate file named <file>.gps beside it"}
+    left = [f"{p} ({s})" for p, s in zip(paths, statuses)]
+    assert left_out_lines(left, reasons) == [
+        "280 files: no coordinate file named <file>.gps beside them"]
+    many = [f"Reason {i}" for i in range(9)] * 2
+    lines = left_out_lines(many, many)
+    assert len(lines) == 6 and lines[-1] == "and 4 more reasons"
+    assert lines[0] == "2 files: reason 0"
+    # one line for the message bar; the names keep their case
+    assert left_out_sentence(left, reasons) == (
+        "280 files: no coordinate file named <file>.gps beside them")
+    assert left_out_sentence(left[:2], reasons[:2]) == ", ".join(left[:2])
+
+
+def test_the_columns_of_a_coordinate_file_are_proposed_from_its_content_and_previewed(
+        qgis_app, make_dialog, project_store, tmp_path):
+    st, prj = project_store
+    dlg = make_dialog(st, prj)
+    dlg.set_files(_swath_files(tmp_path, 34))
+    _hang(dlg)
+    rbox = dlg.radar_box
+    rbox.by_table.setChecked(True)
+    dlg._refresh()
+    picked = {role: c.currentData() for role, c in rbox.coords.combos().items()}
+    assert picked == {"number": 4, "easting": 0, "northing": 1}
+    assert "proposed from the file's content" in rbox.coords.note.text()
+    preview = dlg.preview_table
+    assert dlg._preview_group.isVisible()
+    assert preview.horizontalHeaderItem(4).text() == "Column 5\nTrace number"
+    assert preview.horizontalHeaderItem(2).text() == "Column 3"
+    # the user's choice is theirs: the note goes
+    rbox.coords.northing_combo.setCurrentIndex(rbox.coords.northing_combo.findData(2))
+    assert "proposed" not in rbox.coords.note.text()
+
+
+def test_columns_are_not_proposed_when_the_content_is_not_clear(tmp_path):
+    from groundwork_geophysics.readers.texttable import TableOptions, read_table
+    from groundwork_geophysics.ui.trace_fields import content_columns
+    path = tmp_path / "t.csv"
+    path.write_text("".join(f"{1000 + i}, {2000 + i}, {3000 + i}, {i + 1}\n" for i in range(5)))
+    table = read_table(path, TableOptions(delimiter="comma", header=False))
+    assert content_columns(table, 5) is None        # two pairs of coordinates: no guess
+    path.write_text("".join(f"{1000 + i}, {2000 + i}, 5, {i + 1}\n" for i in range(5)))
+    table = read_table(path, TableOptions(delimiter="comma", header=False))
+    assert content_columns(table, 5) == {"number": 3, "easting": 0, "northing": 1}
+    assert content_columns(table, 6) is None        # does not count to the file's traces
+
+
+def test_a_profile_made_while_the_dialog_is_open_is_offered_at_once(
+        qgis_app, fake_iface, project_store, tmp_path):
+    from groundwork_geophysics.ui.add_data_dialog import AddDataDialog
+
+    class Provider:
+        on_change: list = []
+
+        def notify_changed(self):
+            for callback in list(self.on_change):
+                callback()
+    st, prj = project_store
+    provider = Provider()
+    provider.on_change = []
+    dlg = AddDataDialog(fake_iface, st, None, provider=provider, project=prj)
+    try:
+        dlg.set_files(_swath_files(tmp_path, 34, coordinates=False))
+        _hang(dlg)
+        dlg.radar_box.by_spacing.setChecked(True)
+        _type(dlg.radar_box.spacing_edit, "0,1")
+        assert [t for _p, t in dlg.files_box.targets()] == [None] * 3
+        p = _profile(st, "LA0034")                   # New Profile… beside the dialog
+        provider.notify_changed()
+        assert [t for _p, t in dlg.files_box.targets()] == [p.id] * 3
+        assert {dlg.files_box.status(r) for r in range(3)} == {"Ready"}
+    finally:
+        dlg.reject()
+    assert dlg._profiles_changed not in provider.on_change
+
+
+def test_adding_many_files_can_be_cancelled_before_the_next_file(
+        qgis_app, make_dialog, project_store, tmp_path, monkeypatch, warnings_shown):
+    from qgis.PyQt.QtWidgets import QProgressDialog
+    st, prj = project_store
+    p = _profile(st, "LA0034")
+    files = _swath_files(tmp_path, 34, channels=(1, 2, 3, 4, 5, 6), coordinates=False,
+                         stated={c: 0.0 for c in range(1, 7)})
+    dlg = make_dialog(st, prj)
+    dlg.set_files(files)
+    _add_to(dlg, p, 6)
+    dlg.radar_box.by_spacing.setChecked(True)
+    _type(dlg.radar_box.spacing_edit, "0,1")
+    asked = []
+
+    def cancelled(self):
+        asked.append(self.labelText())
+        return len(asked) > 2                       # Cancel pressed while file 2 is added
+    monkeypatch.setattr(QProgressDialog, "wasCanceled", cancelled)
+    dlg.accept()
+    assert asked[:2] == ["Adding file 1 of 6…", "Adding file 2 of 6…"]
+    assert sorted(d.name for d in st.datasets(p.id)) == ["LA010034", "LA020034"]
+    assert dlg.result() == 1
+    assert "Stopped: 2 of 6 files added, 4 not added" in dlg.last_warning
 
 
 from pathlib import Path  # noqa: E402  (used by the tests above)

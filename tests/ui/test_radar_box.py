@@ -254,7 +254,8 @@ def test_the_time_zero_tooltip_says_what_is_not_drawn(box):
 def test_the_offset_beside_the_line_is_zero_and_not_stored_until_set(box):
     box.set_info(info())
     spin = box.offset_spin
-    assert spin.value() == 0.0 and spin.suffix() == " m" and spin.decimals() == 2
+    assert spin.value() == 0.0 and spin.decimals() == 2
+    assert box._rows["offset"][0].text() == "Beside the line (m)"        # the unit on the label
     assert "array" in spin.toolTip() and "left" in spin.toolTip()
     assert spin.isVisibleTo(box)
     assert "lateral_offset" not in box.options()

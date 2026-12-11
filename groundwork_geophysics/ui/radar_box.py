@@ -51,6 +51,8 @@ SOURCE_TIP = ("Where time zero is taken from: the value the file states (the ins
               "the survey software's), or the first arrival measured in the traces (the first "
               "break of the direct wave). A number typed in the field is your own.")
 SOURCE_ALL_FILES = "Applies to all files chosen: each file gets its own value."
+#: under the field when several files are added: the number is the first file's
+EACH_FILE = "The first file's value: each file gets its own (Time Zero in the Files table)."
 NO_FILE_VALUE = "The file states no time zero"
 NOT_MEASURED = "The first arrival is measured once the file is read"
 NOT_MEASURABLE = "The first arrival cannot be measured: the file is not found"
@@ -109,9 +111,13 @@ SAME_POINTS = "From and To must be two different points."
 VELOCITY_TIP = ("Radar velocity in the ground, in m/ns (0.1 m/ns is common in dry sand); "
                 "Groundwork assumes none")
 DIELECTRIC_TIP = "Relative dielectric constant: the velocity is 0.2998 m/ns divided by its root"
-OFFSET_TIP = ("For the channels of an array: how far this antenna ran beside the line; positive "
-              "to the left of the line's direction. Used for time slices; the radargram is "
-              "drawn the same")
+OFFSET_TIP = ("For the channels of an array: how far this antenna ran beside the line, in m; "
+              "positive to the left of the direction of travel. Used for time slices; the "
+              "radargram is drawn the same")
+#: beside the offset of a channel placed by its own coordinates (Dataset Info): not typed
+MEASURED_NOTE = "Measured from the file's coordinates"
+MEASURED_TIP = ("This channel is placed by its own coordinates: its distance beside the line is "
+                "measured from them (the usual one over its traces) and cannot be typed")
 #: m: the largest distance beside the line that can be entered
 MAX_OFFSET = 1000.0
 TIME_ZERO_TIP = "Samples before time zero are above the ground and are not drawn."
@@ -278,7 +284,11 @@ class RadarBox(QGroupBox):
         self.offset_spin.setDecimals(2)
         self.offset_spin.setRange(-MAX_OFFSET, MAX_OFFSET)
         self.offset_spin.setSingleStep(0.01)
-        self.offset_spin.setSuffix(" m")
+        self.offset_spin.setAccessibleName("Beside the line (m)")
+        #: beside the spin box when the offset is measured, not typed (Dataset Info)
+        self.offset_note = QLabel()
+        self.offset_note.setObjectName("offset_note")
+        self.offset_note.hide()
         self.offset_spin.setClearValue(0.0)
         self.offset_spin.setToolTip(OFFSET_TIP)
         self.offset_spin.valueChanged.connect(self._edited)
@@ -327,7 +337,7 @@ class RadarBox(QGroupBox):
                 ("zero", "Time zero is", row(self.zero_combo)),
                 ("datum", "Height of time zero (m)", row(self.datum_edit)),
                 ("smoothing", "Smooth the ground over (m)", row(self.smoothing_edit)),
-                ("offset", "Antenna beside the line", row(self.offset_spin)),
+                ("offset", "Beside the line (m)", row(self.offset_spin, self.offset_note)),
                 ("position", "Traces are placed by",
                  row(self.by_file, self.by_spacing, self.by_table, self.by_gps)),
                 ("position_note", "", self.position_note),
@@ -461,6 +471,21 @@ class RadarBox(QGroupBox):
         self.all_channels_check.setText(ALL_CHANNELS.format(n=self._channels))
         self._sync()
 
+    def set_offset_measured(self, measured: bool) -> None:
+        """The distance beside the line is measured from the file's own coordinates (a
+        channel placed by them): shown, not typed, with a note saying so. Silent."""
+        self.offset_spin.setReadOnly(measured)
+        self.offset_spin.setButtonSymbols(
+            QgsDoubleSpinBox.ButtonSymbols.NoButtons if measured
+            else QgsDoubleSpinBox.ButtonSymbols.UpDownArrows)
+        self.offset_spin.setShowClearButton(not measured)
+        self.offset_spin.setToolTip(MEASURED_TIP if measured else OFFSET_TIP)
+        self.offset_note.setText(MEASURED_NOTE if measured else "")
+        self.offset_note.setVisible(measured)
+
+    def offset_measured(self) -> bool:
+        return self.offset_spin.isReadOnly()
+
     def all_channels(self) -> str | None:
         """The source ("file" or "first_arrival") to take for every channel of the swath,
         None when that is not asked for."""
@@ -564,6 +589,7 @@ class RadarBox(QGroupBox):
         beside the line is each file's own (in the files table), not this box's. Silent."""
         if (several, array) != (self._several, self._array):
             self._several, self._array = several, array
+            self.time_zero_edit.setPlaceholderText("ns, the first file's" if several else "ns")
             self._sync()
 
     def rule(self) -> str:
@@ -923,9 +949,11 @@ class RadarBox(QGroupBox):
         value shown is the file's or was estimated."""
         differs = difference_text(self.info.time_zero if self.info is not None else None,
                                   self._first_arrival, self.velocity())
+        each = EACH_FILE if self._several and not self.vertical_only else ""
         if differs or self.vertical_only or not self.time_zero_edit.text().strip():
-            return differs
-        return {"file": FROM_FILE, "estimate": ESTIMATED}.get(self._time_zero_from, "")
+            return f"{each} {differs}".strip()
+        how = {"file": FROM_FILE, "estimate": ESTIMATED}.get(self._time_zero_from, "")
+        return f"{each} {how[:1].upper()}{how[1:]}{'.' if how else ''}".strip() if each else how
 
     def _span_edited(self) -> None:
         if self._busy:

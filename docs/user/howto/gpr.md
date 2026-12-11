@@ -281,13 +281,18 @@ from the coordinate files*.
   do not want.
 - **Profile.** Every channel of a swath proposes the same profile: an existing one whose name
   matches the swath, else a new one named after the swath. You can change any row.
-- **Beside line** is how far that antenna sits beside the profile's line, in m, **positive to
-  the left of the line's direction**. It starts from the file's header. IDS GeoRadar states
-  the side; ImpulseRadar's header gives the position (`CH_X_OFFSET`) but not which side is
-  positive, so Groundwork takes it as left, says so above the table, and you check it against
-  a known feature and change the sign if needed. Type over it as you like; an empty cell
-  means the file does not say, and the radargram is taken to lie on the line. The offset
-  changes only the [time slices](#time-slices); the radargram is drawn the same.
+- **Beside the line (m)** is how far that antenna sits beside the profile's line, in m,
+  **positive to the left of the direction of travel**. It starts from the file's header. IDS
+  GeoRadar states the side; ImpulseRadar's header gives the position (`CH_X_OFFSET`) but not
+  which side is positive, so Groundwork takes it as left, says so above the table, and you
+  check it against a known feature and change the sign if needed. Type over it as you like;
+  an empty cell means the file does not say, and the radargram is taken to lie on the line.
+  The offset changes only the [time slices](#time-slices); the radargram is drawn the same.
+- **Time zero.** The **Time zero (ns)** field above shows the first file's value; the line
+  under it says so. Every file gets its own, shown in the table's **Time Zero** column.
+- **Adding.** With five files or more, **Add** shows *Adding file 37 of 98…* with **Cancel**.
+  Cancel stops before the next file: the files added so far stay (each one whole), and the
+  message bar says how many were added and how many not.
 
 ### With coordinate files
 
@@ -297,17 +302,28 @@ trace (for IDS GeoRadar files `LA040034.dt.gps.sav`). Under **Traces are placed 
 
 1. **Each file's coordinate file** shows how the file's name is made: what is added to the end
    of the radar file's name (`.gps.sav`), or, with `{stem}`, what replaces its suffix
-   (`{stem}.csv`). Groundwork looks for it in the first file's folder and fills it in; change
-   it if it is wrong. The line below shows what it gives for the first file.
+   (`{stem}.csv`). Groundwork fills in the rule that finds a table of numbers beside the most
+   of the files chosen; a file that is no such table, such as a log of NMEA sentences
+   (`$GPGGA,…`) beside one file, does not count. Change it if it is wrong. The line below
+   shows what it gives for the first file.
 2. Layout, trace number, easting and northing are chosen **once, on the first file**, and apply
-   to every file. A comma list without column names is read as data, not as names.
+   to every file. A comma list without column names is read as data, not as names. The
+   **Preview** at the bottom of the dialog shows the first rows of that file, the columns
+   numbered and each chosen column named in its header. When the content makes the columns
+   clear (one column counts the traces 1, 2, 3 … up to the file's number of traces, and the
+   one pair of columns before it holds map coordinates in metres), Groundwork proposes them
+   and says so under the choices: check them in the preview. Otherwise they stay on
+   **Choose…**.
 3. A file whose coordinate file is missing says so in its **Status** and is left out when you
-   press **Add**; the others are added.
+   press **Add**; the others are added. The line above the table counts them, such as *14
+   swaths, 98 radargrams: 95 with a coordinate file, 3 without*, and the question before
+   adding groups the files left out by reason (*3 files: no coordinate file named
+   &lt;file&gt;.gps beside them*).
 
 With coordinates the Profile cell proposes **New profile: *swath***. The new profile runs
 along the track of the swath's **middle channel** (the one whose offset lies in the middle of
 the swath's; with no offsets, the middle channel number), thinned to within 5 mm. Every channel
-is placed by its **own** coordinates, projected onto that line, and its **Beside line** is
+is placed by its **own** coordinates, projected onto that line, and its **Beside the line (m)** is
 measured from them: the distance of its positions from the line (the usual one over the
 channel's traces), to the centimetre. A measured offset is shown and cannot be typed over; if the file's header states another one by
 more than 5 cm, the row's tooltip says so and the measured one is used.
@@ -322,7 +338,7 @@ file, and no coordinate file is needed. Under **Traces are placed by**, choose *
 the file (GPS)**; it is offered only when the files have them (a note under the choices says
 so). The positions are WGS84 and are turned into the project's CRS. Everything else is as with
 coordinate files: **New profile: *swath*** along the track of the middle combination, each file
-placed by its own positions, **Beside line** measured from them. A file without GPS says so
+placed by its own positions, **Beside the line (m)** measured from them. A file without GPS says so
 in its **Status**. Traces without a fix are placed between the fixes by trace number, and the
 file's notes in Dataset Info say how many. The positions stay in the file: a packaged project
 reads them again without the dialog.
@@ -349,9 +365,11 @@ GPS positions (correlation 0.9998).
 ### Without coordinates
 
 Without coordinate files there is no line to make a profile from, and Groundwork invents no
-positions: **New profile** is not offered and the **Status** says so. Make the profiles first
-(**Groundwork → New Profile…**), then choose the files; the channels of each swath go to the
-profile their name points to, with the header's offsets in **Beside line**.
+positions: **New profile** is not offered and the **Status** says *No profile yet*. When the
+project has no profile at all, the line above the table says so at once. Make the profiles
+(**Groundwork → New Profile…**) while Add Data stays open: the files you chose stay, and each
+new profile is offered in the rows at once; the channels of each swath go to the profile
+their name points to, with the header's offsets in **Beside the line (m)**.
 
 ### Stepping through the channels
 
@@ -490,10 +508,11 @@ show the old state. Groundwork says so where it asks or reports the change; run
 1. Add the radargrams to their profiles, each with its **time zero**. The time window is
    counted from each radargram's own time zero, so a wrong one puts that radargram at another
    depth than its neighbours.
-2. For the channels of an array: put the channels of one pass on one profile with their
+2. For the channels of an array: put the channels of one swath on one profile with their
    offsets beside the line ([Array radar: swaths](#array-radar-swaths) does this for many files
-   at once), or type for each how far its antenna ran beside the line, under **Antenna beside
-   the line** in Add Data or in [Dataset info](dataset-info.md). Positive is to the left of the line's direction: with
+   at once), or type for each how far its antenna ran beside the line, under **Beside the
+   line (m)** in Add Data or in [Dataset info](dataset-info.md). Positive is to the left of
+   the direction of travel: with
    the profile along the middle antenna and antennas 12 cm apart, the neighbours are 0.12 m
    and −0.12 m, the next ones 0.24 m and −0.24 m. The radargram is drawn the same in its
    section; only the slice uses the number.

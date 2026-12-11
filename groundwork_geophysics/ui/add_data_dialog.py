@@ -8,6 +8,7 @@ or the column assignment changes, never while the user types. No exception leave
 what goes wrong is shown in the preview."""
 from __future__ import annotations
 
+import contextlib
 import functools
 import os
 import json
@@ -19,11 +20,13 @@ import numpy as np
 from qgis.core import (Qgis, QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsCsException,
                        QgsPointXY, QgsProject, QgsSettings)
 from qgis.PyQt.QtCore import Qt
+from qgis.PyQt.QtGui import QCursor
 from qgis.gui import QgsDoubleSpinBox
-from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-                                 QFormLayout,
+from qgis.PyQt.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+                                 QFileDialog, QFormLayout,
                                  QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-                                 QPushButton, QRadioButton, QScrollArea, QVBoxLayout, QWidget)
+                                 QProgressDialog, QPushButton, QRadioButton, QScrollArea,
+                                 QVBoxLayout, QWidget)
 
 from .help import add_help_button
 from .add_data_files import READY, FilesBox
@@ -144,12 +147,25 @@ ERT_IP_TABLE = ("A table brings in one value column at a time: add it once as ER
 READINGS_METHOD_TIP = "Measured ERT data: the method is ERT"
 ERROR_STYLE = "color: #b00020;"
 NO_RULE = "Enter how the name of each file's coordinate file is made from the file's name."
-NO_COORDINATE_FILE = "No coordinate file {name} beside it"
+NO_COORDINATE_FILE = "No coordinate file named {name} beside it"
+#: several files: from this many on, Add shows its progress and can be cancelled
+PROGRESS_FROM = 5
+ADDING = "Adding file {k} of {n}…"
+STOPPED = "Stopped: {added} of {n} files added, {left} not added (Add them again to go on)."
 ALREADY_THERE = "Already on this profile"
 ALREADY_THERE_TIP = ("This file is already a dataset of the profile, so it is left out. To have it "
                      "there a second time, add it on its own.")
 ALL_THERE = "Nothing to add: every file is already on its profile."
-MAKE_PROFILE_FIRST = "Choose a profile; a line is needed, so make the profile first"
+MAKE_PROFILE_FIRST = "No profile yet"
+MAKE_PROFILE_TIP = ("Without coordinates there is no line to make a profile from: make the "
+                    "profile with Groundwork › New Profile…, then choose it here")
+NO_PROFILES_YET = ("These files bring no coordinates, so each swath needs a profile line to lie "
+                   "on, and the project has no profile yet. Make the profiles with Groundwork › "
+                   "New Profile…; the files you chose stay here.")
+NO_PROFILES_YET_TABLES = ("Each swath needs a profile line to lie on, and the project has no "
+                          "profile yet. Choose A coordinate file under Traces are placed by to "
+                          "make the profiles from the files' coordinates, or make them with "
+                          "Groundwork › New Profile…; the files you chose stay here.")
 SWATH_NO_LINE = "No line for the swath {swath}: {why}"
 STATED_DISAGREES = ("The file states {stated} m beside the line; its coordinates put it "
                     "{measured} m beside the line. The measured value is used.")
@@ -282,15 +298,51 @@ def describe(result: readers.ReaderResult, z_kind: str | None, sample: int = 0,
     return text + (f" (first {sample} rows)" if sample else "")
 
 
-def left_out_lines(left: list[str], statuses: list[str], most: int = 8) -> list[str]:
+def left_out_reason(status: str, path) -> str:
+    """The reason in a file's status without its own name, so that the files left out for
+    the same reason count together: "No coordinate file named LA010001.DT.gps beside it"
+    is "No coordinate file named <file>.gps beside it"."""
+    p = Path(path)
+    out = status
+    for part in (p.name, p.stem):
+        if part:
+            out = re.sub(re.escape(part), "<file>", out, flags=re.IGNORECASE)
+    return out
+
+
+def _reason_line(reason: str, n: int) -> str:
+    """"284 files: no coordinate file named <file>.gps beside them" (the case of the names
+    kept; only the first letter of the reason is lowered)."""
+    text = reason[:1].lower() + reason[1:]
+    if n != 1:
+        text = text.replace("beside it", "beside them")
+    return f"{_count(n, 'file')}: {text}"
+
+
+def left_out_lines(left: list[str], reasons: list[str], most: int = 8,
+                   lines: int = 5) -> list[str]:
     """The files left out, one line each ("name (why)"); more than ``most`` of them as one
-    line per reason with its count, so that the question stays readable."""
+    line per reason with its count (``reasons``: each file's, without its name,
+    ``left_out_reason``), the most frequent first, at most ``lines`` of them and "and N more
+    reasons", so that the question stays readable."""
     if len(left) <= most:
         return left
     counts: dict[str, int] = {}
-    for status in statuses:
-        counts[status] = counts.get(status, 0) + 1
-    return [f"{_count(n, 'file')}: {status.lower()}" for status, n in counts.items()]
+    for reason in reasons:
+        counts[reason] = counts.get(reason, 0) + 1
+    ranked = sorted(counts.items(), key=lambda kv: -kv[1])
+    out = [_reason_line(reason, n) for reason, n in ranked[:lines]]
+    if len(ranked) > lines:
+        out.append(f"and {_count(len(ranked) - lines, 'more reason')}")
+    return out
+
+
+def left_out_sentence(left: list[str], reasons: list[str]) -> str:
+    """The files left out in one line for the message bar: their names when they are few
+    (at most 3), else counted by reason (at most two reasons and "and N more reasons")."""
+    if len(left) <= 3:
+        return ", ".join(left)
+    return "; ".join(left_out_lines(left, reasons, most=0, lines=2))
 
 
 def unplaced_rows(provenance: dict) -> int:
@@ -371,6 +423,16 @@ def _guarded(method):
             self._show_error(plain_error(exc, self._path() or None, CHOOSE_OTHER,
                                          MISSING_FILE))
     return run
+
+
+@contextlib.contextmanager
+def wait_cursor():
+    """The wait cursor while something takes seconds (reading many files)."""
+    QApplication.setOverrideCursor(QCursor(Qt.CursorShape.WaitCursor))
+    try:
+        yield
+    finally:
+        QApplication.restoreOverrideCursor()
 
 
 def _label(name: str) -> QLabel:
@@ -567,6 +629,12 @@ class AddDataDialog(QDialog):
         self.radar_box.rule_changed.connect(self._rule_typed)
         self.placement.changed.connect(self._refresh)
         self.placement.zero_combo.activated.connect(self._zero_activated)
+        # a profile made or deleted while the dialog is open is offered at once
+        self._profiles_offered = [(p.id, p.name) for p in store.profiles()]
+        self._adding = False
+        listeners = getattr(provider, "on_change", None)
+        if isinstance(listeners, list):
+            listeners.append(self._profiles_changed)
         self._refresh()
         screen = self.screen().availableGeometry()
         self.resize(min(760, screen.width() - 40), min(580, screen.height() - 80))
@@ -753,6 +821,10 @@ class AddDataDialog(QDialog):
     def set_files(self, paths) -> None:
         """One file: the dialog as always. Several: the first file's settings for all, and a
         row per file saying which profile it goes to."""
+        with wait_cursor():                         # many files take seconds to look at
+            self._set_files(paths)
+
+    def _set_files(self, paths) -> None:
         paths = list(dict.fromkeys(radar_file(str(p)) for p in paths))   # a pair is one line
         places = {}
         if len(paths) > 1:
@@ -968,7 +1040,11 @@ class AddDataDialog(QDialog):
             return
         self._busy = True
         try:
-            self._update()
+            if self._files:                         # every file is looked at: seconds
+                with wait_cursor():
+                    self._update()
+            else:
+                self._update()
         finally:
             self._busy = False
             for label in (self.summary_label, self.missing_label, self.fit_label,
@@ -1019,6 +1095,7 @@ class AddDataDialog(QDialog):
             self.radar_box.set_several(bool(self._files), bool(self.files_box.places()))
             self._radar_headers()
             self._sync_rule()
+            self._coordinate_preview()
             problems = self.radar_box.read_problems()  # velocity, time zero only hang it
         self._sync_placement(not problems)
         self._sync_coarse(table and bool(self._path()) and not problems)
@@ -1164,10 +1241,11 @@ class AddDataDialog(QDialog):
 
     def _tables_beside(self, most: int = 5) -> bool:
         """Whether one of the first files chosen has a coordinate file beside it (a table
-        with a row per trace, named after the file)."""
+        of numbers named after the file)."""
         for path in self._files[:most]:
-            n = self._trace_count(path) if Path(path).is_file() else None
-            if isinstance(n, int) and coordinate_files.detect_rule(Path(path), n):
+            if any(coordinate_files.holds_numbers(table) for table in (
+                    coordinate_files.find(rule, path)
+                    for rule in coordinate_files.candidate_rules(path)) if table is not None):
                 return True
         return False
 
@@ -1384,7 +1462,9 @@ class AddDataDialog(QDialog):
         first = Path(self._path())
         if self._rule_for != str(first):
             self._rule_for = str(first)
-            found = coordinate_files.detect_rule(first, self._radar_info.n_traces)
+            # the rule that finds a table of numbers beside the most files chosen, not only
+            # beside the first (a stray log beside one file must not win)
+            found, _n = coordinate_files.best_rule(self._files)
             if found and not box.rule():
                 box.set_rule(found)
         rule = box.rule()
@@ -1399,6 +1479,22 @@ class AddDataDialog(QDialog):
             box.set_rule_state(f"{first.name}: {table.name}", True)
             if str(table) != box.coords.path_text():
                 box.set_positions_file(str(table))      # its layout is guessed, columns chosen
+
+    def _coordinate_preview(self) -> None:
+        """With "A coordinate file": the first rows of the (first file's) coordinate file in
+        the preview, the columns numbered and each chosen column named in its header, so
+        that the columns are picked seeing the numbers."""
+        coords = self.radar_box.coords
+        table = coords.preview if self.radar_box.position() == "table" else None
+        self._preview_group.setVisible(table is not None)
+        if table is None:
+            self._preview_group.setTitle("Preview")
+            return
+        numbered = TextTable([f"Column {i}" if n.lower() == f"column {i}" else
+                              f"Column {i}: {n}" for i, n in enumerate(table.names, 1)],
+                             table.cells, table.line_numbers, table.decimal_comma)
+        self._preview_group.setTitle(f"Preview of {Path(coords.path_text()).name}")
+        self.preview_table.show(numbered, coords.roles(), PREVIEW_ROWS)
 
     def _trace_count(self, path: str):
         """The number of traces of the radar file, or why it cannot be read."""
@@ -1536,7 +1632,10 @@ class AddDataDialog(QDialog):
             box.set_cells(row, "" if problem else self._cells_offer(path))
             if problem == ALREADY_THERE:
                 tip = ALREADY_THERE_TIP
-            box.set_status(row, problem or READY, tip if problem in ("", ALREADY_THERE) else "")
+            elif problem == MAKE_PROFILE_FIRST:
+                tip = MAKE_PROFILE_TIP
+            box.set_status(row, problem or READY,
+                           tip if problem in ("", ALREADY_THERE, MAKE_PROFILE_FIRST) else "")
             statuses.append(problem or READY)
             if self._is_radar():
                 box.set_time_zero(row, self._time_zero_text(path))
@@ -1559,9 +1658,22 @@ class AddDataDialog(QDialog):
         homeless = sum(1 for i in grouped if rows[i][1] is None)
         text = f"{_count(len(swaths), 'swath')}, {_count(len(grouped), 'radargram')}"
         parts = []
+        position = self.radar_box.position()
+        coords = ""
+        if position in ("table", "gps"):            # counted honestly, file by file
+            placed = {rows[i][0] for i in grouped if self._coordinates(rows[i][0])[0] is not None}
+            what = "GPS positions" if position == "gps" else "a coordinate file"
+            if len(placed) < len(grouped):          # said only when some have none
+                coords = f"{len(placed)} with {what}, {len(grouped) - len(placed)} without"
+            new = {places[rows[i][0]].group for i in grouped
+                   if rows[i][1] == FilesBox.NEW and rows[i][0] in placed}
+        elif homeless and not self.store.profiles():  # the real blocker, said at once
+            box.set_summary(NO_PROFILES_YET if not self._tables_beside() else
+                            NO_PROFILES_YET_TABLES)
+            box.set_note(" ".join(dict.fromkeys(p.note for p in places.values() if p.note)))
+            return
         if new:
-            source = "the files' GPS positions" if self.radar_box.position() == "gps" \
-                else "the coordinate files"
+            source = "the files' GPS positions" if position == "gps" else "the coordinate files"
             parts.append(f"{_count(len(new), 'new profile')} from {source}")
         if existing:
             parts.append(("all" if len(existing) == len(grouped) else str(len(existing)))
@@ -1569,8 +1681,8 @@ class AddDataDialog(QDialog):
         if homeless:
             parts.append(("all" if homeless == len(grouped) else str(homeless))
                          + " without a profile yet")
-        if parts:
-            text += ": " + ", ".join(parts)
+        if coords or parts:
+            text += ": " + "; ".join(t for t in (coords, ", ".join(parts)) if t)
         if len(rows) > len(grouped):
             text += f"; {_count(len(rows) - len(grouped), 'other file')}"
             if other_new:
@@ -1822,11 +1934,12 @@ class AddDataDialog(QDialog):
         box = self.files_box
         rows = box.targets()
         ready = [i for i in range(len(rows)) if box.status(i) == READY]
-        left = [f"{Path(rows[i][0]).name} ({box.status(i).lower()})"
-                for i in range(len(rows)) if i not in ready]
+        out = [i for i in range(len(rows)) if i not in ready]
+        left = [f"{Path(rows[i][0]).name} ({box.status(i)[:1].lower()}{box.status(i)[1:]})"
+                for i in out]
+        reasons = [left_out_reason(box.status(i), rows[i][0]) for i in out]
         there = sum(1 for i in range(len(rows)) if box.status(i) == ALREADY_THERE)
-        listed = left_out_lines(left, [box.status(i) for i in range(len(rows))
-                                       if i not in ready])
+        listed = left_out_lines(left, reasons)
         if not ready:
             self._error((ALL_THERE if there == len(rows) else "No file can be added yet:")
                         + "\n" + "\n".join(listed))
@@ -1840,9 +1953,54 @@ class AddDataDialog(QDialog):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
+        with wait_cursor():
+            added, failed, notes, stopped = self._add_files(rows, ready)
+        if stopped:
+            notes.insert(0, STOPPED.format(added=len(added), n=len(ready), left=stopped))
+        if not added:
+            if stopped:                             # nothing added: the dialog stays as it was
+                self._refresh()
+                return
+            self._error("\n".join(failed))
+            return
+        self.added = [(p, d) for p, d, _new in added]
+        self.created = any(new for *_pd, new in added)
+        self.profile, self.dataset = next(((p, d) for p, d, new in added if new),
+                                          self.added[0])
+        if left or failed or notes:
+            text = "" if stopped else f"{len(added)} of {len(rows)} files added."
+            if left:
+                text += " Left out: " + left_out_sentence(left, reasons) + "."
+            if failed:
+                text += " Not added: " + " ".join(failed)
+            self._warn(" ".join(t for t in [text.strip()] + notes if t))
+        if self._is_table():
+            QgsSettings().setValue(SETTINGS_KEY, json.dumps(
+                {"names": self._table.names, "table": self.table_options.options().to_dict(),
+                 "columns": self.columns_group.columns().to_dict()}))
+        elif self._is_segy():
+            _remember_segy(self._reader_options())
+        elif self._is_radar():
+            _remember_radar(self._reader_options())
+        super().accept()
+
+    def _add_files(self, rows: list, ready: list[int]) -> tuple:
+        """Add the ``ready`` rows one by one, with a progress dialog that can stop before
+        the next file: (added (profile, dataset, new), failed, notes, files not added after
+        a Cancel). A profile made for a swath none of whose files was added is taken away."""
+        box = self.files_box
         added, failed, notes = [], [], []
         made: dict[str, str] = {}                   # swath -> the profile made for it here
-        for i in ready:
+        progress = self._progress(len(ready))
+        stopped = 0                                 # files not added after a Cancel
+        for k, i in enumerate(ready):
+            if progress is not None:
+                progress.setValue(k)
+                progress.setLabelText(ADDING.format(k=k + 1, n=len(ready)))
+                QApplication.processEvents()
+                if progress.wasCanceled():          # before the next file: none half-added
+                    stopped = len(ready) - k
+                    break
             path, target = rows[i]
             place, offset, new_swath = box.place(i), None, False
             try:
@@ -1888,33 +2046,28 @@ class AddDataDialog(QDialog):
                 notes.append(f"{_rows_word(unplaced)} of {Path(path).name} "
                              f"{'has' if unplaced == 1 else 'have'} no map position (-9999) "
                              f"and {'was' if unplaced == 1 else 'were'} left out.")
+        if progress is not None:
+            progress.close()
+            progress.deleteLater()
         for swath, pid in made.items():             # a swath none of whose files was added
             if not any(p.id == pid for p, _d, _new in added):
                 self.store.delete_profile(pid)
                 refresh_layers(self.store, self.project)
-        if not added:
-            self._error("\n".join(failed))
-            return
-        self.added = [(p, d) for p, d, _new in added]
-        self.created = any(new for *_pd, new in added)
-        self.profile, self.dataset = next(((p, d) for p, d, new in added if new),
-                                          self.added[0])
-        if left or failed or notes:
-            text = f"{len(added)} of {len(rows)} files added."
-            if left:
-                text += " Left out: " + ", ".join(left) + "."
-            if failed:
-                text += " Not added: " + " ".join(failed)
-            self._warn(" ".join([text] + notes))
-        if self._is_table():
-            QgsSettings().setValue(SETTINGS_KEY, json.dumps(
-                {"names": self._table.names, "table": self.table_options.options().to_dict(),
-                 "columns": self.columns_group.columns().to_dict()}))
-        elif self._is_segy():
-            _remember_segy(self._reader_options())
-        elif self._is_radar():
-            _remember_radar(self._reader_options())
-        super().accept()
+        return added, failed, notes, stopped
+
+    def _progress(self, n: int):
+        """A progress dialog with Cancel for adding ``n`` files (None for fewer than
+        ``PROGRESS_FROM``: they are added at once)."""
+        if n < PROGRESS_FROM:
+            return None
+        progress = QProgressDialog(ADDING.format(k=1, n=n), "Cancel", 0, n, self)
+        progress.setWindowTitle(self.windowTitle())
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.show()
+        return progress
 
     def _fit_width(self) -> None:
         """Wide enough for the groups shown, so only the height scrolls."""
@@ -2137,6 +2290,13 @@ class AddDataDialog(QDialog):
 
     # -- saving ------------------------------------------------------------------------------
     def accept(self) -> None:
+        self._adding = True                         # the profiles it makes are its own
+        try:
+            self._accept()
+        finally:
+            self._adding = False
+
+    def _accept(self) -> None:
         if self._files:
             try:
                 self._accept_files()
@@ -2259,4 +2419,26 @@ class AddDataDialog(QDialog):
             self._install_task = None
         self.placement.cancel_pick()
         self.placement.clear_overlay()
+        listeners = getattr(self.provider, "on_change", None)
+        if listeners is not None and self._profiles_changed in listeners:
+            listeners.remove(self._profiles_changed)
         super().done(result)
+
+    def _profiles_changed(self) -> None:
+        """The project changed while the dialog is open: when a profile was made or deleted
+        (New Profile… beside it), the rows and the placement offer the profiles there are now,
+        and the files chosen stay."""
+        if self._adding:
+            return
+        try:
+            now = [(p.id, p.name) for p in self.store.profiles()]
+        except Exception:                           # noqa: BLE001 - a listener never raises
+            return
+        if now == self._profiles_offered:
+            return
+        self._profiles_offered = now
+        self.placement._fill_profiles()
+        if self._files:
+            self.files_box.set_profiles(now)        # emits changed: the rows are checked again
+        else:
+            self._refresh()

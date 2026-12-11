@@ -170,9 +170,9 @@ def inspect(path) -> RadarInfo:
 
 #: the end of an array file's name: "_A03" (the channel token), after the pass's name
 _CHANNEL_NAME = re.compile(r"^(.+?)[_\-. ][A-Za-z]{1,2}(\d{1,3})$")
-SIDE_NOTE = ("An ImpulseRadar header gives each antenna's CH_X_OFFSET but does not say which "
-             "side is positive; Groundwork takes positive as left of the direction of travel. "
-             "Check it against a known feature, or change the sign.")
+SIDE_NOTE = ("The ImpulseRadar files give each antenna's distance across the array but not "
+             "which side is positive. Groundwork takes positive as left of the direction of "
+             "travel: check it against a known feature.")
 
 
 def array_place(path) -> ArrayPlace | None:

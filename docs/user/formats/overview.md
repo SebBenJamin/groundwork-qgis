@@ -213,7 +213,7 @@ How a section is added, hung in depth and drawn is in
   recorded by time instead of by the wheel needs a trace spacing or a coordinate file.
 - Chosen together, the channels are listed swath by swath (the file's name without its
   channel, such as `_A03`) with each antenna's offset from the header's `CH_X_OFFSET` in
-  **Beside line**. The header does not say which side is positive: Groundwork takes it as
+  **Beside the line (m)**. The header does not say which side is positive: Groundwork takes it as
   left and says so in the dialog; check it against a known feature and change the sign if
   needed. See [Array radar: swaths](../howto/gpr.md#array-radar-swaths).
 - No velocity is in the file: you type it.

@@ -119,6 +119,64 @@ def guess_column(names: list[str], role: str, taken=()) -> int | None:
     return None
 
 
+#: what the column headers of the preview say a column is
+ROLE_WORDS = {"number": "Trace number", "easting": "Easting", "northing": "Northing"}
+PROPOSED = ("Columns proposed from the file's content (a column counts the traces 1, 2, 3 …; "
+            "the two before it hold map coordinates in metres): check them in the preview.")
+#: m: map coordinates in metres are at least this large in a projected CRS
+_MAP_METRES = 1000.0
+
+
+def _numbers(table, column: int, rows: int) -> list[float] | None:
+    """The first ``rows`` values of ``column`` as numbers, None when one is not a number."""
+    out = []
+    for cells in table.cells[:rows]:
+        if column >= len(cells):
+            return None
+        try:
+            out.append(float(parse(cells[column])))
+        except ValueError:
+            return None
+    return out
+
+
+def content_columns(table, n_traces: int | None, rows: int = 200) -> dict[str, int] | None:
+    """Trace number, easting and northing told from a table's content alone, or None when it
+    is not clear: the trace number is the one column that counts 1, 2, 3 … by one (and, when
+    the file's trace count ``n_traces`` is known, the table has that many rows); easting and
+    northing are the one pair of neighbouring columns before it whose values are all at least
+    1000 (metres of a projected CRS), at least one of them changing. Never a guess between two
+    candidates."""
+    if not table.cells:
+        return None
+    k = min(rows, len(table.cells))
+    width = max(len(c) for c in table.cells[:k])
+    values = {c: _numbers(table, c, k) for c in range(width)}
+    counting = [c for c, v in values.items()
+                if v is not None and v[0] == 1 and all(b - a == 1 for a, b in zip(v, v[1:]))]
+    if len(counting) != 1 or k < 2:
+        return None
+    number = counting[0]
+    if n_traces is not None:                    # counts on to the file's last trace
+        try:
+            last = float(parse(table.cells[-1][number]))
+        except (ValueError, IndexError):
+            return None
+        if table.n_rows != n_traces or last != float(n_traces):
+            return None
+
+    def mapped(c) -> bool:
+        v = values.get(c)
+        return v is not None and min(abs(x) for x in v) >= _MAP_METRES
+
+    def moves(c) -> bool:
+        return max(values[c]) > min(values[c]) or max(values[c + 1]) > min(values[c + 1])
+    pairs = [c for c in range(number - 1) if mapped(c) and mapped(c + 1) and moves(c)]
+    if len(pairs) != 1:
+        return None
+    return {"number": number, "easting": pairs[0], "northing": pairs[0] + 1}
+
+
 class CoordinateFile(QObject):
     """The coordinate-file rows of a trace box: the file, its layout, the trace number /
     easting / northing columns and a note how many of the section's traces it lists.
@@ -136,6 +194,8 @@ class CoordinateFile(QObject):
         self._busy = False
         self.names: list[str] = []
         self.error = ""
+        self.preview = None                         # the first rows of the file, as read
+        self.proposed = False                       # the columns were told from the content
         self._listed = None                         # (key, listed count or what is wrong)
         self.file = QgsFileWidget()
         self.file.setObjectName(f"{prefix}_table_file")
@@ -155,12 +215,17 @@ class CoordinateFile(QObject):
         combo = QComboBox()
         combo.setObjectName(name)
         combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        combo.currentIndexChanged.connect(lambda *_a: self._edited())
+        combo.currentIndexChanged.connect(lambda *_a: self._picked())
         return combo
 
     def combos(self) -> dict[str, QComboBox]:
         return {"number": self.number_combo, "easting": self.easting_combo,
                 "northing": self.northing_combo}
+
+    def _picked(self) -> None:
+        if not self._busy and not self._busy_owner():
+            self.proposed = False                   # the user's own choice from now on
+        self._edited()
 
     def _edited(self) -> None:
         if not self._busy and not self._busy_owner():
@@ -226,27 +291,52 @@ class CoordinateFile(QObject):
         self.error, self._listed = "", None
         path = self.path_text()
         names: list[str] = []
+        self.preview = None
         if path:
             try:
                 table = read_table(path, self.options_box.options(), max_rows=200)
                 names = [n for n in table.names]
+                self.preview = table
             except (OSError, ValueError) as exc:
                 self.error = f"{Path(path).name}: {exc}"
         same = keep and names == self.names
         self.names = names
         chosen = {role: c.currentData() for role, c in self.combos().items()}
         taken: list[int] = []
+        picks = {}
+        for role in self.combos():
+            picks[role] = chosen[role] if same else guess_column(names, role, taken)
+            if picks[role] is not None:
+                taken.append(picks[role])
+        if not same:
+            self.proposed = False
+        if not same and all(v is None for v in picks.values()) and self.preview is not None:
+            numbers = self._numbers()               # no names say it: the content may
+            try:
+                whole = read_table(path, self.options_box.options())
+                found = content_columns(whole, None if numbers is None else len(numbers))
+            except (OSError, ValueError):
+                found = None
+            if found:
+                picks, self.proposed = found, True
         for role, combo in self.combos().items():
             combo.blockSignals(True)
             combo.clear()
             combo.addItem("Choose…", None)
             for i, name in enumerate(names):
-                combo.addItem(name or f"Column {i + 1}", i)
-            pick = chosen[role] if same else guess_column(names, role, taken)
-            if pick is not None:
-                taken.append(pick)
-            combo.setCurrentIndex(max(0, combo.findData(pick)))
+                plain = not name or name.lower() == f"column {i + 1}"
+                combo.addItem(f"Column {i + 1}" if plain else name, i)
+            combo.setCurrentIndex(max(0, combo.findData(picks[role])))
             combo.blockSignals(False)
+
+    def roles(self) -> dict[int, str]:
+        """Column -> what it is chosen as ("Easting"), for the preview's headers."""
+        return {c.currentData(): ROLE_WORDS[role] for role, c in self.combos().items()
+                if c.currentData() is not None}
+
+    def proposal_note(self) -> str:
+        """``PROPOSED`` while the columns shown are the ones told from the content."""
+        return PROPOSED if self.proposed else ""
 
     # -- out -----------------------------------------------------------------------------------
     def options(self) -> dict:
@@ -311,5 +401,6 @@ class CoordinateFile(QObject):
         listed = self.listed_count()
         if not isinstance(listed, int) or n_traces is None:
             return listed if isinstance(listed, str) else ""
-        return ALL_LISTED.format(n=fmt_count(n_traces)) if listed >= n_traces else \
+        text = ALL_LISTED.format(n=fmt_count(n_traces)) if listed >= n_traces else \
             LISTED.format(k=fmt_count(listed), n=fmt_count(n_traces))
+        return f"{self.proposal_note()} {text}".strip()
