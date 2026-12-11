@@ -315,8 +315,10 @@ class ProfilePropertiesDialog(QDialog):
             target = Profile(old.id, name, line, old.crs_authid, dict(old.metadata))
             made = self._new_set(target, positions)
             if move:
+                from .time_slice_layers import slices_outdated
                 counts = self.store.profile_contents(old.id)
                 counts.update(self.store.line_cut_counts(old.id, line))
+                counts["slices"] = slices_outdated(self.store, self.project, old.id)
                 if not profile_actions.confirm_move(self, old.name, counts):
                     return False
                 beyond = counts.get("notes_beyond", 0)
@@ -343,8 +345,11 @@ class ProfilePropertiesDialog(QDialog):
             self._warn(str(exc))
         if done is not None:                    # a change of the line is always reported
             placed = done.get("stations", 0) + len(made.numbers)    # the new set's too
-            profile_actions.report_move(self, name, {**done, "stations": placed,
-                                                     "notes_beyond": beyond})
+            from .time_slice_layers import slices_outdated
+            profile_actions.report_move(self, name, {
+                **done, "stations": placed, "notes_beyond": beyond,
+                "channels": getattr(self, "remeasured", 0),
+                "slices": slices_outdated(self.store, self.project, self.profile_id)})
         return True
 
     def _after_move(self) -> None:

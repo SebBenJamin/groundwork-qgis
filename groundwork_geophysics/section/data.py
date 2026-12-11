@@ -1752,6 +1752,17 @@ class SectionDataProvider:
         self._drawn = ((self._epoch, key, tol), profile.id, snap)
         return snap
 
+    def forget_profile(self, profile_id: str) -> None:
+        """``profile_id`` was deleted: what the project keeps for it (the channel shown,
+        channels as separate layers, the drawing order of its layers) goes with it."""
+        dropped = self._channels.pop(profile_id, None) is not None
+        dropped = (profile_id in self._separate) or dropped
+        self._separate.discard(profile_id)
+        dropped = self._orders.pop(profile_id, None) is not None or dropped
+        self._groups.pop(profile_id, None)
+        if dropped:
+            self._told_style()
+
     def set_source(self, dataset_id: str, source_path: str, mtime: float, sha1: str) -> None:
         """Point ``dataset_id`` at its file where it lies now (Locate File…): the link and
         the file's fingerprint change, everything else of the dataset stays; its cached

@@ -1096,7 +1096,9 @@ class WorkbenchPlugin:
         if self.store is None or not pid:
             return
         name = self.store.profile(pid).name
+        from .ui.time_slice_layers import slices_outdated
         counts = self.store.profile_contents(pid)
+        counts["slices"] = slices_outdated(self.store, QgsProject.instance(), pid)
         if not profile_actions.confirm_delete(self.iface.mainWindow(), name, counts):
             return
         if self.dock is not None and self.dock.current_profile_id() == pid:
@@ -1108,6 +1110,7 @@ class WorkbenchPlugin:
             self.dock.interp.changed()               # rebuild the 3D and map layers
         if self.store.has_field_notes():
             after_change(self.store, self.provider, project)
+        self.provider.forget_profile(pid)            # its channel shown, its layer order
         self.provider.notify_changed()
         if self.dock is not None:
             self.dock._fill_combo()

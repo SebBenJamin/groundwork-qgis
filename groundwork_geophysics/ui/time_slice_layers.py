@@ -108,6 +108,23 @@ def slice_layers(project: QgsProject) -> dict[str, QgsRasterLayer]:
             if isinstance(layer, QgsRasterLayer) and layer.customProperty(_FLAG)}
 
 
+#: said where the plugin reports a change that the time slices made before do not show (a
+#: moved line, another distance beside the line, a removed radargram, a deleted profile):
+#: slices are never made anew or deleted by themselves
+SLICES_OLD = "Time slices made before show the old state: run Time Slices… again."
+
+
+def slices_outdated(store, project: QgsProject, profile_id: str) -> bool:
+    """Whether a change to ``profile_id`` or its radargrams leaves time slices showing the
+    old state: the profile has radargrams and the project has slice layers."""
+    from ..core.dataset_types import is_radar_kind
+    try:
+        return bool(slice_layers(project)) and any(
+            is_radar_kind(d.kind) for d in store.datasets(profile_id))
+    except Exception:                           # noqa: BLE001 - a note, never an error
+        return False
+
+
 def _group(project: QgsProject):
     top = plugin_group(project.layerTreeRoot())
     return top.findGroup(GROUP_NAME) or top.addGroup(GROUP_NAME)

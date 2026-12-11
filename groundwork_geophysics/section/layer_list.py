@@ -1184,7 +1184,27 @@ class LayerList(QWidget):
             self.provider.notify_changed()
         if dlg.result() and dlg.beside_changed:
             self.provider.channel_moved(dataset_id)
+            layer = self._layers.get(dataset_id)
+            if layer is not None and self._slices_outdated(layer.dataset.profile_id):
+                from ..ui.time_slice_layers import SLICES_OLD
+                self.say(f"“{layer_name(layer.dataset)}” runs at another distance beside "
+                         f"the line now. {SLICES_OLD}")
         dlg.deleteLater()
+
+    def _slices_outdated(self, profile_id: str) -> bool:
+        """Whether time slices made before will not show a change to this profile's
+        radargrams (``time_slice_layers.slices_outdated``)."""
+        from qgis.core import QgsProject
+
+        from ..ui.time_slice_layers import slices_outdated
+        return self.provider is not None and slices_outdated(
+            self.provider.store, QgsProject.instance(), profile_id)
+
+    def say(self, text: str) -> None:
+        """A line in QGIS's message bar (nothing without one, as in a bare test)."""
+        if self.message_bar is not None:
+            from ..ids import NAME
+            self.message_bar.pushInfo(NAME, text)
 
     def file_missing(self, dataset_id: str) -> bool:
         """Whether the layer is read from a file that is not found now."""
@@ -1240,6 +1260,9 @@ class LayerList(QWidget):
             return False
         stays = (FILL_STAYS if is_fill_kind(layer.dataset.kind) else
                  "The model file stays where it is; you can add it again with Add Data.")
+        if layer.traces is not None and self._slices_outdated(layer.dataset.profile_id):
+            from ..ui.time_slice_layers import SLICES_OLD
+            stays += "\n\n" + SLICES_OLD
         answer = QMessageBox.question(
             self, "Remove from profile",
             f"Remove “{layer_name(layer.dataset)}” from this profile?\n\n{stays}",
