@@ -25,7 +25,7 @@ MIN_NAME_WIDTH = 60             # a long name is cut (full name in the tooltip),
 #: the look summary, cut, keeps at least its colour swatch and this (the full look is in its
 #: tooltip): the layer name gets the room first
 MIN_SUMMARY_TEXT = "…"
-REMOVE_TEXT = "Remove from profile…"
+REMOVE_TEXT = "Remove from Profile…"
 LOCATE_TEXT = "Locate File…"
 LOCATE_TIP = ("The file of this layer is not found. Choose it where it is now: the display "
               "and the placement are kept.")
@@ -99,13 +99,28 @@ PREVIOUS_CHANNEL_ARROW = "Left"
 NEXT_CHANNEL_ARROW = "Right"
 PREVIOUS_CHANNEL_TIP = "Previous channel (Left arrow key, or Shift+Page Up)"
 NEXT_CHANNEL_TIP = "Next channel (Right arrow key, or Shift+Page Down)"
-FIRST_CHANNEL_TIP = "This is the first channel of this pass"
-LAST_CHANNEL_TIP = "This is the last channel of this pass"
+FIRST_CHANNEL_TIP = "This is the first channel of this swath"
+LAST_CHANNEL_TIP = "This is the last channel of this swath"
 #: the files state no channel numbers: the place among the channels from left to right
-CHANNEL_POSITION = "{i} of {n} · {offset} m"
+CHANNEL_POSITION = "{i} of {n} · {beside}"
 #: the files number the channels 1 to n / with a gap (a channel's file is not in the project)
-CHANNEL_NUMBER = "Channel {number} of {n} · {offset} m"
-CHANNEL_NUMBER_ALONE = "Channel {number} · {offset} m"
+CHANNEL_NUMBER = "Channel {number} of {n} · {beside}"
+CHANNEL_NUMBER_ALONE = "Channel {number} · {beside}"
+#: how far a channel ran beside the line, in running text (left of the direction of travel)
+BESIDE_LEFT = "{d} m left"
+BESIDE_RIGHT = "{d} m right"
+#: the remove entry and question of a channel of a swath (one radargram, not the swath)
+REMOVE_CHANNEL_TEXT = "Remove {channel} from Profile…"
+REMOVE_CHANNEL_ASK = ("Remove {channel_lower} ({name}) from {profile}? The other {others} "
+                      "{channels} stay. The file stays where it is; you can add it again with "
+                      "Add Data.")
+REMOVE_ASK = "Remove “{name}” from this profile?\n\n{stays}"
+#: one line under the section for the channels of a swath whose files are not found
+SWATH_MISSING = ("{n} of {total} channel files of {swath} {are} not found ({names}). "
+                 "Right-click the row and choose Locate File….")
+#: the section, when the channel shown has no file to draw from
+SHOWN_MISSING = ("The file of {channel} ({name}) is not found.\nRight-click its row and choose "
+                 "Locate File…, or step to another channel.")
 CHANNEL_STEP_TIP = ("Step through the channels with the arrows, the Left and Right arrow keys, "
                     "the mouse wheel over this row, or Shift+Page Up and Shift+Page Down. The "
                     "view and the display stay.")
@@ -266,6 +281,24 @@ def offset_text(offset: float) -> str:
     return ("+" if v > 0 else "") + QLocale().toString(v, "f", 2)
 
 
+def beside_text(offset: float) -> str:
+    """"0.24 m left", "0.36 m right" (of the direction of travel), "on the line": how far a
+    channel ran beside the line, to the centimetre, in the QGIS locale."""
+    from qgis.PyQt.QtCore import QLocale
+    v = round(float(offset), 2) + 0.0
+    if v == 0:
+        return CHANNEL_ON_LINE
+    return (BESIDE_LEFT if v > 0 else BESIDE_RIGHT).format(d=QLocale().toString(abs(v), "f", 2))
+
+
+def channel_title(group, dataset_id: str, name: str) -> str:
+    """"Channel 6 (LA060001)": a radargram of a swath as it is named to the user, the channel
+    first, its file's name after it; the name alone when the channel has no name of its own
+    (its number not known)."""
+    channel = channel_name(group, dataset_id)
+    return name if not channel or channel == name else f"{channel} ({name})"
+
+
 def located_text(found: int, differ: int, left: int) -> str:
     """What Locate File… did about the other missing files, in a sentence each ("" when
     there were none)."""
@@ -287,15 +320,15 @@ def located_text(found: int, differ: int, left: int) -> str:
 
 
 def channel_position_text(group) -> str:
-    """"Channel 4 of 7 · 0.00 m": which channel of its pass a group shows, by the number its
-    file states, and how far it ran beside the line; "Channel 4 · 0.00 m" when the numbers
-    have a gap, "4 of 7 · 0.00 m" (its place in the group) when the files state none or this
-    channel's number is not known."""
+    """"Channel 4 of 7 · 0.24 m left": which channel of its swath a group shows, by the number
+    its file states, and how far it ran beside the line (``beside_text``); "Channel 4 · on the
+    line" when the numbers have a gap, "4 of 7 · 0.12 m right" (its place in the group) when
+    the files state none or this channel's number is not known."""
     known = group.by_number and group.current.number >= 1
     text = (CHANNEL_POSITION if not known else CHANNEL_NUMBER if group.complete
             else CHANNEL_NUMBER_ALONE)
     return text.format(i=group.shown + 1, n=len(group.channels), number=group.current.number,
-                       offset=offset_text(group.current.offset))
+                       beside=beside_text(group.current.offset))
 
 
 def channel_name(group, dataset_id: str) -> str:
@@ -640,11 +673,18 @@ class _ChannelRow(_LayerRow):
         for widget in (self.previous_button, self.position, self.next_button):
             widget.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
             line.addWidget(widget)
-        self.missing = _ElidedLabel()               # takes the room left, never widens the row
+        # files not found: a warning sign whose tooltip says it all (a text would be cut in
+        # the narrow row); never widens the row
+        from qgis.core import QgsApplication
+        self.missing = QLabel()
+        self.missing.setObjectName("channels_missing")
+        size = self.fontMetrics().height()
+        self.missing.setPixmap(QgsApplication.getThemeIcon("/mIconWarning.svg").pixmap(
+            QSize(size, size)))
         self.missing.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self.missing.hide()
-        line.addWidget(self.missing, 1)
-        line.addStretch(0)
+        line.addWidget(self.missing)
+        line.addStretch(1)
         box.addLayout(line)
         self._stepper = line
         self.opacity.installEventFilter(self)   # the wheel steps over the whole row
@@ -671,9 +711,15 @@ class _ChannelRow(_LayerRow):
     def set_missing(self, n: int) -> None:
         """Say that the files of ``n`` of the swath's channels are not found (0: nothing)."""
         total = len(self._group.channels)
-        self.missing.set_full_text(CHANNELS_MISSING.format(n=n, total=total) if n else "")
-        self.missing.setToolTip(CHANNELS_MISSING_TIP.format(n=n, total=total) if n else "")
+        text = CHANNELS_MISSING.format(n=n, total=total) if n else ""
+        self.missing.setAccessibleName(text)
+        self.missing.setToolTip(f"{text}.\n{CHANNELS_MISSING_TIP.format(n=n, total=total)}"
+                                if n else "")
         self.missing.setVisible(bool(n))
+
+    def missing_text(self) -> str:
+        """"2 of 7 files not found" while some are, else "" (the sign's accessible name)."""
+        return self.missing.accessibleName() if not self.missing.isHidden() else ""
 
     def _sync_position(self) -> None:
         from dataclasses import replace as with_
@@ -747,6 +793,8 @@ class LayerList(QWidget):
     apply_all_requested = pyqtSignal(str)
     #: Fill Between Soundings pressed for the soundings of this point layer id
     fill_requested = pyqtSignal(str)
+    #: the row of channels shows another channel (or the rows were made again)
+    channel_shown = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -901,10 +949,34 @@ class LayerList(QWidget):
             row.handle.setVisible(len(self._rows) > 1)
         if CHANNELS_ROW in self._rows:
             self._rows[CHANNELS_ROW].set_missing(len(self.missing_channels()))
+        elif layers:
+            self._name_separate_channels(layers[0].dataset.profile_id)
+        self.channel_shown.emit()
         self._empty.setVisible(not keys)
         self._empty.setText(NO_DATASETS)
         self._fit_height()
         self._fit_width()
+
+    def _name_separate_channels(self, profile_id: str) -> None:
+        """Channels shown as separate layers: each row says which channel it is and where it
+        ran, "LA010001 · Channel 1 · 0.36 m right" (the row of channels says it under the
+        name)."""
+        channels_of = getattr(self.provider, "channels", None)
+        try:
+            group = channels_of(profile_id) if channels_of is not None else None
+        except Exception:                           # a name must never break the list
+            group = None
+        if group is None:
+            return
+        for channel in group.channels:
+            row = self._rows.get(channel.dataset_id)
+            layer = self._layers.get(channel.dataset_id)
+            if row is None or layer is None:
+                continue
+            parts = [layer_name(layer.dataset), channel_name(group, channel.dataset_id),
+                     beside_text(channel.offset)]
+            row.check.set_full_text(" · ".join(dict.fromkeys(p for p in parts if p)))
+            row.check.setToolTip(row.check.full_text())
 
     def set_fill_offers(self, offers: list[tuple[str, str]]) -> None:
         """(point layer id, "TEM soundings") of each set the open profile can fill between:
@@ -1116,10 +1188,49 @@ class LayerList(QWidget):
         row = self._rows.get(CHANNELS_ROW)
         if row is not None:
             row.update_from(self._layers[now.current.dataset_id], now)
+        self.channel_shown.emit()
 
     def has_channel_row(self) -> bool:
         """Whether the list shows the row of an array radar's channels."""
         return CHANNELS_ROW in self._rows
+
+    def channel_group(self):
+        """The channels the row of channels steps through (None without such a row)."""
+        return self._group if CHANNELS_ROW in self._rows else None
+
+    def missing_lines(self, swath: str) -> tuple[str, str]:
+        """(one line for the panel, its tooltip) about the channels of the row whose files
+        are not found: "2 of 7 channel files of LA0003 are not found (LA020003.DT,
+        LA050003.DT). Right-click …", the full paths in the tooltip; ("", "") when all are
+        found."""
+        import os
+        missing = self.missing_channels()
+        group = self.channel_group()
+        if not missing or group is None:
+            return "", ""
+        datasets = [self._layers[i].dataset for i in missing if i in self._layers]
+        names = [os.path.basename((d.source_path or d.name).replace("\\", "/"))
+                 for d in datasets]
+        shown = ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
+        text = SWATH_MISSING.format(n=len(missing), total=len(group.channels), swath=swath,
+                                    are="is" if len(missing) == 1 else "are", names=shown)
+        paths = []
+        for d in datasets:
+            try:
+                paths.append(str(self.provider.source_path(d)))
+            except Exception:                       # noqa: BLE001 - the name is enough then
+                paths.append(d.source_path or d.name)
+        return text, "Not found:\n" + "\n".join(paths)
+
+    def shown_missing_text(self) -> str:
+        """The text the section shows in place of the channel on screen when its file is not
+        found ("" when it is found, or without a row of channels)."""
+        group = self.channel_group()
+        if group is None or not self.file_missing(group.current.dataset_id):
+            return ""
+        current = group.current
+        return SHOWN_MISSING.format(channel=channel_name(group, current.dataset_id) or "the "
+                                    "channel", name=current.name)
 
     def step_channel(self, step: int) -> bool:
         """Show the channel ``step`` places on (negative: the previous ones) in the row of
@@ -1210,11 +1321,23 @@ class LayerList(QWidget):
         if len(self._rows) > 1:                     # one layer: there is no order to change
             self._add_moves(menu, dataset_id)
             menu.addSeparator()
-        self._add_apply_all(menu, dataset_id)
-        self._add_apply_others(menu, dataset_id)
+        # a radargram's look goes over by Apply to Other Profiles › Display…; the old entry
+        # stays where that submenu does not exist (models, fills)
+        if not self._add_apply_others(menu, dataset_id):
+            self._add_apply_all(menu, dataset_id)
         menu.addSeparator()
-        menu.addAction(REMOVE_TEXT).triggered.connect(lambda: self.remove_dataset(dataset_id))
+        channel = self._channel_of(dataset_id)
+        menu.addAction(REMOVE_CHANNEL_TEXT.format(channel=channel) if channel else
+                       REMOVE_TEXT).triggered.connect(lambda: self.remove_dataset(dataset_id))
         return menu
+
+    def _channel_of(self, dataset_id: str) -> str:
+        """"Channel 1": the channel of a swath ``dataset_id`` is, as its row names it; "" for
+        a dataset that is no channel of the open profile's swath."""
+        group = self._group
+        if group is None or dataset_id not in group.ids:
+            return ""
+        return channel_name(group, dataset_id)
 
     def _add_moves(self, menu: QMenu, dataset_id: str) -> None:
         """Move to Top, Move Up, Move Down, Move to Bottom (disabled where they do
@@ -1256,14 +1379,14 @@ class LayerList(QWidget):
         menu.setToolTipsVisible(True)
         action.triggered.connect(lambda: self.apply_all_requested.emit(dataset_id))
 
-    def _add_apply_others(self, menu: QMenu, dataset_id: str) -> None:
+    def _add_apply_others(self, menu: QMenu, dataset_id: str) -> bool:
         """Apply to Other Profiles, for a radargram: one of its settings (display, velocity,
         time zero source, the channel shown) for other profiles chosen in a list. An entry
-        that cannot be used is greyed and says why."""
+        that cannot be used is greyed and says why. False when the row has no such menu."""
         entries = self.apply_others.entries(dataset_id) if self.apply_others is not None \
             else []
         if not entries:
-            return
+            return False
         from .apply_others import MENU_TEXT
         sub = menu.addMenu(MENU_TEXT)
         sub.setToolTipsVisible(True)
@@ -1273,6 +1396,7 @@ class LayerList(QWidget):
             action.setToolTip(off or tip)
             action.triggered.connect(
                 lambda _=False, w=what: self.apply_others.start(w, dataset_id))
+        return True
 
     def install_library(self, name: str) -> None:
         """Install segyio… (a layer whose reader needs a library that is missing): ask, then
@@ -1431,14 +1555,27 @@ class LayerList(QWidget):
         layer = self._layers.get(dataset_id)
         if self.provider is None or layer is None:
             return False
-        stays = (FILL_STAYS if is_fill_kind(layer.dataset.kind) else
-                 "The model file stays where it is; you can add it again with Add Data.")
-        if layer.traces is not None and self._slices_outdated(layer.dataset.profile_id):
+        d = layer.dataset
+        from ..core.dataset_types import is_trace_kind
+        traces = layer.traces is not None or is_trace_kind(d.kind)
+        stays = (FILL_STAYS if is_fill_kind(d.kind) else
+                 "The file stays where it is; you can add it again with Add Data." if traces
+                 else "The model file stays where it is; you can add it again with Add Data.")
+        channel = self._channel_of(dataset_id)
+        if channel:                                 # one channel of a swath, not the swath
+            others = len(self._group.channels) - 1
+            profile = self.provider.store.profile(d.profile_id)
+            text = REMOVE_CHANNEL_ASK.format(
+                channel_lower=channel[:1].lower() + channel[1:], name=layer_name(d),
+                profile=profile.name if profile is not None else "this profile",
+                others=others, channels="channel" if others == 1 else "channels")
+        else:
+            text = REMOVE_ASK.format(name=layer_name(d), stays=stays)
+        if traces and self._slices_outdated(d.profile_id):
             from ..ui.time_slice_layers import SLICES_OLD
-            stays += "\n\n" + SLICES_OLD
+            text += "\n\n" + SLICES_OLD
         answer = QMessageBox.question(
-            self, "Remove from profile",
-            f"Remove “{layer_name(layer.dataset)}” from this profile?\n\n{stays}",
+            self, "Remove from Profile", text,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:

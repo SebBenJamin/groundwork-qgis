@@ -60,7 +60,7 @@ def test_row_menu_has_display(qgis_app, store_with_model):
     try:
         ll.set_layers(prov, [layer])
         texts = [a.text() for a in ll.row_menu(layer.dataset.id).actions()]
-        assert texts[0] == "Display…" and "Remove from profile…" in texts
+        assert texts[0] == "Display…" and "Remove from Profile…" in texts
         ll.set_display(layer.dataset.id, mode="contours")
         assert prov.style(layer.dataset.id).mode == "contours"
     finally:

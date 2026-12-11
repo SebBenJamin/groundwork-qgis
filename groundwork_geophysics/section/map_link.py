@@ -15,6 +15,8 @@ from qgis.PyQt.QtGui import QColor
 
 PICK_PX = 10        # click distance (pixels) that selects a profile line
 HOVER_PX = 30       # mouse distance (pixels) from the open profile that moves the guide
+#: a click with Pick Profile on Map that finds nothing
+NOTHING_NEAR = "No profile or channel within reach of the click: zoom in."
 BOREHOLE_PICK_PX = 6  # click distance (pixels) that opens a borehole of the open profile
 TRACK_WIDTH = 2     # pen width (pixels) of the shown channel's way on the map
 
@@ -168,7 +170,10 @@ class ProfilePickTool(QgsMapTool):
             self.dock.column_clicked(*hit)
             return
         target = self.target_at(event.mapPoint())
-        if target is None:
+        if target is None:                          # said, not silent: the user zooms in
+            say = getattr(getattr(self.dock, "layer_list", None), "say", None)
+            if say is not None:
+                say(NOTHING_NEAR)
             return
         profile_id, dataset_id = target
         if dataset_id is not None:                  # the channel first: one drawing

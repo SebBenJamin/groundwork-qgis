@@ -110,8 +110,10 @@ def _size_box(value: float | None, auto: float, tip: str) -> QgsDoubleSpinBox:
 def _swath_text(group) -> str:
     """A swath's row: the shown channel's name and its place, as its row in the section's
     Layers list says them ("LA040034 · Channel 4 of 7 · 0.00 m")."""
-    from ..section.layer_list import channel_position_text
-    return f"{group.current.name} · {channel_position_text(group)}"
+    from ..section.layer_list import beside_text, channel_title
+    current = group.current
+    return (f"{channel_title(group, current.dataset_id, current.name)} · "
+            f"{group.shown + 1} of {len(group.channels)} · {beside_text(current.offset)}")
 
 
 class View3dDialog(QDialog):

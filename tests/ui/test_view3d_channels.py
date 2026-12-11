@@ -128,7 +128,7 @@ def test_the_dialog_lists_a_swath_as_one_row(setup):
     groups = {p.id: provider.channel_group(p.id)}
     dlg = View3dDialog(store, Choice(), channel_groups=groups, with_boreholes=set())
     rows = _rows(dlg)
-    assert [r.text(0) for r in rows] == ["Channel 3 · 3 of 5 · 0.00 m"]
+    assert [r.text(0) for r in rows] == ["Channel 3 · 3 of 5 · on the line"]
     assert SWATH_TIP in rows[0].toolTip(0)
     assert dlg.choice().models == frozenset()
     rows[0].setCheckState(0, Qt.CheckState.Checked)
@@ -138,7 +138,8 @@ def test_the_dialog_lists_a_swath_as_one_row(setup):
     # another channel is shown while the dialog is open: the row says so
     provider.step_channel(p.id, 1)
     dlg.sync_channels({p.id: provider.channel_group(p.id)})
-    assert _rows(dlg)[0].text(0) == "Channel 2 · 4 of 5 · -0.12 m"
+    # the channel first, the radargram's name after it
+    assert _rows(dlg)[0].text(0) == "Channel 4 (Channel 2) · 4 of 5 · 0.12 m right"
     assert dlg.choice().models == frozenset(ALL)
     dlg.deleteLater()
 

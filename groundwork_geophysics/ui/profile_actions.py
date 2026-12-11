@@ -123,11 +123,18 @@ def confirm_off_line(parent, warnings: list[str]) -> bool:
 
 def delete_message(name: str, counts: dict) -> str:
     """The delete-profile question: what goes with the profile (only what there is), and,
-    with ``counts["slices"]``, that time slices made before still show its radargrams."""
-    goes = [_many(counts.get(key, 0), one, many) for key, one, many in (
-        ("stations", "station", "stations"), ("datasets", "dataset", "datasets"),
+    with ``counts["slices"]``, that time slices made before still show its radargrams.
+    ``counts["channels"]``: how many of its datasets are the channels of its swath, named
+    so ("7 channels (one swath)")."""
+    channels = min(counts.get("channels", 0), counts.get("datasets", 0))
+    rest = dict(counts, datasets=counts.get("datasets", 0) - channels)
+    goes = [_many(channels, "channel", "channels") + " (one swath)"] if channels else []
+    goes += [_many(rest.get(key, 0), one, many) for key, one, many in (
+        ("stations", "station", "stations"),
+        ("datasets", "other dataset" if channels else "dataset",
+         "other datasets" if channels else "datasets"),
         ("pieces", "interpretation piece", "interpretation pieces"),
-        ("notes", "field note", "field notes")) if counts.get(key, 0)]
+        ("notes", "field note", "field notes")) if rest.get(key, 0)]
     text = f"Delete profile “{name}”? "
     text += ("Also removed from the Groundwork project: " + ", ".join(goes) + ". " if goes
              else "Nothing else in the Groundwork project belongs to it. ")

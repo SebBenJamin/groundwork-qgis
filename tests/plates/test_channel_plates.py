@@ -51,7 +51,7 @@ def test_frame_names_its_channel_and_distance(env):
     st, p, prov, prj = env()
     layout = create_or_update_plate(prj, st, prov, _plate(p, ["c4"]))
     head = _provenance(layout).splitlines()[0]
-    assert "Channel 2 of 5 · +0.12 m beside the line" in head
+    assert "Channel 2 of 5 · 0.12 m left of the line" in head
 
 
 def test_frame_names_the_number_its_file_states(env):

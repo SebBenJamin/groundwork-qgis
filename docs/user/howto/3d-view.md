@@ -35,7 +35,8 @@ to compare looks.
 - **Models**: each one's **Show As** sets how it stands (see [How a model stands in
   3D](#how-a-model-stands-in-3d)).
 - **An array radar** whose channels share one row in the section is one row here too, named
-  like that row (the channel shown and its place, *Channel 4 of 7 · 0.00 m*). Its section
+  after the channel shown, then its file and its place (*Channel 4 (LA040001) · 4 of 7 · on
+  the line*). Its section
   picture is the channel the section shows, and it stands where that channel ran: along the
   channel's own positions, or beside the profile line by its distance, as the pieces drawn
   on that channel do. Step to another channel in the section and the picture follows a
@@ -46,8 +47,10 @@ to compare looks.
   name above.
 - With anything of a profile ticked, its **ground line** (the section's ground surface, in
   black) and its **name** show too.
-- A profile without real heights (a local section) is greyed out: give it a
-  [reference height](reference-height.md) first.
+- A profile without real heights (a local section) is greyed out, and a line under the
+  list counts them: *14 profiles have no heights, so they cannot stand in 3D: choose an
+  elevation model in Groundwork › Context Layers…, or set Reference Height… in the section
+  panel.*
 - **Sizes**: **Borehole column width** and **Station sphere size**, diameters in metres.
   **Auto** sizes them from the distance between the stations.
 

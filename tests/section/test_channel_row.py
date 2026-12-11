@@ -287,7 +287,7 @@ def test_the_channels_share_one_row_that_says_where_the_shown_one_stands(listed)
     row = ll._rows[CHANNELS_ROW]
     assert isinstance(row, _ChannelRow)
     assert row.check.full_text() == "Channel 3" and row.check.isChecked()
-    assert row.position.text() == "3 of 5 · 0.00 m"
+    assert row.position.text() == "3 of 5 · on the line"
     assert "on the line" in row.position.toolTip()
     assert row.previous_button.isEnabled() and row.next_button.isEnabled()
     assert row.previous_button.toolTip() == PREVIOUS_CHANNEL_TIP
@@ -303,17 +303,17 @@ def test_the_arrows_step_and_are_off_at_the_ends_with_the_reason(listed):
     row = ll._rows[CHANNELS_ROW]
     row.previous_button.click()
     assert ll.dataset_ids() == ["c4"] and row.check.full_text() == "Channel 4"
-    assert row.position.text() == "2 of 5 · +0.12 m"
+    assert row.position.text() == "2 of 5 · 0.12 m left"
     assert "0.12 m to the left of the line" in row.position.toolTip()
     row.previous_button.click()
-    assert row.position.text() == "1 of 5 · +0.24 m"
+    assert row.position.text() == "1 of 5 · 0.24 m left"
     assert not row.previous_button.isEnabled()
     assert row.previous_button.toolTip() == FIRST_CHANNEL_TIP
     assert row.next_button.isEnabled()
     assert not ll.step_channel(-1) and prov.shown_channel(p.id).dataset_id == "c5"
     for _ in range(4):
         row.next_button.click()
-    assert row.position.text() == "5 of 5 · -0.24 m" and row.check.full_text() == "Channel 1"
+    assert row.position.text() == "5 of 5 · 0.24 m right" and row.check.full_text() == "Channel 1"
     assert "0.24 m to the right of the line" in row.position.toolTip()
     assert not row.next_button.isEnabled() and row.next_button.toolTip() == LAST_CHANNEL_TIP
     assert row.previous_button.isEnabled()
@@ -403,10 +403,13 @@ def test_display_on_the_shown_channel_applies_to_all_channels(listed):
 
 def test_the_menu_is_the_shown_channels_with_the_separate_layers_switch(listed):
     from groundwork_geophysics.section.layer_list import (DISPLAY_TEXT, INFO_TEXT,
-                                                          MOVE_UP_TEXT, REMOVE_TEXT)
+                                                          MOVE_UP_TEXT)
     ll, prov, p = listed
     menu = ll.row_menu(ll.dataset_ids()[0])
-    for text in (DISPLAY_TEXT, INFO_TEXT, REMOVE_TEXT):
+    shown = ll._group.current
+    remove = f"Remove {ll._channel_of(shown.dataset_id)} from Profile…"
+    assert remove.startswith("Remove Channel ") or remove.startswith("Remove 3 of 5")
+    for text in (DISPLAY_TEXT, INFO_TEXT, remove):      # the channel shown is removed
         assert _action(menu, text) is not None
     assert _action(menu, MOVE_UP_TEXT) is None          # one row: no order to change
     switch = _action(menu, SEPARATE_TEXT)
@@ -519,7 +522,7 @@ def test_the_keys_step_while_the_panel_has_the_keyboard(qgis_app, panel):
     dock.next_channel_shortcut.activated.emit()
     assert dock.shown_channel().dataset_id == "c2" and dock.shown_channel().offset == -0.12
     assert changed == [(p.id, "c2")]
-    assert dock.layer_list._rows[CHANNELS_ROW].position.text() == "4 of 5 · -0.12 m"
+    assert dock.layer_list._rows[CHANNELS_ROW].position.text() == "4 of 5 · 0.12 m right"
     assert _drawn(qgis_app, dock, old) and _shown_in(dock._source.last_results) == ["c2"]
     dock.previous_channel_shortcut.activated.emit()
     assert dock.shown_channel().dataset_id == "c3"
@@ -849,11 +852,11 @@ def test_the_channels_follow_the_numbers_their_files_state(qgis_app, tmp_path, w
     ll.resize(280, 300)
     ll.set_layers(prov, prov.layers(p.id))
     row = ll._rows[CHANNELS_ROW]
-    assert row.position.text() == "Channel 4 of 5 · +0.12 m"
+    assert row.position.text() == "Channel 4 of 5 · 0.12 m left"
     assert "Channel 4 as its file numbers it" in row.position.toolTip()
     assert "0.12 m to the left of the line" in row.position.toolTip()
     row.next_button.click()
-    assert row.position.text() == "Channel 5 of 5 · +0.24 m" and not row.next_button.isEnabled()
+    assert row.position.text() == "Channel 5 of 5 · 0.24 m left" and not row.next_button.isEnabled()
     ll.deleteLater()
 
 
@@ -887,9 +890,9 @@ def test_a_missing_file_does_not_change_the_order(qgis_app, tmp_path):
     ll.resize(280, 300)
     ll.set_layers(prov, prov.layers(p.id))
     row = ll._rows[CHANNELS_ROW]
-    assert row.position.text() == "Channel 3 of 5 · 0.00 m"
+    assert row.position.text() == "Channel 3 of 5 · on the line"
     row.previous_button.click()
-    assert row.position.text() == "2 of 5 · -0.12 m"         # no number is made up
+    assert row.position.text() == "2 of 5 · 0.12 m right"         # no number is made up
     assert "its own number is not known" in row.position.toolTip()
     from groundwork_geophysics.section.layer_list import channel_name
     assert channel_name(prov.channels(p.id), "c2") == "file 4"
@@ -980,6 +983,6 @@ def test_combinations_without_channel_numbers_keep_the_count_from_the_left(qgis_
     ll.resize(280, 300)
     ll.set_layers(prov, prov.layers(p.id))
     row = ll._rows[CHANNELS_ROW]
-    assert row.position.text() == "1 of 4 · +0.30 m"
+    assert row.position.text() == "1 of 4 · 0.30 m left"
     assert "the files state no channel numbers" in row.position.toolTip()
     ll.deleteLater()

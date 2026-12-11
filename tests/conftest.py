@@ -111,6 +111,16 @@ def models_read_at_once(request, monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def channels_hint_said(monkeypatch):
+    """The hint how to step through a swath's channels is said once a session: as if it had
+    been said already, so that no test depends on which one opens a swath first (the test of
+    the hint sets it back)."""
+    from groundwork_geophysics.section import dock
+    monkeypatch.setattr(dock, "_CHANNELS_HINT_SHOWN", True)
+    yield
+
+
 @pytest.fixture(scope="session")
 def qgis_app():
     from qgis.core import QgsApplication

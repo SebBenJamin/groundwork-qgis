@@ -43,7 +43,7 @@ DEWOW_TIP = ("The slow drift of each trace is taken off as a running mean over t
 BACKGROUND_TIP = ("What all traces of a line share is taken off: the antenna's ringing, but "
                   "also a flat layer that runs along the whole line. Such a layer vanishes "
                   "from the slice; read it in the profile")
-LEVEL_TIP = ("Antennas and passes differ in strength as a whole. Each radargram, then each "
+LEVEL_TIP = ("Antennas and swaths differ in strength as a whole. Each radargram, then each "
              "profile, is scaled to the same median, so they do not show as stripes")
 FILL_TIP = ("Empty cells this close to a cell with traces take the mean of their neighbours; "
             "0 leaves every cell without a trace empty")

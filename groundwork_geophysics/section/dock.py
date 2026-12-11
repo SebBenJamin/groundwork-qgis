@@ -48,6 +48,10 @@ IMAGE_DIR_KEY = f"{LEGACY_ID}/section/image_dir"   # where Save Section Image…
 DEFAULT_VE = AUTO_VE
 HINT_NO_PROJECT = "No project open."
 HINT_NO_PROFILE = "Choose a profile above, or pick one on the map."
+#: said once a session, when a profile with a row of channels is first shown
+CHANNELS_HINT = ("Left / Right arrow keys or the wheel over the row step through the "
+                 "channels.")
+_CHANNELS_HINT_SHOWN = False
 HINT_NO_PROFILE_LINK = ('Choose a profile above, or <a href="pick">pick one on the map</a>.')
 HINT_HOVER = "Move the mouse over the section to read values."
 MISSING_PROFILE = "Profile not found in the Groundwork project; it may have been deleted."
@@ -98,7 +102,7 @@ APPLIED_ALL = ("Style applied to {n} other {what}(s) of the project. Ctrl+Z in t
 #: Apply Style to All Sections on a fill between soundings
 FILL_ALL_QUESTION = ("{n} other profile(s) show these soundings but have no fill between "
                      "them yet.\n\nAdd the fill there too, with this style? The soundings are "
-                     "not changed, and Remove from profile… on a fill takes it away again.")
+                     "not changed, and Remove from Profile… on a fill takes it away again.")
 FILL_ALL_ADD = "Add Fills and Apply"
 FILL_ALL_ONLY = "Existing Fills Only"
 FILLS_ADDED = "Fill added on {n} profile(s)."
@@ -267,6 +271,13 @@ class SectionDock(QDockWidget):
         self.section_view_changed.connect(self._show_info)
         self.canvas.installEventFilter(self)
         self.canvas.viewport().installEventFilter(self)
+        # over the section while the channel on screen has no file to be drawn from
+        self.missing_hint = QLabel(self.canvas)
+        self.missing_hint.setObjectName("missing_hint")
+        self.missing_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.missing_hint.setWordWrap(True)
+        self.missing_hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.missing_hint.hide()
         self.guide_line = QGraphicsLineItem()
         pen = QPen(QColor(200, 0, 0), 1.5, Qt.PenStyle.DashLine)
         pen.setCosmetic(True)
@@ -289,6 +300,8 @@ class SectionDock(QDockWidget):
         self.layer_list.style_changed.connect(self._layers_changed)
         self.layer_list.dataset_removed.connect(self._layers_changed)
         self.layer_list.fill_requested.connect(self.add_fill)
+        self.layer_list.channel_shown.connect(self._sync_missing_hint)
+        self.layer_list.channel_shown.connect(self._channels_hint)
         self._reveal: str | None = None         # a fill just added: its row is shown
         self._added_text: str | None = None     # the readout's "… added" line, while news
         self.readout = Readout()
@@ -375,7 +388,6 @@ class SectionDock(QDockWidget):
         top.addWidget(self.topo.label)
         top.addWidget(self.topo_combo)
         top.addWidget(self.topo.reference_button)
-        top.addWidget(self.topo.apply_button)
         top.addStretch(1)
         top.addWidget(QLabel("Vertical exaggeration"))
         top.addWidget(self.ve_spin)
@@ -422,7 +434,8 @@ class SectionDock(QDockWidget):
         from .interp_controller import InterpController
         self.interp = InterpController(self)
         # one setting of a radargram or of the open profile for other profiles: the row
-        # menu's Apply to Other Profiles and the button beside Reference Height…
+        # menu's Apply to Other Profiles, the Reference Height dialog's tick and the last
+        # entry of the Topography list
         from .apply_others import ApplyOthers
         self.apply_others = ApplyOthers(self)
         self.layer_list.apply_others = self.apply_others
@@ -972,7 +985,15 @@ class SectionDock(QDockWidget):
             self.layer_list.reveal(self._reveal)
             self._reveal = None
         from .layer_list import error_line
-        self._show_errors([error_line(la) for la in layers if la.error is not None])
+        # the channels of a swath whose files are not found: one line for all of them
+        missing = set(self.layer_list.missing_channels()) \
+            if self.layer_list.channel_group() is not None else set()
+        swath, paths = self.layer_list.missing_lines(self._profile.name) \
+            if missing and self._profile is not None else ("", "")
+        self._show_errors(([swath] if swath else []) +
+                          [error_line(la) for la in layers
+                           if la.error is not None and la.dataset.id not in missing], paths)
+        self._sync_missing_hint()
 
     def _sounding_sets(self) -> list[tuple[str, str, int, float]]:
         """``provider.sounding_sets`` of the open profile; [] when it cannot tell just now."""
@@ -1059,9 +1080,43 @@ class SectionDock(QDockWidget):
         self.info.setText(text[:1].upper() + text[1:])     # a line under the section
         self.info.setVisible(bool(parts))
 
-    def _show_errors(self, lines: list[str]) -> None:
+    def _show_errors(self, lines: list[str], tip: str = "") -> None:
         self.errors.setText("\n".join(lines))
+        self.errors.setToolTip(tip)
         self.errors.setVisible(bool(lines))
+
+    def _sync_missing_hint(self, *_args) -> None:
+        """A centred text over the section while the channel on screen has no file to be
+        drawn from: what is missing and what to do (an empty section says nothing)."""
+        if "missing_hint" not in self.__dict__ or "layer_list" not in self.__dict__:
+            return
+        text = self.layer_list.shown_missing_text() \
+            if getattr(self, "_profile", None) is not None else ""
+        self.missing_hint.setText(text)
+        self.missing_hint.setVisible(bool(text))
+        self._place_missing_hint()
+
+    def _channels_hint(self, *_args) -> None:
+        """The first time in a session that a profile shows a row of channels, the readout
+        says once how to step through them."""
+        global _CHANNELS_HINT_SHOWN
+        if _CHANNELS_HINT_SHOWN or "layer_list" not in self.__dict__ or \
+                not self.layer_list.has_channel_row():
+            return
+        _CHANNELS_HINT_SHOWN = True
+        self._channels_hint_due = True              # the panel's hint, when it comes next
+        self.readout.setText(CHANNELS_HINT)
+
+    def _place_missing_hint(self) -> None:
+        hint = self.missing_hint
+        if hint.isHidden():
+            return
+        area = self.canvas.rect()
+        width = min(area.width() - 20, max(200, area.width() * 2 // 3))
+        hint.setFixedWidth(max(100, width))
+        hint.adjustSize()
+        hint.move((area.width() - hint.width()) // 2, (area.height() - hint.height()) // 2)
+        hint.raise_()
 
     # -- view --------------------------------------------------------------------------------
     @one_pass
@@ -1143,6 +1198,8 @@ class SectionDock(QDockWidget):
         if obj is self.canvas.viewport():
             if etype == QEvent.Type.Resize:
                 self._pin_scene_rect(event.size())
+                if "missing_hint" in self.__dict__:
+                    self._place_missing_hint()
             elif etype == QEvent.Type.Leave:
                 self.cursor_left.emit()
             elif etype in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel):
@@ -1396,7 +1453,7 @@ class SectionDock(QDockWidget):
         before = {d.id: self.provider.style(d.id) for d in targets}
         after = {d.id: applied(source, before[d.id], antenna_ratio(source_dataset, d))
                  for d in targets}
-        self.interp.undo.push_with(self._apply_styles, "Apply style to all sections",
+        self.interp.undo.push_with(self._apply_styles, "Apply Style to All Sections",
                                    before, after)
         text = APPLIED_ALL.format(n=len(targets), what=type_label(targets[0].kind))
         if added:
@@ -1489,6 +1546,7 @@ class SectionDock(QDockWidget):
         self._show_readout(s, z)
 
     def _show_readout(self, s: float, z: float | None = None) -> None:
+        self._channels_hint_due = False         # the hint how to step was there to be read
         profile = self._profile
         inside = 0.0 <= s <= profile.chainage.length
         # where the map's marker is: on the shown channel's way for an array radar, whose
@@ -1503,6 +1561,11 @@ class SectionDock(QDockWidget):
                 depth = float(np.interp(s, *topo)) - z
             hits = identify_layers(layers, s, z)
             extra = context_lines(self, s, z)
+            group = self.layer_list.channel_group()
+            for hit in hits:                    # a channel of a swath: "Channel 6 (LA060001)"
+                if group is not None and hit.get("dataset_id") in group.ids:
+                    from .layer_list import channel_title
+                    hit["name"] = channel_title(group, hit["dataset_id"], hit["name"])
         cover = self._coverage
         beyond = cover is not None and not cover[0] <= s <= cover[1]
         self.readout.setText(format_readout(s, z, depth, xy, hits, beyond, extra,
@@ -1727,6 +1790,8 @@ class SectionDock(QDockWidget):
             text = HINT_NO_PROFILE
         else:
             text = getattr(self, "_tool_hint", None) or HINT_HOVER
+            if text == HINT_HOVER and getattr(self, "_channels_hint_due", False):
+                text = CHANNELS_HINT            # once a session, until the mouse reads values
         self.readout.setText(text)
         if self._profile is None:
             self.empty_hint.setText(HINT_NO_PROFILE_LINK if text == HINT_NO_PROFILE else text)

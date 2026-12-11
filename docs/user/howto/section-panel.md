@@ -107,7 +107,7 @@ this profile. Soundings and boreholes shown here come from Context Layers.* Unde
 without a fill (see [Soundings](soundings.md#fill-between-soundings)).
 
 Right-click a model for **Display…**, **[Dataset info…](dataset-info.md)**, **Apply Style to
-All Sections** and **Remove from profile…**. Removing takes the model off the profile; the file
+All Sections** and **Remove from Profile…**. Removing takes the model off the profile; the file
 stays where it is.
 
 A model's look (colours and their range, display, contours, interpolation, coverage fade,

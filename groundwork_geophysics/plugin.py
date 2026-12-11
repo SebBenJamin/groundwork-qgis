@@ -1108,6 +1108,11 @@ class WorkbenchPlugin:
         from .ui.time_slice_layers import slices_outdated
         counts = self.store.profile_contents(pid)
         counts["slices"] = slices_outdated(self.store, QgsProject.instance(), pid)
+        try:                                    # the radargrams of a swath, named as channels
+            group = self.provider.channels(pid) if self.provider is not None else None
+        except Exception:                       # noqa: BLE001 - only the words depend on it
+            group = None
+        counts["channels"] = len(group.channels) if group is not None else 0
         if not profile_actions.confirm_delete(self.iface.mainWindow(), name, counts):
             return
         if self.dock is not None and self.dock.current_profile_id() == pid:

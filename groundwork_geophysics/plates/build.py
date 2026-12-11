@@ -389,7 +389,7 @@ NOT_FIT = "does not fit the frame at this scale: part of the section is cut off"
 
 
 def channel_texts(provider, profile_id: str, datasets: list) -> dict[str, str]:
-    """dataset id -> "Channel 4 of 7 · +0.12 m beside the line" for those of ``datasets``
+    """dataset id -> "Channel 4 of 7 · 0.12 m left of the line" for those of ``datasets``
     that are channels of the profile's array radar: the words of the channel's row in the
     section, for the channel the frame shows (not the one the panel shows now)."""
     from dataclasses import replace
@@ -405,7 +405,7 @@ def channel_texts(provider, profile_id: str, datasets: list) -> dict[str, str]:
         text = channel_position_text(replace(group, shown=i))
         if not text.startswith("Channel"):
             text = f"Channel {text}"
-        out[d.id] = f"{text} beside the line"
+        out[d.id] = text if text.endswith("on the line") else f"{text} of the line"
     return out
 
 

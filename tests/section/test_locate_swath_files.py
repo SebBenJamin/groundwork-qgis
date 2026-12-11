@@ -32,7 +32,7 @@ def test_the_row_of_a_swath_says_how_many_channel_files_are_not_found(qgis_app, 
     dock.open_profile(p.id)
     qgis_app.processEvents()
     row = _row(dock)
-    assert row.missing.isHidden() and row.missing.full_text() == ""
+    assert row.missing.isHidden() and row.missing_text() == ""
     shown = row.dataset_id
     assert LOCATE_TEXT not in _texts(dock.layer_list.row_menu(shown))
     moved = tmp_path / "moved"
@@ -44,10 +44,41 @@ def test_the_row_of_a_swath_says_how_many_channel_files_are_not_found(qgis_app, 
     qgis_app.processEvents()
     row = _row(dock)
     assert not row.missing.isHidden()
-    assert row.missing.full_text() == "4 of 5 files not found"
+    # a sign whose tooltip says it all: no text that the narrow row would cut
+    assert row.missing.text() == "" and not row.missing.pixmap().isNull()
+    assert row.missing_text() == "4 of 5 files not found"
+    assert "4 of 5 files not found" in row.missing.toolTip()
     assert "Locate File…" in row.missing.toolTip()
     assert dock.layer_list.width() == width         # the note does not widen the list
     assert LOCATE_TEXT in _texts(dock.layer_list.row_menu(shown))
+    # one line under the section for the swath, not a paragraph per channel; the full
+    # paths in its tooltip
+    lines = dock.errors.text().splitlines()
+    assert len(lines) == 1, lines
+    assert lines[0].startswith(f"4 of 5 channel files of {p.name} are not found (")
+    assert lines[0].endswith("Right-click the row and choose Locate File….")
+    assert str(Path(st.datasets(p.id)[0].source_path).name) in dock.errors.toolTip() or \
+        "Not found:" in dock.errors.toolTip()
+    assert dock.missing_hint.isHidden()             # the channel on screen is found
+
+
+def test_the_section_says_so_when_the_channel_shown_is_not_found(qgis_app, make_dock,
+                                                                 tmp_path):
+    st, p = make_swath(tmp_path)
+    dock = make_dock(st)
+    dock.open_profile(p.id)
+    qgis_app.processEvents()
+    shown = _row(dock).dataset_id
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    _move(st, p, moved)
+    dock.provider.notify_changed()
+    dock._refresh_now()
+    qgis_app.processEvents()
+    hint = dock.missing_hint
+    assert not hint.isHidden()
+    name = next(d.name for d in st.datasets(p.id) if d.id == shown)
+    assert f"({name}) is not found" in hint.text() and "Locate File…" in hint.text()
 
 
 def test_locating_one_file_links_the_others_found_in_its_folder(qgis_app, make_dock, tmp_path,

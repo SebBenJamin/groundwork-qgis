@@ -27,7 +27,7 @@ def test_a_radargram_of_another_instrument_on_the_swaths_profile_is_no_channel(q
     ll.resize(280, 300)
     ll.set_layers(prov, prov.layers(p.id))
     assert set(ll._rows) == {CHANNELS_ROW, "single"}        # a row of its own
-    assert ll._rows[CHANNELS_ROW].position.text() == "Channel 3 of 5 · 0.00 m"
+    assert ll._rows[CHANNELS_ROW].position.text() == "Channel 3 of 5 · on the line"
     ll.deleteLater()
     # stepping never lands on it, and it keeps its own tick
     for _ in range(6):

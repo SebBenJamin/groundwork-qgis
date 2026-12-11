@@ -93,10 +93,10 @@ SIDE_NOTE = ("The antennas' places across the array in the trace headers are tak
              "to the right of the direction of travel: a file's offset beside the line is minus "
              "the middle of its receiver and transmitter. A new profile measures it from the "
              "coordinates instead.")
-GROUPED_BY_CONTENT = ("The files are grouped as one pass by their number of traces and the time "
-                      "of day the first trace was recorded.")
-GROUPED_BY_NAME = ("The files are grouped as one pass by their names (the traces carry no time "
-                   "of day).")
+GROUPED_BY_CONTENT = ("The files are grouped as one swath by their number of traces and the "
+                      "time of day the first trace was recorded.")
+GROUPED_BY_NAME = ("The files are grouped as one swath by their names (the traces carry no "
+                   "time of day).")
 
 
 @dataclass

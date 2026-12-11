@@ -73,6 +73,8 @@ Groundwork never assumes a velocity:
 - A GSSI header holds a dielectric constant. Groundwork shows it, marked *from the file's
   header (an instrument setting; check it)*. It is what the instrument was set to in the
   field, not a measurement.
+- For a file that states none, Add Data offers the velocity you gave the last radargram you
+  added, marked *the velocity you gave the last radargram added; check it*.
 
 Where a good value comes from, best first:
 
@@ -256,8 +258,8 @@ comparable.
 
 ## Array radar: swaths
 
-An array radar records one **swath** per pass: several antennas side by side, each channel in
-a file of its own. Groundwork keeps **one profile per swath and one radargram per channel on
+An array radar records one **swath** at a time: several antennas side by side, recorded in
+one go along one line, each **channel** (one antenna's radargram) in a file of its own. Groundwork keeps **one profile per swath and one radargram per channel on
 it**, each with how far its antenna sits beside the profile's line. Nothing is merged: every
 file stays a radargram of its own, and the files are never changed.
 
@@ -270,7 +272,7 @@ from the coordinate files*.
   channel 3 of swath `…_001`); IDS GeoRadar files carry the channel in their header and the
   number of the swath in the name (`LA040034.dt` is channel 4 of swath `LA0034`). The traces
   of a pulseEKKO array file say where its receiver and transmitter sit across the array; the
-  files of one pass are the ones with the same number of traces and the same time of day of the
+  files of one swath are the ones with the same number of traces and the same time of day of the
   first trace (without a time of day, the names alone, minus their `ch1`/`sq2` parts, and the
   note above the table says which was used). A file that does not fit is an ordinary line and
   sits below the swaths.
@@ -343,13 +345,13 @@ in its **Status**. Traces without a fix are placed between the fixes by trace nu
 file's notes in Dataset Info say how many. The positions stay in the file: a packaged project
 reads them again without the dialog.
 
-### A pass that turns back
+### A swath that turns back
 
-A pass need not be a straight line. When it circles at the start, bends or comes back beside
+A swath need not be a straight line. When it circles at the start, bends or comes back beside
 its outward path, the nearest point of the profile's line is often on the wrong stretch. The
 traces are therefore placed in the order they were recorded: each lies next to the one before,
 so the return strand is placed on the return strand. The line of a new profile is the track as
-walked (it runs the way the pass was walked, whatever its direction on the map), and an
+walked (it runs the way the swath was walked, whatever its direction on the map), and an
 antenna's offset is the distance that most of its traces keep from it; where the antenna turned
 on the spot or ran round a loop, its place beside the line is not its offset and those traces
 do not count.
@@ -358,7 +360,7 @@ A line with a bend or loop cannot give every trace's exact map position, because
 beside the line runs an inner or outer curve. Time slices therefore put each trace of a
 radargram **placed by coordinates** (a coordinate file or the GPS in the file) at its own
 position, and use the profile's line and the offset only for radargrams without positions.
-On a real pass that returned beside itself, the offset model was wrong by decimetres to
+On a real swath that returned beside itself, the offset model was wrong by decimetres to
 metres at the turns; with each trace's own position the slice matched the one made at the true
 GPS positions (correlation 0.9998).
 
@@ -373,12 +375,13 @@ their name points to, with the header's offsets in **Beside the line (m)**.
 
 ### Stepping through the channels
 
-A profile with the channels of a pass shows **one channel at a time**. In **Layers** the
+A profile with the channels of a swath shows **one channel at a time**. In **Layers** the
 channels share one row: the tick and the name of the channel shown, the opacity and the look
-as on any row, and under them which channel it is, such as *Channel 4 of 7 · 0.00 m*. The
-channels are counted as their files number them (IDS GeoRadar and ImpulseRadar), so *Channel
-1* is the file's channel 1, whichever side of the line it ran on; the distance is how far the
-channel ran beside the line, + to the left. Where the files state no channel numbers
+as on any row, and under them which channel it is, such as *Channel 4 of 7 · 0.24 m left*.
+The channels are counted as their files number them (IDS GeoRadar and ImpulseRadar), so
+*Channel 1* is the file's channel 1, whichever side of the line it ran on; the distance is
+how far the channel ran beside the line, left or right of the direction of travel, or *on
+the line*. Where the files state no channel numbers
 (pulseEKKO arrays), the text reads *4 of 7* and counts from the left of the line to the right.
 
 Step to the next or the previous channel with
@@ -392,12 +395,16 @@ Step to the next or the previous channel with
   Down and Page Up alone step through the profiles),
 - the mouse wheel over the row (over the section the wheel zooms, as ever).
 
+The first time a swath is opened in a session, the line under the section says so once.
+The readout names the channel first: *Channel 6 (LA060001): -1027 · trace 12 · 10.0 ns ·
+0.50 m below the ground*.
+
 The radargram changes under a view that stays: zoom, depth range and vertical exaggeration
 are kept, so a reflection or a hyperbola can be followed from channel to channel. Stepping
-stops at the first and the last channel of the pass; the next pass is another profile. The
+stops at the first and the last channel of the swath; the next swath is another profile. The
 channel shown is remembered with the project, for each profile.
 
-The channels of a pass have **one look**: what you set in **Display…** on the channel shown
+The channels of a swath have **one look**: what you set in **Display…** on the channel shown
 (clip, filters, gain, **Show down to**, colours) holds for all of them, and so do the tick
 and the opacity of the row. With **Clip at** in percent the clip amplitude is worked out once
 for the swath, from all its channels as they are shown (after the filters and the gain): the
@@ -409,19 +416,20 @@ own. The row's right-click menu is that of the channel shown.
 
 To lay two channels over each other, right-click the row and tick **Show Channels as
 Separate Layers**: every channel is a row of its own again, with its own tick, opacity and
-look, and each is clipped at its own amplitudes, as any other radargram is. Untick it (on
-any channel's row) to get the one row back. The switch is kept per
+look, and each is clipped at its own amplitudes, as any other radargram is; each row says
+which channel it is and where it ran (*LA010001 · Channel 1 · 0.36 m right*). Untick it
+(on any channel's row) to get the one row back. The switch is kept per
 profile.
 
 Radargrams that all lie on the line (see
 [Two antennas on one line](#two-antennas-on-one-line)) are never put in one row. Another
 radargram on a swath's profile, a single line recorded with another antenna for example,
 keeps a row of its own: a radargram on the line counts as the array's middle channel only
-when its file names the same pass as the channels beside it, or, where the files name no
-pass, when it was recorded like them (same instrument format, sample count and time window).
+when its file names the same swath as the channels beside it, or, where the files name no
+swath, when it was recorded like them (same instrument format, sample count and time window).
 
 The order of the channels does not depend on whether their files are found just now: what a
-file says about its pass and channel number is kept with its radargram the first time it is
+file says about its swath and channel number is kept with its radargram the first time it is
 read. A channel whose number is not known stands among the numbered ones by its distance
 beside the line, and its row then counts its place (*4 of 7*) without claiming a number.
 
@@ -437,10 +445,11 @@ panel is closed.
 
 The other way round, switch on **Pick Profile on Map** (the button next to the **Profile**
 list) and click on the swath on the map, for example on an anomaly in a
-[time slice](#time-slices): the profile of that pass opens with the channel that ran
+[time slice](#time-slices): the profile of that swath opens with the channel that ran
 nearest to the click. A click on the swath that is open already only changes the channel
 and leaves the view as it is. The click has to be within ten pixels of a channel's way, so
-zoom in where passes lie close together. With **Show Channels as Separate Layers** ticked
+zoom in where swaths lie close together; a click that finds nothing says so in the message
+bar. With **Show Channels as Separate Layers** ticked
 there is no channel line, and a click opens the profile by its line as for any profile.
 
 When you move or redraw a profile's line, channels placed by their own coordinates stay
@@ -455,15 +464,16 @@ Many objects show in one or two channels only. So what you draw with the
 channel**:
 
 - **In the section** a piece has its full strength on its own channel and is paler on the
-  other channels of the pass, in the same style. Stepping through the channels, you see at
+  other channels of the swath, in the same style. Stepping through the channels, you see at
   once which hyperbolas are marked on the channel in front of you and which on its
   neighbours.
 - **On the map, in 3D and in the exports** the piece lies beside the profile line, where its
   channel ran: at the positions of that channel's own traces when the radargram has
   coordinates, else beside the line by the channel's distance. Mark the apex of a hyperbola
   in every channel and the map shows a row of points across the swath.
-- Click a piece with **Pan**: its details say **Drawn on: Channel 4**, as the row names the
-  channel.
+- The form that comes up when a piece is drawn names its channel, such as *Drawn on channel
+  6 of LA0001*. Click a piece with **Pan**: its details say **Drawn on: Channel 4**, as the
+  row names the channel.
 
 With **Show Channels as Separate Layers** a piece has its full strength while its channel's
 row is ticked, and a new piece belongs to the channel that is ticked when it is the only one
@@ -485,10 +495,31 @@ OK will change, with counts, and one line in the message bar says what was done.
 setting is copied. A time zero is never copied as a number: with **First arrival** every
 radargram gets the arrival measured in its own file, with **From the file** what its own file
 states. **Shown Channel…** goes by the channel number; a swath without that number keeps its
-channel. **Ctrl+Z** in the section panel takes the whole application back in one step. For
-heights, the copy button beside **Reference Height…** gives the open profile's reference
-height to the other profiles without heights; an elevation model chosen in
+channel. **Ctrl+Z** in the section panel takes the whole application back in one step: the
+**Undo** and **Redo** buttons name the step in their tooltips (*Undo: Show Channel on Other
+Profiles*), and taking it back or doing it again says so in one line of the message bar.
+The row's menu of a radargram has no **Apply Style to All Sections**: **Apply to Other
+Profiles › Display…** does it, for the profiles you tick.
+
+For heights, **Reference Height…** offers, unticked, *Also give it to the N other profiles
+without heights*: ticked, they get the same height at the same distance in one step that
+Ctrl+Z takes back. The choice of **Stations** or **DEM** goes to other profiles by **Apply to
+Other Profiles…**, the last entry of the **Topography** list. An elevation model chosen in
 **Context Layers…** serves every profile at once and needs no copying.
+
+### Removing a channel, files not found
+
+Right-click the row of a swath → **Remove Channel 1 from Profile…** takes that one radargram
+off the profile; the other channels stay, and the file stays where it is. To take the whole
+swath away, delete its profile: the question counts its channels (*7 channels (one
+swath)*).
+
+When files of a swath's channels are not found, the row shows a warning sign (its tooltip
+says how many) and one line under the section names them, such as *2 of 7 channel files of
+LA0003 are not found (LA020003.DT, LA050003.DT)*; the full paths are in its tooltip. When
+the channel on screen is one of them, the section says so in its middle. Right-click the
+row → **Locate File…**: choose one of the files where it is now, the others are looked for
+in the same folder.
 
 ## Time slices
 
@@ -511,7 +542,8 @@ show the old state. Groundwork says so where it asks or reports the change; run
 2. For the channels of an array: put the channels of one swath on one profile with their
    offsets beside the line ([Array radar: swaths](#array-radar-swaths) does this for many files
    at once), or type for each how far its antenna ran beside the line, under **Beside the
-   line (m)** in Add Data or in [Dataset info](dataset-info.md). Positive is to the left of
+   line (m)** in Add Data or in [Dataset info](dataset-info.md) (a channel placed by its
+   own coordinates shows the distance measured from them, which is not typed). Positive is to the left of
    the direction of travel: with
    the profile along the middle antenna and antennas 12 cm apart, the neighbours are 0.12 m
    and −0.12 m, the next ones 0.24 m and −0.24 m. The radargram is drawn the same in its
@@ -537,7 +569,7 @@ The steps under **Picture**:
   along a whole line is the same in every trace too and vanishes from the slice. Read such a
   layer in the profile.
 - **Level lines and channels** scales each radargram, then each profile, to the same median.
-  The antennas of an array and the passes of a survey differ in strength as a whole, and
+  The antennas of an array and the swaths of a survey differ in strength as a whole, and
   without this step they show as stripes.
 
 What to keep in mind when reading a slice:

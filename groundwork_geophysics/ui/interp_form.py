@@ -11,9 +11,13 @@ from ..core.interpretation import CONFIDENCE, InterpFeature
 
 class InterpForm(QDialog):
     def __init__(self, parent, feature: InterpFeature, suggestions: list[str],
-                 names_in_use: set[str]):
+                 names_in_use: set[str], drawn_on: str = ""):
         super().__init__(parent)
         self.setWindowTitle("Interpretation")
+        #: which channel of a swath the piece will belong to ("" for none)
+        self.drawn_on = QLabel(drawn_on)
+        self.drawn_on.setObjectName("drawn_on")
+        self.drawn_on.setWordWrap(True)
         self._feature = feature
         self._names = {x.strip().lower() for x in names_in_use if x}
         self.type_combo = QComboBox()
@@ -32,6 +36,8 @@ class InterpForm(QDialog):
         self.confidence.setCurrentText(feature.confidence)
         self.note = QLineEdit(feature.note)
         form = QFormLayout(self)
+        if drawn_on:
+            form.addRow(self.drawn_on)
         form.addRow("Type", self.type_combo)
         form.addRow("Name", self.name_edit)
         form.addRow("", self.name_warning)
@@ -58,6 +64,9 @@ class InterpForm(QDialog):
         return f
 
 
-def ask_feature(parent, feature, suggestions, names_in_use) -> InterpFeature | None:
-    form = InterpForm(parent, feature, suggestions, names_in_use)
+def ask_feature(parent, feature, suggestions, names_in_use,
+                drawn_on: str = "") -> InterpFeature | None:
+    """The form for a new or edited feature; ``drawn_on``: "Drawn on channel 6 of LA0001"
+    for a piece on a channel of a swath."""
+    form = InterpForm(parent, feature, suggestions, names_in_use, drawn_on)
     return form.feature() if form.exec() == QDialog.DialogCode.Accepted else None

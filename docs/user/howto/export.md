@@ -58,11 +58,15 @@ named after the model and the level. Models shown as cells give no lines.
 
 The box at the end and the README name them:
 
-- a **profile without heights** (its section is drawn in depth) has no place in 3D. Give it
-  a [reference height](reference-height.md) first. The note says how many interpretation
+- a **profile without heights** (its section is drawn in depth) has no place in 3D. Choose
+  an elevation model in **Context Layers…** or give it a
+  [reference height](reference-height.md) first. The dialog says before exporting how many
+  profiles have none. The note says how many interpretation
   pieces are left out with it;
 - **reflection sections and radargrams** are pictures of traces, not cells; they are not in
-  this export yet. The note counts them (*21 radargrams on 3 profiles*);
+  this export yet. The dialog says so before exporting, and the note after it counts them
+  (*Radargrams and time slices are not part of this export (21 radargrams on 3
+  profiles).*);
 - **time slices** are GeoTIFF files beside the Groundwork project already: pass those on as
   they are;
 - **measured data and misfit** (pseudosections);

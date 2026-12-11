@@ -39,7 +39,11 @@ def format_readout(s: float, z: float | None = None, depth: float | None = None,
     parts = [f"s = {fmt(s, 1)} m"]
     if z is not None:
         parts.append(f"z = {fmt(z, 1)} m")
-    if depth is not None:
+    # a radargram hung on the ground says its depth below the ground itself, to the
+    # centimetre: the depth is said once
+    radar_depth = any((hit.get("trace") or {}).get("radar") and
+                      (hit.get("trace") or {}).get("ground") for hit in hits)
+    if depth is not None and not radar_depth:
         parts.append(f"depth = {fmt(depth, 1)} m")
     if xy is not None:
         decimals = min(int(xy_decimals), 2)
