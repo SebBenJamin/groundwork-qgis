@@ -1665,18 +1665,22 @@ class SectionDataProvider:
         self._keep_array_places()
         return best
 
-    def channel_places(self, version_id: str | None = None) -> dict:
+    def channel_places(self, version_id: str | None = None, profile_ids=None) -> dict:
         """channel dataset id -> where that channel ran on the map, for the channels the
-        pieces of ``version_id`` (None: the current version) were drawn on. A channel is one
-        while its radargram is on the piece's profile and the profile has channels; a piece
-        of any other dataset lies on its profile's line as before."""
+        pieces of ``version_id`` (None: the current version) were drawn on (``profile_ids``:
+        only those on these profiles). A channel is one while its radargram is on the
+        piece's profile and the profile has channels; a piece of any other dataset lies on
+        its profile's line as before. Each place carries the channel's ``label`` ("Channel
+        4, LA040034") for tables and attribute columns."""
+        from ..core.channel_group import channel_label
         if version_id is None:
             version_id = self._current_version()
         if version_id is None:
             return {}
         wanted: dict[str, set] = {}
         for piece in self.store.pieces(version_id):
-            if piece.channel_dataset:
+            if piece.channel_dataset and (profile_ids is None
+                                          or piece.profile_id in profile_ids):
                 wanted.setdefault(piece.profile_id, set()).add(piece.channel_dataset)
         places = {}
         for pid, ids in wanted.items():
@@ -1686,7 +1690,9 @@ class SectionDataProvider:
                 continue
             for dataset_id in ids:
                 if group.index_of(dataset_id) is not None and dataset_id in datasets:
-                    places[dataset_id] = self._channel_place(datasets[dataset_id], profile)
+                    place = self._channel_place(datasets[dataset_id], profile)
+                    place.label = channel_label(group, dataset_id)
+                    places[dataset_id] = place
         return places
 
     def rebuild_interpretation(self, version_id: str | None = None) -> None:

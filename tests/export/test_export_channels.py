@@ -1,0 +1,167 @@
+"""The exports of a project with an array radar: the interpretation's tables name the channel
+a piece was drawn on, what is left out is said in counts, and nothing is read that is not
+exported."""
+import csv
+
+import numpy as np
+import pytest
+from osgeo import ogr
+
+from groundwork_geophysics.core.context import ContextItems
+from groundwork_geophysics.core.interpretation import InterpFeature, InterpPiece, new_id
+from groundwork_geophysics.core.model import profile_from_polyline
+from groundwork_geophysics.section import display_render
+from groundwork_geophysics.section.data import SectionDataProvider
+from swath_store import make_ids_swath
+
+Z = 499.5
+
+
+@pytest.fixture
+def site(qgis_app, tmp_path):
+    """(store, provider, swath profile, piece on channel 5, piece without a channel): five
+    IDS channels on a profile with heights."""
+    display_render.clear_cache()
+    store, p = make_ids_swath(tmp_path)
+    store.ensure_interpretation()
+    version = store.current_version()
+    feat = InterpFeature(new_id(), version.id, type="pipe", name="Apex")
+    store.save_feature(feat)
+    on = store.save_piece(InterpPiece(new_id(), version.id, feat.id, p.id, "point",
+                                      [(1.0, Z)], channel_dataset="c5"))
+    off = store.save_piece(InterpPiece(new_id(), version.id, feat.id, p.id, "line",
+                                       [(0.5, Z), (1.5, Z)]))
+    provider = SectionDataProvider(store)
+    provider.context_source = lambda profile: ContextItems()
+    return store, provider, p, on, off
+
+
+def _gather(site, **kwargs):
+    from groundwork_geophysics.export.gather import gather
+    return gather(site[0], site[1], "Site", "", "Groundwork 0.0", **kwargs)
+
+
+def test_the_interpretation_tables_name_the_channel(site):
+    from groundwork_geophysics.export import gather as g
+    scene = _gather(site)
+    interp = {e.name: e for e in scene.elements if e.group == g.INTERPRETATION}
+    points, lines = interp["Apex - pipe (points)"], interp["Apex - pipe"]
+    assert points.table.columns["channel"] == ["Channel 5, LA050030"]
+    assert set(lines.table.columns["channel"]) == {""}      # drawn on no channel
+    assert next(v for v in points.values if v.name == "channel").texts == ["Channel 5, LA050030"]
+    assert next(v for v in lines.values if v.name == "channel").texts == [""]
+    # the piece stands where channel 5 ran (0.24 m left of the line), not on the line
+    assert points.vertices[0, :2].tolist() == pytest.approx([1.0, 0.24], abs=0.011)
+    for element in scene.elements:
+        element.check()
+
+
+def test_the_csv_has_the_channel_column(site, tmp_path):
+    from groundwork_geophysics.export.files import CSV
+    from groundwork_geophysics.ui.export_dialog import export_project
+    from qgis.core import QgsProject
+    store, provider, *_ = site
+    result = export_project(store, provider, tmp_path / "out", (CSV,), QgsProject())
+    table = next(f for f in result.files if f.name == "Interpretation.csv")
+    rows = list(csv.DictReader(open(table, encoding="utf-8-sig")))
+    assert "channel" in rows[0]
+    assert sorted({r["channel"] for r in rows}) == ["", "Channel 5, LA050030"]
+
+
+def test_radargrams_are_counted_and_not_read(site, monkeypatch):
+    store, provider, p, *_ = site
+    monkeypatch.setattr(provider, "layers", lambda pid: pytest.fail("the radargrams are read"))
+    scene = _gather(site)
+    assert scene.notes == ["5 radargrams on 1 profile are not exported: trace sections are "
+                           "not in this export yet."]
+
+
+def test_profiles_without_heights_say_how_many_pieces_stay_behind(site):
+    store, provider, p, on, off = site
+    version = store.current_version()
+    flat = profile_from_polyline("Flat", store.crs_authid, np.array([[0.0, 9.0], [5.0, 9.0]]))
+    store.save_profile(flat)
+    for s in (1.0, 2.0):
+        store.save_piece(InterpPiece(new_id(), version.id, on.feature_id, flat.id, "point",
+                                     [(s, -1.0)]))
+    assert provider.is_local(flat.id)
+    notes = _gather(site).notes
+    assert notes[0] == ("Profile Flat has no heights yet and is left out, with 2 "
+                        "interpretation pieces on it: its section is drawn in depth. Set a "
+                        "reference height to export it.")
+    # many such profiles: one note with the counts, not one per profile
+    for k in range(6):
+        store.save_profile(profile_from_polyline(f"F{k}", store.crs_authid,
+                                                 np.array([[0.0, 20.0 + k], [5.0, 20.0 + k]])))
+    provider.notify_changed()
+    notes = [n for n in _gather(site).notes if "heights" in n]
+    assert notes == ["7 profiles have no heights yet and are left out, with 2 interpretation "
+                     "pieces on them: their sections are drawn in depth. Set a reference "
+                     "height to export them (F0, F1, F2, F3, F4 and 2 more)."]
+
+
+def test_nothing_exportable_answers_without_reading_anything(site, monkeypatch, tmp_path):
+    from groundwork_geophysics.ui import export_dialog
+    store, provider, p, *_ = site
+    monkeypatch.setattr(provider, "is_local", lambda pid: True)
+    monkeypatch.setattr(provider, "layers", lambda pid: pytest.fail("layers are built"))
+    monkeypatch.setattr(provider, "channel_places",
+                        lambda *a, **k: pytest.fail("the channels' tracks are read"))
+    result, message = export_dialog.run_export(store, provider, tmp_path / "none", ("csv",))
+    assert result is None and message == export_dialog.NOTHING
+
+
+def test_time_slices_are_named_as_not_exported(site, tmp_path):
+    from groundwork_geophysics.export.gather import slices_note
+    from groundwork_geophysics.ui.export_dialog import done_message, export_project
+    from groundwork_geophysics.ui.time_slice_layers import slice_folder
+    from qgis.core import QgsProject
+    store, provider, *_ = site
+    assert slices_note(store) == ""
+    folder = slice_folder(store)
+    folder.mkdir()
+    for name in ("slice_5-10ns.tif", "slice_10-15ns.tif"):
+        (folder / name).write_bytes(b"II*\0")
+    note = slices_note(store)
+    assert note == ("2 time slices are not exported: they are GeoTIFF files in the folder "
+                    "p_slices beside the project.")
+    result = export_project(store, provider, tmp_path / "out", ("csv",), QgsProject())
+    assert note in result.notes and note in done_message(result)
+
+
+def test_the_interpretation_export_names_the_channel(site, tmp_path):
+    from groundwork_geophysics.ui.interp_export import export_pieces
+    store, provider, p, on, off = site
+    version = store.current_version().id
+    out = tmp_path / "interp.gpkg"
+    assert export_pieces(store, version, None, str(out),
+                         places=provider.channel_places(version)) == 2
+    ds = ogr.Open(str(out))
+    found = {}
+    for i in range(ds.GetLayerCount()):
+        layer = ds.GetLayer(i)
+        assert "channel" in [f.GetName() for f in layer.schema]
+        found.update({layer.GetName(): [f["channel"] for f in layer]})
+    ds = None
+    assert found == {"points_3d": ["Channel 5, LA050030"], "lines_3d": [None]} or \
+        found == {"points_3d": ["Channel 5, LA050030"], "lines_3d": [""]}
+
+
+def test_the_interpretation_export_says_how_many_pieces_it_holds_back(site):
+    from groundwork_geophysics.ui.interp_export import held_back_lines
+    store, provider, p, on, off = site
+    lines = held_back_lines(store, store.current_version().id, None, {p.id})
+    assert len(lines) == 1 and lines[0].endswith("2 interpretation pieces on it are left out.")
+    assert "P1 has no heights yet" in lines[0]
+
+
+def test_the_plugins_own_map_layers_name_the_channel(site):
+    store, provider, p, on, off = site
+    provider.rebuild_interpretation()
+    ds = ogr.Open(str(store.path))
+    try:
+        points = {f["piece_id"]: f["channel"] for f in ds.GetLayerByName("interp_points_3d")}
+        lines = {f["piece_id"]: f["channel"] for f in ds.GetLayerByName("interp_lines_3d")}
+    finally:
+        ds = None
+    assert points == {on.id: "Channel 5, LA050030"} and lines[off.id] in ("", None)

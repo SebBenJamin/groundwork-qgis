@@ -65,14 +65,60 @@ def test_a_store_made_earlier_reads_and_writes_without_the_column(tmp_path):
     store = ProjectStore.open(store.path)
     version = store.current_version().id
     assert [p.channel_dataset for p in store.pieces(version)] == [""]
-    # an edit of the old piece is saved as before, and so is a piece that names a channel
+    # an edit of the old piece is saved as before, without the column
     moved = store.pieces(version)[0]
     moved.vertices = [(1.0, 50.0), (4.0, 47.0)]
     store.save_piece(moved)
+    with sqlite3.connect(store.path) as db:
+        assert "channel_dataset" not in [r[1] for r in db.execute(
+            "PRAGMA table_info(interp_pieces)")]
+    # a piece that names a channel is never saved without it: the column comes with it,
+    # whichever way the piece is saved, and the old piece's row is as it was
+    before = _rows(store.path)
     store.write_interp(pieces=[InterpPiece(new_id(), version, old.feature_id, profile.id,
                                            "point", [(2.0, 49.0)], channel_dataset="c4")])
-    assert sorted(p.channel_dataset for p in store.pieces(version)) == ["", ""]
+    assert sorted(p.channel_dataset for p in store.pieces(version)) == ["", "c4"]
+    assert [r for r in _rows(store.path) if r[0] == moved.id] == before
     store.rebuild_derived(version, {profile.id: profile.chainage})
+
+
+def test_save_piece_keeps_the_channel_in_a_store_made_earlier(tmp_path):
+    store, profile = _store(tmp_path)
+    _without_the_column(store)
+    store = ProjectStore.open(store.path)       # no ensure_interpretation() before it
+    added = _add(store, profile, "point", [(5.0, 49.0)], "c2")
+    version = store.current_version().id
+    assert {p.id: p.channel_dataset for p in store.pieces(version)} == {added.id: "c2"}
+
+
+def test_the_map_layers_name_the_channel_once_a_piece_has_one(tmp_path):
+    def columns(table):
+        with sqlite3.connect(store.path) as db:
+            return [r[1] for r in db.execute(f"PRAGMA table_info({table})")]
+
+    def values(table):
+        with sqlite3.connect(store.path) as db:
+            return dict(db.execute(f"SELECT piece_id, channel FROM {table}").fetchall())
+    store, profile = _store(tmp_path)
+    off = _add(store, profile, "point", [(3.0, 50.0)])
+    version = store.current_version().id
+    chainages = {profile.id: profile.chainage}
+    store.rebuild_derived(version, chainages)
+    assert "channel" not in columns("interp_points_3d")     # no array radar: no new column
+    on = _add(store, profile, "point", [(2.0, 50.0)], "c4")
+    line = _add(store, profile, "line", [(1.0, 50.0), (4.0, 48.0)], "c4")
+    place = ChannelLine(profile.chainage, 0.36)
+    place.label = "Channel 4, LA040034"
+    store.rebuild_derived(version, chainages, {"c4": place})
+    for table in ("interp_points_3d", "interp_lines_3d", "interp_polygons_3d",
+                  "interp_footprints"):
+        assert "channel" in columns(table)
+    assert values("interp_points_3d") == {on.id: "Channel 4, LA040034", off.id: ""}
+    assert values("interp_lines_3d") == {line.id: "Channel 4, LA040034"}
+    assert values("interp_footprints") == {line.id: "Channel 4, LA040034"}
+    # the channel is gone: the pieces are back on the line and name none
+    store.rebuild_derived(version, chainages)
+    assert set(values("interp_points_3d").values()) == {""}
 
 
 def test_the_column_is_added_without_touching_a_row(tmp_path):

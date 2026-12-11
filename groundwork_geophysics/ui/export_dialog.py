@@ -11,7 +11,7 @@ from qgis.PyQt.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButton
                                  QFormLayout, QLabel, QProgressDialog, QVBoxLayout)
 
 from ..export.files import FORMATS, Result, export_scene
-from ..export.gather import Cancelled, gather
+from ..export.gather import Cancelled, gather, slices_note
 from .help import add_help_button, plugin_version
 from .package_dialog import fmt_size
 
@@ -122,6 +122,9 @@ def export_project(store, provider, folder, formats, project: QgsProject | None 
                    progress=progress, cancelled=cancelled)
     if not scene.elements:
         return None
+    note = slices_note(store)
+    if note:
+        scene.notes.append(note)
     return export_scene(scene, folder, formats)
 
 

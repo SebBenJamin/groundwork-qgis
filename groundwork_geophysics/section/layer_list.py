@@ -93,8 +93,6 @@ CHANNEL_POSITION = "{i} of {n} · {offset} m"
 #: the files number the channels 1 to n / with a gap (a channel's file is not in the project)
 CHANNEL_NUMBER = "Channel {number} of {n} · {offset} m"
 CHANNEL_NUMBER_ALONE = "Channel {number} · {offset} m"
-#: a channel named alone (the details of a piece drawn on it)
-CHANNEL_NAME = "Channel {number}"
 CHANNEL_STEP_TIP = ("Step through the channels with the arrows, the mouse wheel over this "
                     "row, or Shift+Page Up and Shift+Page Down. The view and the display stay.")
 CHANNEL_POSITION_TIP = ("Channel {i} of {n}, counted from the left of the line (the files "
@@ -269,13 +267,8 @@ def channel_name(group, dataset_id: str) -> str:
     number its file states, else by its place from the left of the line; a channel whose
     number is not known among numbered ones by its dataset's name (no number is made up).
     "" when it is none of the group's channels."""
-    i = group.index_of(dataset_id)
-    if i is None:
-        return ""
-    channel = group.channels[i]
-    if not group.by_number:
-        return CHANNEL_NAME.format(number=i + 1)
-    return CHANNEL_NAME.format(number=channel.number) if channel.number >= 1 else channel.name
+    from ..core.channel_group import channel_name as named
+    return named(group, dataset_id)
 
 
 def channel_position_tip(group) -> str:

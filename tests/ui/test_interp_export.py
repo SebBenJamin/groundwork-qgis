@@ -101,5 +101,6 @@ def test_export_skips_local_profiles_and_says_so(two, tmp_path):
     ds = None
     assert local.id not in profiles
     assert held_back_lines(st, v, None, held) == [
-        "Profile L7 has no heights yet: set a reference height to compare and export it."]
+        "Profile L7 has no heights yet: set a reference height to compare and export it. "
+        "1 interpretation piece on it is left out."]
     assert held_back_lines(st, v, {_b.id}, held) == []      # nothing of it was asked for

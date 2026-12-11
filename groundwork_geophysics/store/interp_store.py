@@ -17,8 +17,8 @@ from datetime import datetime, timezone
 import numpy as np
 from osgeo import ogr
 
-from ..core.interpretation import (InterpFeature, InterpPiece, InterpVersion, footprint, new_id,
-                                   normalise, place_of, to_3d)
+from ..core.interpretation import (InterpFeature, InterpPiece, InterpVersion, channel_of,
+                                   footprint, new_id, normalise, place_of, to_3d)
 
 _S, _I = ogr.OFTString, ogr.OFTInteger
 VERSION_FIELDS = [("id", _S), ("name", _S), ("frozen", _I), ("created", _S), ("note", _S)]
@@ -33,6 +33,10 @@ PIECE_LATER = [("channel_dataset", _S)]
 DERIVED = {"interp_lines_3d": ogr.wkbLineString25D, "interp_polygons_3d": ogr.wkbPolygon25D,
            "interp_points_3d": ogr.wkbPoint25D, "interp_footprints": ogr.wkbLineString}
 DERIVED_KEYS = [("piece_id", _S), ("feature_id", _S), ("profile_id", _S), ("version_id", _S)]
+#: the column of the map and 3D layers that names the channel of an array radar a piece was
+#: drawn on ("Channel 4, LA040034"; empty without one). Added to a store's layers the first
+#: time a piece has a channel: a store made before, or without array radar, is not changed
+CHANNEL_COLUMN = "channel"
 #: ``interp_grounds``: per frozen version and profile it has pieces on, the remembered ground
 #: (JSON record or empty), the ids of its pieces drawn without heights (JSON), a Keep made
 #: while the profile had no heights and the shift of the local surface those pieces hang
@@ -161,12 +165,16 @@ class InterpStoreMixin:
 
     def _write_piece(self, lyr, p: InterpPiece) -> None:
         self._delete_where(lyr, f"id = {_q(p.id)}")
-        f = ogr.Feature(lyr.GetLayerDefn())
+        defn = lyr.GetLayerDefn()
+        for n, kind in PIECE_LATER:             # a store made before the column: it is added
+            if defn.GetFieldIndex(n) < 0 and getattr(p, n):     # (empty, no row touched)
+                lyr.CreateField(ogr.FieldDefn(n, kind))         # when a piece needs it
+        defn = lyr.GetLayerDefn()
+        f = ogr.Feature(defn)
         for n, _ in PIECE_FIELDS:
             f[n] = (json.dumps([[float(s), float(z)] for s, z in p.vertices])
                     if n == "vertices" else (getattr(p, n) or ""))
-        defn = lyr.GetLayerDefn()
-        for n, _ in PIECE_LATER:                # a store without the column keeps none
+        for n, _ in PIECE_LATER:
             if defn.GetFieldIndex(n) >= 0:
                 f[n] = getattr(p, n) or ""
         lyr.CreateFeature(f)
@@ -428,10 +436,18 @@ class InterpStoreMixin:
         """Write the map and 3D shapes of ``version_id``'s pieces anew: each along its
         profile's line (``chainage_by_profile``), or, for a piece drawn on a channel of an
         array radar that ``places`` knows (channel dataset id -> where it ran,
-        ``core.channel_place``), beside the line where that channel ran."""
+        ``core.channel_place``), beside the line where that channel ran; such a piece names
+        its channel in the column ``channel`` (the place's ``label``), which the layers get
+        when the first piece needs it."""
         feats = {f.id: f for f in self.features(version_id)}
         pieces = self.pieces(version_id)
+        channels = {p.id: channel_of(p, places) for p in pieces}
         with self._ds(write=True) as ds:
+            if any(channels.values()):
+                for name in DERIVED:
+                    lyr = ds.GetLayerByName(name)
+                    if lyr.GetLayerDefn().GetFieldIndex(CHANNEL_COLUMN) < 0:
+                        lyr.CreateField(ogr.FieldDefn(CHANNEL_COLUMN, _S))
             src = ds.GetLayerByName("interp_features").GetLayerDefn()
             extra = [src.GetFieldDefn(i) for i in range(src.GetFieldCount())
                      if src.GetFieldDefn(i).GetName() not in _BASE]
@@ -453,23 +469,26 @@ class InterpStoreMixin:
                     target = {"line": "interp_lines_3d", "polygon": "interp_polygons_3d",
                               "point": "interp_points_3d"}[p.kind]
                     self._derived_row(ds.GetLayerByName(target), p, feats.get(p.feature_id),
-                                      _geom3d(p, ch))
+                                      _geom3d(p, ch), channels[p.id])
                     if p.kind != "point":
                         line = ogr.Geometry(ogr.wkbLineString)
                         for x, y in footprint(p, ch):
                             line.AddPoint_2D(x, y)
                         self._derived_row(ds.GetLayerByName("interp_footprints"), p,
-                                          feats.get(p.feature_id), line)
+                                          feats.get(p.feature_id), line, channels[p.id])
             except BaseException:
                 ds.RollbackTransaction()
                 raise
             ds.CommitTransaction()
 
     @staticmethod
-    def _derived_row(lyr, p: InterpPiece, feat: InterpFeature | None, geom) -> None:
+    def _derived_row(lyr, p: InterpPiece, feat: InterpFeature | None, geom,
+                     channel: str = "") -> None:
         f = ogr.Feature(lyr.GetLayerDefn())
         f["piece_id"], f["feature_id"] = p.id, p.feature_id
         f["profile_id"], f["version_id"] = p.profile_id, p.version_id
+        if lyr.GetLayerDefn().GetFieldIndex(CHANNEL_COLUMN) >= 0:
+            f[CHANNEL_COLUMN] = channel
         if feat is not None:
             for n, _ in FEATURE_FIELDS[2:]:
                 f[n] = getattr(feat, n) or ""

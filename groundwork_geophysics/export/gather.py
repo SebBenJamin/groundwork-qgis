@@ -12,17 +12,24 @@ import numpy as np
 
 from ..core.colors import ColorScale
 from ..core.context import is_column
-from ..core.dataset_types import FILL_KIND, quantity_label
-from ..core.interpretation import place_of, to_3d
+from ..core.dataset_types import FILL_KIND, is_radar_kind, is_trace_kind, quantity_label
+from ..core.interpretation import channel_of, place_of, to_3d
 from .scene import LINES, ON_VERTICES, POINTS, SURFACE, Element, Scene, Table, Values
 
 PROFILES, STATIONS, MODELS = "Profiles", "Stations", "Models"
 SOUNDINGS, BOREHOLES, INTERPRETATION = "Soundings", "Boreholes", "Interpretation"
-NO_HEIGHTS = ("Profile {name} has no heights yet and is left out: its section is drawn in "
-              "depth. Set a reference height to export it.")
+NO_HEIGHTS = ("Profile {name} has no heights yet and is left out{pieces}: its section is "
+              "drawn in depth. Set a reference height to export it.")
+#: several profiles without heights are named in one note (the first ``NAMED`` by name)
+NO_HEIGHTS_MANY = ("{n} profiles have no heights yet and are left out{pieces}: their "
+                   "sections are drawn in depth. Set a reference height to export them "
+                   "({names}).")
+NAMED = 5
 NOT_READ = "{name} could not be read and is left out: {error}"
-NO_TRACES = ("Trace sections (seismic reflection, radar) are not in this export yet: "
-             "{names}.")
+#: "7 radargrams on 1 profile and 2 seismic sections on 2 profiles are not exported"
+NO_TRACES = "{what} not exported: trace sections are not in this export yet."
+NO_SLICES = ("{n} time {slices} not exported: {they} in the folder {folder} "
+             "beside the project.")
 NO_READINGS = "Measured data and misfit (pseudosections) are not in this export: {names}."
 NO_PLACE = "{name} has no map position or height and is left out."
 #: colours a colour scale is handed over with
@@ -41,7 +48,11 @@ def gather(store, provider, name: str, crs_name: str = "", source: str = "",
     are called between profiles."""
     scene = Scene(name, store.crs_authid, crs_name, source=source)
     profiles = store.profiles()
-    traces, readings, seen = [], [], set()
+    readings, seen, local = [], set(), []
+    traces: dict = {}                               # radar or not -> {profile id: how many}
+    of_profile: dict = {}
+    for d in store.datasets():                      # asked once, not per profile
+        of_profile.setdefault(d.profile_id, []).append(d)
     for i, profile in enumerate(profiles):
         if cancelled is not None and cancelled():
             raise Cancelled()
@@ -49,7 +60,7 @@ def gather(store, provider, name: str, crs_name: str = "", source: str = "",
             progress(100.0 * i / max(1, len(profiles)))
         label = profile.name or profile.id
         if provider.is_local(profile.id):
-            scene.notes.append(NO_HEIGHTS.format(name=label))
+            local.append(profile)
             continue
         surface = provider.surface(profile.id)
         ground = None if surface is None else surface.line
@@ -57,28 +68,106 @@ def gather(store, provider, name: str, crs_name: str = "", source: str = "",
             continue
         scene.elements.append(_profile_line(profile, label, ground))
         scene.elements += _stations(store, profile, label, ground)
-        for layer in provider.layers(profile.id):
+        datasets = of_profile.get(profile.id, [])
+        for d in datasets:                          # counted from what the project says:
+            if is_trace_kind(d.kind):               # a trace section is not read for this
+                count = traces.setdefault(is_radar_kind(d.kind), {})
+                count[profile.id] = count.get(profile.id, 0) + 1
+        # a profile with nothing but trace sections is not built: nothing of it is exported
+        built = provider.layers(profile.id) if any(
+            not is_trace_kind(d.kind) for d in datasets) else []
+        for layer in built:
             d = layer.dataset
             title = _titled(label, d.name or d.id)
-            if d.kind == FILL_KIND:
+            if d.kind == FILL_KIND or is_trace_kind(d.kind):
                 continue                            # drawn from the soundings, which follow
             if layer.error:
                 scene.notes.append(NOT_READ.format(name=title, error=layer.error))
             elif layer.traces is not None or layer.mesh is None:
-                traces.append(title)
+                count = traces.setdefault(False, {})
+                count[profile.id] = count.get(profile.id, 0) + 1
             elif layer.mesh.readings is not None:
                 readings.append(title)
             else:
                 scene.elements.append(_model(profile, title, layer, ground, contours))
         scene.elements += _columns(provider, profile, ground, layer_name, seen, scene.notes)
-    scene.elements += _interpretation(store, provider, profiles)
+    left_out = _pieces_on(store, {p.id for p in local})
+    if scene.elements:                              # with nothing to export, nothing is read
+        scene.elements += _interpretation(store, provider,
+                                          [p for p in profiles if p not in local])
+    scene.notes[:0] = _no_heights(local, left_out)
     if traces:
-        scene.notes.append(NO_TRACES.format(names=", ".join(traces)))
+        scene.notes.append(NO_TRACES.format(what=_trace_counts(traces)))
     if readings:
         scene.notes.append(NO_READINGS.format(names=", ".join(readings)))
     if progress is not None:
         progress(100.0)
     return scene
+
+
+def _many(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def _trace_counts(traces: dict) -> str:
+    """"7 radargrams on 1 profile and 2 seismic sections on 2 profiles are"."""
+    parts = []
+    for radar, one, many in ((True, "radargram", "radargrams"),
+                             (False, "seismic section", "seismic sections")):
+        counts = traces.get(radar)
+        if counts:
+            parts.append(_many(sum(counts.values()), one, many) + " on "
+                         + _many(len(counts), "profile", "profiles"))
+    total = sum(sum(c.values()) for c in traces.values())
+    return " and ".join(parts) + (" is" if total == 1 else " are")
+
+
+def _pieces_on(store, profile_ids: set) -> dict:
+    """profile id -> how many pieces of the current interpretation lie on it, for
+    ``profile_ids``."""
+    if not profile_ids:
+        return {}
+    try:
+        pieces = store.pieces(store.current_version().id)
+    except Exception:                       # noqa: BLE001 - a store without interpretation
+        return {}
+    out: dict = {}
+    for piece in pieces:
+        if piece.profile_id in profile_ids:
+            out[piece.profile_id] = out.get(piece.profile_id, 0) + 1
+    return out
+
+
+def _no_heights(local: list, pieces: dict) -> list:
+    """The notes for the profiles left out for lack of heights, with how many
+    interpretation pieces are left out with them; many profiles in one note."""
+    def with_pieces(n: int, on: str) -> str:
+        return "" if not n else (", with " + _many(n, "interpretation piece",
+                                                   "interpretation pieces") + f" on {on}")
+    if len(local) <= NAMED:
+        return [NO_HEIGHTS.format(name=p.name or p.id,
+                                  pieces=with_pieces(pieces.get(p.id, 0), "it"))
+                for p in local]
+    names = ", ".join(p.name or p.id for p in local[:NAMED]) + f" and {len(local) - NAMED} more"
+    return [NO_HEIGHTS_MANY.format(n=len(local), names=names,
+                                   pieces=with_pieces(sum(pieces.values()), "them"))]
+
+
+def slices_note(store) -> str:
+    """The note that names the project's time slices, which no export holds: "" when it has
+    none (they are GeoTIFF files in the store's slice folder)."""
+    from pathlib import Path
+    path = Path(store.path)
+    folder = path.with_name(path.stem + "_slices")
+    try:
+        n = sum(1 for f in folder.iterdir() if f.suffix.lower() in (".tif", ".tiff"))
+    except OSError:
+        return ""
+    if not n:
+        return ""
+    return NO_SLICES.format(n=n, slices="slice is" if n == 1 else "slices are",
+                            they="it is a GeoTIFF file" if n == 1 else "they are GeoTIFF files",
+                            folder=folder.name)
 
 
 def _titled(profile: str, name: str) -> str:
@@ -303,9 +392,9 @@ def _interpretation(store, provider, profiles) -> list:
         pieces = store.pieces(version.id)
     except Exception:                       # noqa: BLE001 - a store without interpretation
         return []
-    chainage = {p.id: p.chainage for p in profiles if not provider.is_local(p.id)}
+    chainage = {p.id: p.chainage for p in profiles}     # those with heights
     try:
-        places = provider.channel_places(version.id)
+        places = provider.channel_places(version.id, set(chainage))
     except Exception:                       # noqa: BLE001 - then on the line, as without
         places = {}
     names = {p.id: p.name or p.id for p in profiles}
@@ -316,45 +405,50 @@ def _interpretation(store, provider, profiles) -> list:
             continue                                # the profile is left out and named
         xyz = to_3d(piece, place_of(piece, chainage, places))
         (points if piece.kind == "point" else lines).setdefault(piece.feature_id, []).append(
-            (names[piece.profile_id], piece.kind, xyz))
+            (names[piece.profile_id], piece.kind, xyz, channel_of(piece, places)))
     out = []
     for fid, feat in features.items():
         title = " - ".join(x for x in (feat.name, feat.type) if x) or "unnamed"
         about = "; ".join(x for x in (f"confidence: {feat.confidence}" if feat.confidence
                                       else "", feat.note) if x)
         if fid in lines:
-            vertices, cells, where, kinds = [], [], [], []
-            for profile_name, kind, xyz in lines[fid]:
+            vertices, cells, where, kinds, channels = [], [], [], [], []
+            for profile_name, kind, xyz, channel in lines[fid]:
                 start = len(vertices)
                 vertices += xyz
                 k = len(xyz) - 1
                 cells += [(start + j, start + j + 1) for j in range(k)]
                 where += [profile_name] * k
                 kinds += ["outline" if kind == "polygon" else "line"] * k
+                channels += [channel] * k
             if cells:
                 out.append(Element(LINES, title, INTERPRETATION, np.array(vertices), cells,
                                    [Values("profile", texts=where),
-                                    Values("drawn as", texts=kinds)], about,
+                                    Values("drawn as", texts=kinds),
+                                    Values("channel", texts=channels)], about,
                                    table=_piece_table(title, feat, lines[fid])))
         if fid in points:
             rows = points[fid]
             out.append(Element(POINTS, f"{title} (points)" if fid in lines else title,
-                               INTERPRETATION, np.array([xyz[0] for _n, _k, xyz in rows]),
-                               None, [Values("profile", texts=[n for n, _k, _x in rows],
+                               INTERPRETATION, np.array([r[2][0] for r in rows]),
+                               None, [Values("profile", texts=[r[0] for r in rows],
+                                             on=ON_VERTICES),
+                                      Values("channel", texts=[r[3] for r in rows],
                                              on=ON_VERTICES)], about,
                                table=_piece_table(title, feat, rows)))
     return out
 
 
 def _piece_table(title: str, feat, rows) -> Table:
-    cols: dict = {k: [] for k in ("name", "type", "confidence", "profile", "drawn_as",
-                                  "piece", "x", "y", "z")}
-    for number, (profile_name, kind, xyz) in enumerate(rows, 1):
+    cols: dict = {k: [] for k in ("name", "type", "confidence", "profile", "channel",
+                                  "drawn_as", "piece", "x", "y", "z")}
+    for number, (profile_name, kind, xyz, channel) in enumerate(rows, 1):
         for x, y, z in xyz:
             for key, value in (("name", feat.name), ("type", feat.type),
                                ("confidence", feat.confidence), ("profile", profile_name),
-                               ("drawn_as", kind), ("piece", number), ("x", x), ("y", y),
-                               ("z", z)):
+                               ("channel", channel), ("drawn_as", kind), ("piece", number),
+                               ("x", x), ("y", y), ("z", z)):
                 cols[key].append(value)
     return Table(title, cols, "One row per vertex; rows with the same piece number are one "
-                              "line, outline or point.")
+                              "line, outline or point. channel: the channel of an array "
+                              "radar the piece was drawn on (empty without one).")

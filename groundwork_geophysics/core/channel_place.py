@@ -36,6 +36,10 @@ class ChannelLine:
     """A channel that ran ``offset`` metres beside the profile's line (``chainage``; positive
     to the left of its direction): the same place the time slices put its traces at."""
 
+    #: the channel as tables and attribute columns name it ("Channel 4, LA040034"); set by
+    #: who knows the channel (``SectionDataProvider.channel_places``)
+    label = ""
+
     def __init__(self, chainage, offset: float):
         self._chainage, self._offset = chainage, float(offset)
 
@@ -84,6 +88,9 @@ class ChannelTrack:
     the distances ``s`` along the profile (as the section places the traces). Positions that
     are no numbers are left out, and of several at one distance the first counts. Raises
     ValueError when fewer than two places are left."""
+
+    #: as ``ChannelLine.label``
+    label = ""
 
     def __init__(self, s, xy, tolerance: float = TOLERANCE):
         s = np.asarray(s, dtype=np.float64).ravel()

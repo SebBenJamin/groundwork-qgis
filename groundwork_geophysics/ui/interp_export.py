@@ -10,13 +10,16 @@ import os
 
 from osgeo import ogr, osr
 
-from ..core.interpretation import place_of
+from ..core.interpretation import channel_of, place_of
 from ..store.interp_store import _geom3d
 
 GPKG_LAYERS = {"line": ("lines_3d", ogr.wkbLineString25D),
                "polygon": ("polygons_3d", ogr.wkbPolygon25D),
                "point": ("points_3d", ogr.wkbPoint25D)}
-FIELDS = ("feature_id", "name", "type", "confidence", "note", "profile_id", "version")
+#: ``channel``: the channel of an array radar the piece was drawn on ("Channel 4,
+#: LA040034"), empty for a piece without one
+FIELDS = ("feature_id", "name", "type", "confidence", "note", "profile_id", "version",
+          "channel")
 
 
 def _rows(store, version_id: str, feature_ids, held_back=frozenset(), places=None):
@@ -32,11 +35,12 @@ def _rows(store, version_id: str, feature_ids, held_back=frozenset(), places=Non
         yield p, feats.get(p.feature_id), _geom3d(p, place_of(p, chainages, places))
 
 
-def _values(p, feat, version_name: str) -> dict:
+def _values(p, feat, version_name: str, places=None) -> dict:
     return {"feature_id": p.feature_id,
             "name": feat.name if feat else "", "type": feat.type if feat else "",
             "confidence": feat.confidence if feat else "", "note": feat.note if feat else "",
-            "profile_id": p.profile_id, "version": version_name}
+            "profile_id": p.profile_id, "version": version_name,
+            "channel": channel_of(p, places)}
 
 
 _TRANSLIT = {"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss",
@@ -67,13 +71,21 @@ def _ring_as_line(geom):
 def held_back_lines(store, version_id: str, feature_ids: set[str] | None,
                     held_back) -> list[str]:
     """``NO_HEIGHTS`` for each profile in ``held_back`` (profiles without heights) that has
-    pieces among those asked for, in profile order."""
+    pieces among those asked for, in profile order, each with how many of its pieces are
+    left out with it."""
     from ..section.data import NO_HEIGHTS
-    with_pieces = {p.profile_id for p in store.pieces(version_id)
-                   if p.profile_id in held_back
-                   and (feature_ids is None or p.feature_id in feature_ids)}
-    return [NO_HEIGHTS.format(name=p.name or p.id) for p in store.profiles()
-            if p.id in with_pieces]
+    with_pieces: dict[str, int] = {}
+    for p in store.pieces(version_id):
+        if p.profile_id in held_back and (feature_ids is None or p.feature_id in feature_ids):
+            with_pieces[p.profile_id] = with_pieces.get(p.profile_id, 0) + 1
+    return [NO_HEIGHTS.format(name=p.name or p.id) + " " + left_out_pieces(with_pieces[p.id])
+            for p in store.profiles() if p.id in with_pieces]
+
+
+def left_out_pieces(n: int) -> str:
+    """How many pieces a profile without heights holds back, as a sentence."""
+    return (f"{n} interpretation piece{'' if n == 1 else 's'} on it "
+            f"{'is' if n == 1 else 'are'} left out.")
 
 
 def export_pieces(store, version_id: str, feature_ids: set[str] | None, path: str,
@@ -119,7 +131,7 @@ def export_pieces(store, version_id: str, feature_ids: set[str] | None, path: st
                     layers[name] = lyr
                 lyr = layers[name]
                 f = ogr.Feature(lyr.GetLayerDefn())
-                for n, value in _values(p, feat, version_name).items():
+                for n, value in _values(p, feat, version_name, places).items():
                     f[n] = value
                 if p.kind == "polygon" and geom.GetGeometryType() != ogr.wkbPolygon25D:
                     geom = ogr.ForceTo(geom, ogr.wkbPolygon25D)

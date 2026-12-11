@@ -94,6 +94,34 @@ class ChannelGroup:
         return self if i is None else replace(self, shown=i)
 
 
+#: a channel named alone, as its row in the Layers list names it
+CHANNEL_NAME = "Channel {number}"
+
+
+def channel_name(group: ChannelGroup, dataset_id: str) -> str:
+    """"Channel 4": the channel ``dataset_id`` of ``group`` as its row names it, by the
+    number its file states, else by its place from the left of the line; a channel whose
+    number is not known among numbered ones by its dataset's name (no number is made up).
+    "" when it is none of the group's channels."""
+    i = group.index_of(dataset_id)
+    if i is None:
+        return ""
+    channel = group.channels[i]
+    if not group.by_number:
+        return CHANNEL_NAME.format(number=i + 1)
+    return CHANNEL_NAME.format(number=channel.number) if channel.number >= 1 else channel.name
+
+
+def channel_label(group: ChannelGroup, dataset_id: str) -> str:
+    """"Channel 4, LA040034": a channel as its row names it and its dataset's name, for
+    tables and attribute columns; "" when it is none of the group's channels."""
+    i = group.index_of(dataset_id)
+    if i is None:
+        return ""
+    name, dataset = channel_name(group, dataset_id), group.channels[i].name
+    return name if name == dataset else f"{name}, {dataset}"
+
+
 def _natural(text: str) -> list:
     """A sort key that counts the numbers in ``text`` as numbers ("Ch 2" before "Ch 10")."""
     return [(0, int(t), "") if t.isdigit() else (1, 0, t.lower())

@@ -131,6 +131,14 @@ def place_of(piece: InterpPiece, chainages: dict, places: dict | None = None):
     return place if place is not None else chainages.get(piece.profile_id)
 
 
+def channel_of(piece: InterpPiece, places: dict | None = None) -> str:
+    """The channel of an array radar ``piece`` was drawn on, as tables name it ("Channel 4,
+    LA040034": the label of its place in ``places``); "" for a piece without a channel or
+    whose channel is not among them."""
+    place = (places or {}).get(piece.channel_dataset) if piece.channel_dataset else None
+    return str(getattr(place, "label", "") or "")
+
+
 def to_3d(piece: InterpPiece, chainage) -> list[tuple[float, float, float]]:
     """Real-world (x, y, z) vertices of ``piece`` (closed ring for polygons)."""
     verts = [(float(s), float(z)) for s, z in piece.vertices]
