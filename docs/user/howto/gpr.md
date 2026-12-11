@@ -348,14 +348,18 @@ channel shown is remembered with the project, for each profile.
 
 The channels of a pass have **one look**: what you set in **Display…** on the channel shown
 (clip, filters, gain, **Show down to**, colours) holds for all of them, and so do the tick
-and the opacity of the row. With **Clip** in percent each channel is clipped at its own
-amplitudes; type the limits to give all channels the same ones. Time zero, velocity and the
-other settings of **Dataset info…** stay each channel's own. The row's right-click menu is
-that of the channel shown.
+and the opacity of the row. With **Clip at** in percent the clip amplitude is worked out once
+for the swath, from all its channels as they are shown (after the filters and the gain): the
+same amplitude has the same colour on every channel, so a channel that is weaker or stronger
+than its neighbours looks weaker or stronger while you step. The **Minimum** and **Maximum**
+in **Display…** show these shared limits. A channel whose file cannot be read is left out of
+them. Time zero, velocity and the other settings of **Dataset info…** stay each channel's
+own. The row's right-click menu is that of the channel shown.
 
 To lay two channels over each other, right-click the row and tick **Show Channels as
 Separate Layers**: every channel is a row of its own again, with its own tick, opacity and
-look. Untick it (on any channel's row) to get the one row back. The switch is kept per
+look, and each is clipped at its own amplitudes, as any other radargram is. Untick it (on
+any channel's row) to get the one row back. The switch is kept per
 profile.
 
 Radargrams that all lie on the line (see

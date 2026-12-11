@@ -984,6 +984,36 @@ def limit_sample(values, skip: int = 0) -> np.ndarray:
     return np.array(_sample(_data_part(np.asarray(values), skip)))
 
 
+#: about this many values in all are gained for the colour limits several sections share
+POOL_VALUES = 1 << 19
+#: and at least this many of each section, however many sections share them
+POOL_LEAST = 1 << 14
+
+
+def pooled_sample(parts, limit: int = POOL_VALUES) -> np.ndarray:
+    """The values the colour limits shared by several sections are worked out from (the
+    channels of one swath of an array radar): one float32 array holding a sample
+    (``limit_sample``) of every section's values as shown. ``parts``: one
+    ``(section, gain, time_zero, skip)`` per section, as ``display_values`` takes them.
+
+    Of each section a part of the traces is gained (``limit_traces``), so that all of them
+    together cost about as much as ``limit`` values, however many they are (never less than
+    ``POOL_LEAST`` values of one). The sections count alike (a short one with all it has):
+    their samples are put together in the order given and thinned regularly to
+    ``SAMPLE_LIMIT``."""
+    parts = list(parts)
+    if not parts:
+        return np.zeros(0, np.float32)
+    each = max(POOL_LEAST, int(limit) // len(parts))
+    samples = []
+    for section, gain, time_zero, skip in parts:
+        part = limit_traces(section, gain, each)
+        shown = display_values(part, gain, time_zero=time_zero, skip=skip)
+        samples.append(np.asarray(limit_sample(shown, skip), np.float32))
+        del shown
+    return np.array(_sample(np.concatenate(samples)))
+
+
 def color_limits(values, percent: float, skip: int = 0) -> tuple[float, float]:
     """Colour range for ``values`` (a TraceSection or an array) clipped at the ``percent``
     percentile of the absolute values: ``(-c, c)`` for signed data, ``(0, c)`` for data that

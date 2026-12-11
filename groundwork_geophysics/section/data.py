@@ -346,6 +346,32 @@ class SectionLayer:
     #: a trace section shown down to a depth (``LayerStyle.max_depth``): the whole hung
     #: section, of which ``traces`` is the part shown; None when ``traces`` is the whole
     whole_traces: PlacedTraces | None = None
+    #: a channel of an array radar shown in its group: the swath whose clip it shares
+    #: (``Swath``); None for any other layer, which is clipped by its own values
+    swath: "Swath | None" = None
+
+
+@dataclass(frozen=True, eq=False)
+class SwathChannel:
+    """One channel of a ``Swath``: its dataset id, its section as shown (hung, cut to the
+    depth shown), the display options it is drawn with, the key of its read (None: not
+    known, its samples say which it is) and its antenna's frequency over that of the channel
+    the look belongs to (None: the same, or not known)."""
+    dataset_id: str
+    traces: PlacedTraces
+    gain: DisplayGain
+    read: str | None = None
+    ratio: float | None = None
+
+
+@dataclass(frozen=True, eq=False)
+class Swath:
+    """The channels of an array radar on one profile that are shown as one group, as they
+    are drawn: their clip in percent is worked out once, from the values shown of all of
+    them (``display_render.swath_limits``), so that the same amplitude has the same colour
+    on every channel and stepping through them shows their true differences. A channel that
+    could not be read is not among them."""
+    channels: tuple
 
 
 def shown_layer(layer: SectionLayer) -> SectionLayer:
@@ -2723,7 +2749,25 @@ class SectionDataProvider:
                                          self._member_style(group, by_id, d))
             layers.append(made[d.id] if d.id in made
                           else self._layer(d, placed[d.id], surface))
+        self._share_clip(group, by_id, made)
         return layers, built.sets, surface
+
+    @staticmethod
+    def _share_clip(group: ChannelGroup, datasets: dict, made: dict) -> None:
+        """Give the layers of ``group``'s channels (``made``, by dataset id) their ``Swath``:
+        those that were read, in the group's order, each as it is drawn."""
+        from .style_store import antenna_ratio
+        shown = datasets[group.current.dataset_id]
+        members = [made[c.dataset_id] for c in group.channels if c.dataset_id in made]
+        members = [la for la in members if la.error is None and la.traces is not None]
+        if len(members) < 2:
+            return
+        swath = Swath(tuple(
+            SwathChannel(la.dataset.id, la.traces, la.style.gain,
+                         None if la.level_cache is None else la.level_cache[1],
+                         antenna_ratio(shown, la.dataset)) for la in members))
+        for la in members:
+            la.swath = swath
 
     def layers(self, profile_id: str) -> list[SectionLayer]:
         return self._assemble(profile_id)[0]

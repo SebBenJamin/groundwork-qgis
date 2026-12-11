@@ -925,14 +925,19 @@ class DisplayDialog(ColorScaleDialog):
         else a sample of a gained copy (the drawing's when it has one; made here otherwise
         from a part of the traces, ``limit_traces``, so that the dialog keeps up on a large
         section, and only the sample kept). Painting the muted zones or not changes no
-        value."""
+        value. For a channel of an array radar shown in its group, the values of all the
+        swath's channels (``display_render.swath_sample``): the limits it is drawn with."""
         from dataclasses import replace
 
         from ..core.trace_section import limit_sample, limit_traces
-        if not gain.active():
+        from .display_render import swath_of, swath_sample
+        swath = swath_of(self._layer)           # a channel of a swath: all its channels count
+        if swath is None and not gain.active():
             return self._traces.section.amplitudes
         gain = replace(gain, show_muted=False)
         hit = self._shown_by_gain.get(gain)
+        if hit is None and swath is not None:
+            hit = self._shown_by_gain[gain] = swath_sample(swath, gain)
         if hit is None:
             placed = self._traces                   # its time zero, not its counter samples
             part = limit_traces(placed.section, gain)

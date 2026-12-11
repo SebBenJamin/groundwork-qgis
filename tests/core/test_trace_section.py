@@ -726,3 +726,62 @@ def test_first_arrival_is_not_taken_from_a_disturbance_in_the_first_samples():
     assert first_arrival(s) == pytest.approx(40e-9, abs=1e-9)
     a[:, 36:40] = [40, -60, 0, 80]                   # a precursor right before it belongs to it
     assert first_arrival(_section(a, step=1e-9)) == pytest.approx(36e-9, abs=1e-9)
+
+
+# -- the values several sections share their colour limits from ---------------------------------
+def _channel(k: int, strength: float, n=30, ns=40):
+    rng = np.random.default_rng(k)
+    return _section((rng.standard_normal((n, ns)) * strength).astype(np.float32))
+
+
+def test_a_pooled_sample_holds_every_sections_values_as_shown():
+    from groundwork_geophysics.core.trace_section import (DisplayGain, color_limits,
+                                                          display_values, pooled_sample)
+    weak, strong = _channel(1, 1.0), _channel(2, 50.0)
+    plain = DisplayGain()
+    pooled = pooled_sample([(weak, plain, 0.0, 0), (strong, plain, 0.0, 0)])
+    assert pooled.dtype == np.float32 and pooled.ndim == 1
+    both = np.concatenate([weak.amplitudes.ravel(), strong.amplitudes.ravel()])
+    assert np.array_equal(pooled, both)                # small sections: every value
+    lo, hi = color_limits(pooled, 98.0)
+    assert color_limits(weak, 98.0)[1] < hi < color_limits(strong, 98.0)[1]
+    # with a display option: the values shown, not the file's
+    swapped = DisplayGain(reverse_polarity=True)
+    shown = pooled_sample([(weak, swapped, 0.0, 0), (strong, swapped, 0.0, 0)])
+    assert np.array_equal(shown, -both)
+    assert np.array_equal(shown[:weak.amplitudes.size],
+                          display_values(weak, swapped).ravel())
+
+
+def test_a_pooled_sample_leaves_out_the_samples_that_are_not_data():
+    from groundwork_geophysics.core.trace_section import DisplayGain, pooled_sample
+    a = _channel(3, 2.0)
+    a.amplitudes[:, :5] = 9999.0                        # a counter in the first samples
+    pooled = pooled_sample([(a, DisplayGain(), 0.0, 5), (a, DisplayGain(balance_traces=True),
+                                                         0.0, 5)])
+    assert pooled.size == 2 * 30 * 35 and np.isfinite(pooled).all()
+    assert np.abs(pooled).max() < 100
+
+
+def test_a_pooled_sample_costs_about_the_same_however_many_sections(monkeypatch):
+    """Of each section only a part of the traces is gained, so that a swath of many channels
+    does not take longer than one of few; never less than ``POOL_LEAST`` values of one."""
+    from groundwork_geophysics.core import trace_section as ts
+    gained = []
+    real = ts.display_values
+
+    def counted(section, gain, **kw):
+        gained.append(section.amplitudes.size)
+        return real(section, gain, **kw)
+    monkeypatch.setattr(ts, "display_values", counted)
+    gain = ts.DisplayGain(reverse_polarity=True)
+    big = _section(np.ones((4000, 100), np.float32))
+    for n in (2, 8):
+        del gained[:]
+        pooled = ts.pooled_sample([(big, gain, 0.0, 0)] * n, limit=400_000)
+        assert len(gained) == n and sum(gained) <= 400_000
+        assert pooled.size <= ts.SAMPLE_LIMIT
+    del gained[:]
+    ts.pooled_sample([(big, gain, 0.0, 0)] * 40, limit=400_000)
+    assert all(ts.POOL_LEAST - 100 <= g <= ts.POOL_LEAST for g in gained)
+    assert ts.pooled_sample([]).size == 0

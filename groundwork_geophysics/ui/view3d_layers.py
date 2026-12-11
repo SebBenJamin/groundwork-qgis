@@ -705,6 +705,10 @@ def _trace_signature(section_layer, profile, topo) -> str:
         h.update(np.ascontiguousarray(a, dtype=float).tobytes())
     h.update(repr((None if sc is None else (sc.cmap, sc.vmin, sc.vmax, sc.log, sc.ramp, sc.lut),
                    style.clip_percent, style.gain)).encode())
+    from ..section.display_render import swath_limits, swath_of
+    swath = None if style.clip_percent is None else swath_of(section_layer)
+    if swath is not None:                       # clipped with its swath: by all its channels
+        h.update(repr(swath_limits(swath, style.clip_percent)).encode())
     return h.hexdigest()[:10]
 
 
