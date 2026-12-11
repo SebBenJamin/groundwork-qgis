@@ -92,9 +92,11 @@ SEGY = "segy"
 #: readers of radar files (``radar_box.RadarBox``)
 RADAR_READERS = ("gssi_dzt", "gssi_nx", "pulseekko", "impulseradar", "ids_dt")
 #: the last radar settings that are not about one file: where time zero lies, how the traces
-#: are placed (never the velocity, time zero or height)
+#: are placed; and the velocity the user gave, offered (marked so) only to a file that states
+#: none (never time zero or a height)
 RADAR_SETTINGS_KEY = f"{LEGACY_ID}/import/radar"
 RADAR_REMEMBERED = ("zero", "position")
+RADAR_KEPT = RADAR_REMEMBERED + ("velocity",)
 SEGYIO = "segyio"
 SEGYIO_MISSING = ("Reading SEG-Y needs the free library segyio (0.4 MB), which is not "
                   "installed.")
@@ -374,7 +376,7 @@ def _remember_segy(options: dict) -> None:
 
 def _remember_radar(options: dict) -> None:
     QgsSettings().setValue(RADAR_SETTINGS_KEY, json.dumps(
-        {k: options[k] for k in RADAR_REMEMBERED if k in options}))
+        {k: options[k] for k in RADAR_KEPT if k in options}))
 
 
 def radar_file(path: str) -> str:
@@ -1231,11 +1233,14 @@ class AddDataDialog(QDialog):
             if not self._radar_remembered:          # the last file's choices, once
                 self._radar_remembered = True
                 last = _remembered(RADAR_SETTINGS_KEY) or {}
+                velocity = last.get("velocity")
                 last = {k: last[k] for k in RADAR_REMEMBERED if k in last}
                 if last.get("position") == "table" and self._files and \
                         not self._tables_beside():
                     del last["position"]            # no coordinate files here: the box's own
                 self.radar_box.set_options(last)
+                # the user's own last velocity, marked so, for a file that states none
+                self.radar_box.set_remembered_velocity(velocity)
             self._radar_key, self._radar_info = key, info
         self.radar_box.setVisible(True)
 

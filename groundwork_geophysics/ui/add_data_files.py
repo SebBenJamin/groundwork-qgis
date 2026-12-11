@@ -41,6 +41,26 @@ BESIDE_PLACEHOLDER = "not known"
 MAX_TABLE_HEIGHT = 200
 
 
+#: statuses said in a few words in the cell (the full sentence is in its tooltip)
+_SHORT = (("Complete the ", "Settings above first"),
+          ("Assign the columns first", "Columns above first"),
+          ("No coordinate file", "No coordinate file"),
+          ("Recorded without a distance wheel", "No distance wheel"),
+          ("A coordinate file is for one file", "Add it on its own"),
+          ("Enter time zero first", "Time zero above first"))
+
+
+def short_status(text: str) -> str:
+    """A status as the narrow cell shows it: a long known sentence in a few words, an error of
+    the file's reader as "Cannot be read"; any other as it is."""
+    for start, short in _SHORT:
+        if text.startswith(start):
+            return short
+    if len(text) > 40 and ": " in text:         # "<file>: <what the reader says>"
+        return "Cannot be read"
+    return text
+
+
 class FilesBox(QGroupBox):
     """The files chosen together, each with its target profile (an id, ``NEW`` or None)."""
     changed = pyqtSignal()
@@ -255,13 +275,19 @@ class FilesBox(QGroupBox):
         combo.setCurrentIndex(max(0, combo.findData(target)))
 
     def set_status(self, row: int, text: str, tip: str = "") -> None:
-        """The row's status; ``tip``: more for the tooltip (the status text is always in it)."""
+        """The row's status; ``tip``: more for the tooltip (the status text is always in it).
+        A long status shows in a few words (``short_status``), in full in the tooltip, so
+        the narrow cell never cuts a sentence."""
         item = self.table.item(row, self.STATUS)
-        item.setText(text)
+        item.setText(short_status(text))
+        item.setData(Qt.ItemDataRole.UserRole, text)
         item.setToolTip(f"{text}\n{tip}" if tip else text)
 
     def status(self, row: int) -> str:
-        return self.table.item(row, self.STATUS).text()
+        """The row's status in full."""
+        item = self.table.item(row, self.STATUS)
+        full = item.data(Qt.ItemDataRole.UserRole)
+        return full if full is not None else item.text()
 
     def show_time_zero(self, shown: bool) -> None:
         """The "Time zero" column: for radargrams, each file's own (and the hint without

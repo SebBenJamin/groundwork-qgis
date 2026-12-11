@@ -39,6 +39,8 @@ FROM_FILE = "from the file"
 #: a dielectric in a GSSI header is what the instrument was set to, not a measurement
 FROM_HEADER = "from the file's header (an instrument setting; check it)"
 ESTIMATED = "estimated from the first arrival (first break of the direct wave)"
+#: a velocity offered from the last radargram added (the file states none)
+REMEMBERED_VELOCITY = "the velocity you gave the last radargram added; check it"
 #: the choice beside the time zero field: the stored word (``time_zero_from`` in a dataset's
 #: reader options) and what the choice shows; a typed number is the user's own
 SOURCES = (("file", "From the file"), ("first_arrival", "First arrival"),
@@ -469,6 +471,23 @@ class RadarBox(QGroupBox):
         comes from is offered for all of them at once (fewer than 2: not offered). Silent."""
         self._channels = int(n)
         self.all_channels_check.setText(ALL_CHANNELS.format(n=self._channels))
+        self._sync()
+
+    def set_remembered_velocity(self, v_m_s) -> None:
+        """Offer the velocity (m/s) the user gave the last radargram added, marked so, when
+        the file states none and nothing is typed yet. Silent."""
+        try:
+            v = float(v_m_s)
+        except (TypeError, ValueError):
+            return
+        if not (0 < v <= LIGHT) or self.velocity_edit.text().strip() or \
+                (self.info is not None and self.info.dielectric):
+            return
+        self._busy = True
+        try:
+            self._fill_velocity(v, REMEMBERED_VELOCITY)
+        finally:
+            self._busy = False
         self._sync()
 
     def set_offset_measured(self, measured: bool) -> None:

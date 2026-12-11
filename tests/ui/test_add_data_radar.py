@@ -348,8 +348,12 @@ def test_the_time_zero_choice_and_the_placement_are_remembered(
     again.set_file(second)
     box = again.radar_box
     assert box.zero() == "datum" and box.position() == "spacing"
-    assert box.datum_edit.text() == "" and box.velocity_edit.text() == ""
+    assert box.datum_edit.text() == ""
     assert box.spacing_edit.text() == ""
+    # the velocity the user gave last is offered, marked so, for a file that states none
+    from groundwork_geophysics.ui.radar_box import REMEMBERED_VELOCITY
+    assert box.velocity() == pytest.approx(1e8)
+    assert box.velocity_note.text() == REMEMBERED_VELOCITY
 
 
 def test_hanging_on_a_profile_without_heights_is_warned_about(

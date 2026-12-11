@@ -178,6 +178,12 @@ def test_without_coordinates_and_without_a_profile_a_line_is_needed(
     assert all("New profile" not in combo.itemText(i) for i in range(combo.count()))
     assert {box.status(r) for r in range(3)} == {
         "No profile yet"}
+    # a long status is said in a few words in the cell, in full in its tooltip
+    from groundwork_geophysics.ui.add_data_files import short_status
+    assert short_status("Complete the radargram settings first (above)") == \
+        "Settings above first"
+    assert short_status("No coordinate file named LA010001.DT.gps beside it") == \
+        "No coordinate file"
     assert "New Profile" in box.table.item(0, box.STATUS).toolTip()
     # the project has no profile at all: the real blocker is said at once
     assert box.summary_label.text().startswith("These files bring no coordinates, so each swath")
