@@ -34,7 +34,7 @@ from ..core.layout import model_stations
 from ..core.lines import line_from_cloud, line_from_track
 from ..core.model import Dataset, file_fingerprint
 from ..core.numbers import fmt, fmt_count, fmt_sig, fmt_trim
-from ..core.trace_section import Velocity, depth_at, first_arrival
+from ..core.trace_section import Velocity, depth_at, first_arrival, measured_arrival
 from ..section.readout import format_value, unit_label
 from ..core.placement import Placement, fit_report
 from ..core.roles import VERTICAL_KINDS, ModelColumns, guess_model_columns
@@ -1172,16 +1172,17 @@ class AddDataDialog(QDialog):
         return False
 
     def _offer_time_zero(self, result) -> None:
-        """Time zero estimated from the first arrival of the file just read (its leading
-        samples that are not data left out), offered once per read when the file states
-        none; the box keeps a number from the file or the user."""
+        """The first arrival of the file just read (its leading samples that are not data
+        left out), measured once per read: offered as time zero when the file states none
+        (the box keeps a number from the file or the user), and beside the file's own value
+        when it states one, so that the box can say where the two differ."""
         key = (self._radar_key, id(result))
         if key == self._estimated_for:
             return
         self._estimated_for = key
-        if self._radar_info is not None and self._radar_info.time_zero is None:
+        if self._radar_info is not None:
             skip = int(result.provenance.get("reserved_samples") or 0)
-            self.radar_box.set_estimate(first_arrival(result.traces, skip=skip))
+            self.radar_box.set_estimate(*measured_arrival(result.traces, skip=skip))
 
     def _radar_line(self) -> None:
         """The line through a radargram's coordinate file, in the store's CRS, for the
@@ -1693,14 +1694,17 @@ class AddDataDialog(QDialog):
         none: the box's for the file shown above it; for every other file the time zero its
         header states, else its own first-arrival estimate (from the stride of traces the
         estimate takes, ``sample_traces``: the whole file is read only when it is added).
-        The velocity is the box's for all."""
+        With First arrival chosen in the box every file gets its own first arrival, also one
+        whose header states a time zero. The velocity is the box's for all."""
         if path == self._path():
             t = self.radar_box.time_zero()
             if t is None:
                 return "Enter time zero first (above)"
             return t, self.radar_box.time_zero_source()
         options = {k: v for k, v in self._radar_options(path).items() if k not in HANG_KEYS}
-        key = (Path(path).stat().st_mtime, self._reader(), json.dumps(options, sort_keys=True))
+        measure = self.radar_box.source_chosen() == "first_arrival"
+        key = (Path(path).stat().st_mtime, self._reader(), json.dumps(options, sort_keys=True),
+               measure)
         cached = self._radar_zeros.get(path)
         if cached is None or cached[0] != key:
             try:
@@ -1708,9 +1712,13 @@ class AddDataDialog(QDialog):
                 radar = module_of(self._reader())
                 inspect, sample_traces = radar.inspect, radar.sample_traces
                 info = inspect(Path(path))
-                if info.time_zero is not None:
+                found = None
+                if info.time_zero is not None and measure:  # its own, when it is a clear one
+                    t, clear = measured_arrival(sample_traces(Path(path)), skip=info.reserved)
+                    found = (t, "first_arrival") if clear else None
+                if found is None and info.time_zero is not None:
                     found = (float(info.time_zero), "file")
-                else:
+                elif found is None:
                     found = (first_arrival(sample_traces(Path(path)), skip=info.reserved),
                              "estimate")
             except (OSError, ValueError) as exc:
@@ -1728,8 +1736,11 @@ class AddDataDialog(QDialog):
             return ""
         t, how = found
         text = f"{fmt_trim(t * 1e9, 2)} ns"
-        return {"estimate": f"{text} (estimated)", "file": f"{text} (from the file)"}.get(how,
-                                                                                         text)
+        if how == "estimate" and path == self._path() and self._radar_info is not None \
+                and self._radar_info.time_zero is not None:
+            how = "first_arrival"               # chosen in place of the file's value
+        return {"estimate": f"{text} (estimated)", "file": f"{text} (from the file)",
+                "first_arrival": f"{text} (first arrival)"}.get(how, text)
 
     def _cells_offer(self, path: str) -> str:
         """The coarser cells proposed for an over-fine text table ("" for none)."""
@@ -1781,6 +1792,11 @@ class AddDataDialog(QDialog):
             found = self._radar_time_zero(path)
             if not isinstance(found, str):
                 options["time_zero"] = found[0]
+                source = {"file": "file", "estimate": "first_arrival",
+                          "first_arrival": "first_arrival", "user": "user"}.get(found[1])
+                options.pop("time_zero_from", None)     # the box's is the shown file's
+                if source is not None:
+                    options["time_zero_from"] = source
             if array:                                       # an array channel has its own
                 options.pop("lateral_offset", None)
                 if offset:

@@ -59,16 +59,19 @@ from .topography import (FROZEN_GROUNDS, GROUND_CHANGE_M, INTERP_GROUND, KEPT_LO
 #: placement, and how a trace section is hung (velocity, the height of time zero)
 WORKBENCH_KEYS = ("z_kind", "chainage_offset", "placement", "velocity", "velocity_table",
                   "velocity_kind", "zero", "datum", "replacement_velocity", "time_zero",
-                  "ground_smoothing", "lateral_offset")
+                  "time_zero_from", "ground_smoothing", "lateral_offset")
 #: those only used to hang a trace section once read: not in the read key, so trying another
 #: velocity or time zero never reads the file again; ``time_zero`` (s) is the time that lies
-#: on the ground (a radargram's first arrival); ``ground_smoothing`` (m) the length the ground
+#: on the ground, and ``time_zero_from`` where a radargram's comes from ("file": the value its
+#: file states, "first_arrival": measured in its traces, "user": typed; missing in datasets
+#: added before the choice was kept); ``ground_smoothing`` (m) the length the ground
 #: is averaged over for hanging a section on it (0 or missing: as sampled); ``lateral_offset``
 #: (m) how far a radargram's antenna ran beside the profile line, positive to the left of the
 #: line's direction (the channels of an array): the section draws the same with any value,
 #: only a time slice (``time_slices``) puts the traces there
 HANG_KEYS = ("velocity", "velocity_table", "velocity_kind", "zero", "datum",
-             "replacement_velocity", "time_zero", "ground_smoothing", "lateral_offset")
+             "replacement_velocity", "time_zero", "time_zero_from", "ground_smoothing",
+             "lateral_offset")
 #: z kind of a placed trace section in ``SectionDataProvider._placed`` (never a model's)
 TRACES = "traces"
 #: the next step a hanging error ends with

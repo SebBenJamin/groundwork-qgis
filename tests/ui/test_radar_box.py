@@ -290,3 +290,115 @@ def test_dataset_info_shows_the_offset_too(qgis_app):
     assert made.options()["lateral_offset"] == pytest.approx(0.12)
     assert "position" not in made.options()
     made.deleteLater()
+
+
+# -- where time zero comes from ----------------------------------------------------------------
+def _pick(box, source):
+    i = box.time_zero_combo.findData(source)
+    box.time_zero_combo.setCurrentIndex(i)
+    box.time_zero_combo.activated.emit(i)
+
+
+def _enabled(box, source) -> bool:
+    combo = box.time_zero_combo
+    return combo.model().item(combo.findData(source)).isEnabled()
+
+
+def test_the_difference_is_said_in_ns_and_as_depth(qgis_app):
+    from groundwork_geophysics.ui.radar_box import difference_text
+    assert difference_text(6.5 * NS, 3.69 * NS, 1.0e8) == (
+        "The file states 6.50 ns; the first arrival is at 3.69 ns. The difference is 14 cm "
+        "at 0.10 m/ns.")
+    assert difference_text(6.5 * NS, 3.87 * NS, 1.0e8).endswith("is 13 cm at 0.10 m/ns.")
+    assert difference_text(6.5 * NS, 3.69 * NS) == (
+        "The file states 6.50 ns; the first arrival is at 3.69 ns.")     # no velocity yet
+    assert difference_text(60 * NS, 20 * NS, 1.2e8).endswith("is 2.40 m at 0.12 m/ns.")
+    assert difference_text(3.0 * NS, 1.9 * NS, 8.0e6).endswith("less than 1 cm at 0.01 m/ns.")
+    for same in ((6.5 * NS, 5.6 * NS), (6.5 * NS, 7.4 * NS), (None, 3 * NS), (6.5 * NS, None)):
+        assert difference_text(*same, 1.0e8) == ""
+
+
+def test_the_difference_follows_the_qgis_locale(qgis_app):
+    from qgis.PyQt.QtCore import QLocale
+
+    from groundwork_geophysics.ui.radar_box import difference_text
+    before = QLocale()
+    QLocale.setDefault(QLocale(QLocale.Language.German))
+    try:
+        assert difference_text(6.5 * NS, 3.69 * NS, 1.0e8) == (
+            "The file states 6,50 ns; the first arrival is at 3,69 ns. The difference is "
+            "14 cm at 0,10 m/ns.")
+    finally:
+        QLocale.setDefault(before)
+
+
+def test_the_line_appears_when_the_file_and_the_first_arrival_differ(box):
+    from groundwork_geophysics.ui.radar_box import difference_text
+    box.set_info(info(time_zero=6.5 * NS))
+    assert box.time_zero_note.text() == "from the file"
+    assert box.time_zero_combo.currentData() == "file"
+    assert not _enabled(box, "first_arrival")           # not measured yet
+    box.set_estimate(3.69 * NS)
+    assert box.time_zero_note.text() == difference_text(6.5 * NS, 3.69 * NS)
+    assert box.time_zero_edit.text() == "6.5" and box.options()["time_zero_from"] == "file"
+    _type(box.velocity_edit, "0,1")                     # the depth with the velocity typed
+    assert box.time_zero_note.text() == difference_text(6.5 * NS, 3.69 * NS, 1.0e8)
+    box.set_info(info(time_zero=6.5 * NS), "agreeing.dzt")
+    box.set_estimate(6.0 * NS)
+    assert box.time_zero_note.text() == "from the file"
+
+
+def test_the_source_is_chosen_beside_the_field(box):
+    box.set_info(info(time_zero=6.5 * NS))
+    box.set_estimate(3.69 * NS)
+    changed = []
+    box.changed.connect(lambda: changed.append(1))
+    _pick(box, "first_arrival")
+    assert box.time_zero_edit.text() == "3.69" and len(changed) == 1
+    assert box.options()["time_zero"] == pytest.approx(3.69 * NS)
+    assert box.options()["time_zero_from"] == "first_arrival"
+    assert box.source_chosen() == "first_arrival"
+    _pick(box, "file")
+    assert box.options()["time_zero"] == pytest.approx(6.5 * NS)
+    assert box.options()["time_zero_from"] == "file"
+    _type(box.time_zero_edit, "5")                      # typing makes it the user's own
+    assert box.time_zero_combo.currentData() == "user"
+    assert box.options()["time_zero_from"] == "user"
+    assert box.time_zero_note.text().startswith("The file states 6.50 ns")
+
+
+def test_a_source_that_is_not_there_says_why(box):
+    from qgis.PyQt.QtCore import Qt
+
+    from groundwork_geophysics.ui import radar_box
+    box.set_info(info())
+    combo = box.time_zero_combo
+    assert not _enabled(box, "file") and not _enabled(box, "first_arrival")
+    assert combo.itemData(0, Qt.ItemDataRole.ToolTipRole) == radar_box.NO_FILE_VALUE
+    assert combo.itemData(1, Qt.ItemDataRole.ToolTipRole) == radar_box.NOT_MEASURED
+    assert radar_box.NO_FILE_VALUE in combo.toolTip()
+    assert combo.currentIndex() == -1 and "time_zero_from" not in box.options()
+    box.set_estimate(55.18 * NS)
+    assert combo.currentData() == "first_arrival" and _enabled(box, "first_arrival")
+    assert box.options()["time_zero_from"] == "first_arrival"
+    # beside a time zero the file states, an arrival that is not a clear one is not offered
+    box.set_info(info(time_zero=6.5 * NS), "ringing.dzt")
+    box.set_estimate(0.1 * NS, False)
+    assert not _enabled(box, "first_arrival")
+    assert combo.itemData(1, Qt.ItemDataRole.ToolTipRole) == radar_box.NOT_CLEAR
+    assert box.time_zero_note.text() == "from the file"
+
+
+def test_a_stored_time_zero_without_a_source_is_not_given_one(box):
+    """A dataset added before the source was kept: the list shows what the value amounts
+    to, and nothing is added to its options."""
+    box.set_info(info(time_zero=6.5 * NS))
+    box.set_options({"time_zero": 6.5 * NS, "velocity": 1.0e8})
+    assert box.time_zero_combo.currentData() == "file" and box.time_zero_from() == "file"
+    assert "time_zero_from" not in box.options()
+    box.set_options({"time_zero": 4.2 * NS})
+    box.set_estimate(3.69 * NS)
+    assert box.time_zero_combo.currentIndex() == -1 and box.time_zero_from() is None
+    assert box.options()["time_zero"] == pytest.approx(4.2 * NS)      # never moved
+    box.set_options({"time_zero": 3.69 * NS, "time_zero_from": "first_arrival"})
+    assert box.options()["time_zero_from"] == "first_arrival"

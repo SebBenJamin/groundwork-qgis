@@ -29,3 +29,10 @@ For a [radargram](gpr.md) or a [reflection section](reflection-sections.md) the 
 the display steps its picture is shown with, e.g. "Display: time zero 3.7 ns, dewow 7.4 ns,
 background (whole line), AGC 18.5 ns; clip 98 %". These steps change the picture only: the
 traces in the file are unchanged. Change them in **Display…**.
+
+A radargram's time zero has a **Source** beside it: **From the file**, **First arrival** or
+**Set by you**. Where the file's value and the first arrival differ by more than 1 ns, one
+line gives both and the difference in depth; the display line names the source ("time zero
+6.5 ns (from the file)"). For a channel of an array swath the source can be taken for all
+channels at once, each with its own value. See
+[From the file, or the first arrival](gpr.md#from-the-file-or-the-first-arrival).

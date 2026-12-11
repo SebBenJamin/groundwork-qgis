@@ -6,7 +6,11 @@ A reflection section also shows its traces and samples and how it is hung (the v
 rows of "SEG-Y Section": samples in time or depth, sample step, velocity, where time zero
 lies and its height), which can be changed here; how its traces are placed cannot. A
 radargram shows the vertical rows of "Radargram" (velocity or dielectric constant, time zero,
-where time zero lies and its height). Below its rows one line names the display steps its
+where time zero lies and its height). Beside its time zero a list says where the value comes
+from (the file, the measured first arrival, or the user) and switches between the first two;
+for a channel of an array swath the choice can be taken for every channel at once, each
+with its own value, and one line says where the file's value and the first arrival differ.
+Below its rows one line names the display steps its
 picture is shown with (``section.layer_list.display_steps``), since they change the picture
 only and never the file's traces. When the change moves the section and the profile has
 drawings in the shown interpretation version, the user is asked first (the drawings stay at
@@ -42,6 +46,14 @@ READ_KEYS = ("domain", "sample_step")
 MOVE_TEXT = ("The section will move. Drawings on this profile stay at their heights and may no "
              "longer sit on their reflectors. Apply the change?")
 TEXT_TIP = "The 40 lines of text at the start of the file"
+#: said after OK when the time zero of a whole swath was taken from one source
+SWATH_ZERO = {"file": "Time zero of {done} channels of this swath is now the value each "
+                      "channel's file states.",
+              "first_arrival": "Time zero of {done} channels of this swath is now each "
+                               "channel's own first arrival."}
+SWATH_LEFT = {"file": " {n} left as before: the file states no time zero.",
+              "first_arrival": " {n} left as before: the first arrival could not be "
+                               "measured."}
 NO_TEXT_TIP = "The text header of {name} cannot be shown: {why}"
 
 
@@ -90,6 +102,18 @@ def _hanging(options: dict) -> tuple:
             o.get("replacement_velocity") if zero == "datum_ground" else None,
             o.get("time_zero"),
             float(o.get("ground_smoothing") or 0.0) if zero != "datum" else None)
+
+
+def _time_zero_of(d) -> float:
+    """The time zero (s) ``d`` hangs at: the stored one, else the one its file stated, else
+    0 (as ``section.data`` takes it)."""
+    value = (d.reader_options or {}).get("time_zero")
+    if value is None:
+        value = (d.provenance or {}).get("time_zero_file")
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _beside(options: dict) -> float:
@@ -144,6 +168,11 @@ class DatasetInfoDialog(QDialog):
         #: the radargram's distance beside the line was changed (OK): what was drawn on this
         #: channel follows on the map
         self.beside_changed = False
+        #: OK gave the radargram another time zero (time slices made before are old)
+        self.time_zero_changed = False
+        #: what OK did to the time zero of the other channels of the swath, in a sentence
+        #: ("" when that was not asked for)
+        self.swath_report = ""
         self.segy_box = self.radar_box = self.traces_label = self.text_button = None
         #: a trace section's display steps in words; None for a model, without the section's
         #: provider and before the section was drawn (it has no look yet)
@@ -197,8 +226,8 @@ class DatasetInfoDialog(QDialog):
         self._check()
 
     # -- a reflection section ------------------------------------------------------------------
-    def _path(self) -> str:
-        d = self.dataset
+    def _path(self, d=None) -> str:
+        d = self.dataset if d is None else d
         if self.provider is not None:
             return self.provider.source_path(d)
         if os.path.isabs(d.source_path):
@@ -253,8 +282,52 @@ class DatasetInfoDialog(QDialog):
             options["time_zero"] = self._time_zero_shown
         options.setdefault("ground_smoothing", 0.0)     # added before smoothing: off
         box.set_options(options)
+        self._measure(box, path, info)
+        group = self.provider.channels(self.dataset.profile_id) \
+            if self.provider is not None else None
+        if group is not None and group.index_of(self.dataset.id) is not None:
+            box.set_channels(len(group.channels))
         box.changed.connect(self._check)
         box_layout.addWidget(box)
+
+    def _measure(self, box, path: str, info) -> None:
+        """The radargram's first arrival, measured in its file, for the choice beside time
+        zero and the line that says where it differs from the file's value."""
+        from .radar_box import NOT_CLEAR, NOT_READABLE, measured_first_arrival
+        if not os.path.isfile(path):
+            box.set_no_estimate()
+            return
+        reserved = (self.dataset.provenance or {}).get("reserved_samples")
+        found = measured_first_arrival(self.dataset.reader, path, reserved)
+        if found is None or not found[1]:
+            box.set_no_estimate(NOT_READABLE if found is None else NOT_CLEAR)
+        else:
+            box.set_estimate(found[0])
+
+    def _swath_plan(self, source: str) -> tuple[list, int]:
+        """The other channels of the swath with the time zero ``source`` gives each of them
+        (its own file's value, or its own measured first arrival): ([(dataset, time zero
+        in s)], how many have none and are left as they are)."""
+        group = self.provider.channels(self.dataset.profile_id)
+        ids = set(group.ids) - {self.dataset.id}
+        plan, left = [], 0
+        for d in self.store.datasets(self.dataset.profile_id):
+            if d.id not in ids:
+                continue
+            p = d.provenance or {}
+            if source == "file":
+                value = p.get("time_zero_file")
+            else:
+                from .radar_box import measured_first_arrival
+                path = self._path(d)
+                found = measured_first_arrival(d.reader, path, p.get("reserved_samples")) \
+                    if os.path.isfile(path) else None
+                value = found[0] if found is not None and found[1] else None
+            if value is None:
+                left += 1
+            else:
+                plan.append((d, float(value)))
+        return plan, left
 
     def _section_group(self) -> QGroupBox:
         from .segy_box import SegyBox
@@ -325,7 +398,11 @@ class DatasetInfoDialog(QDialog):
         radar = self.radar_box is not None
         zero = self.radar_box.time_zero() if radar else self.segy_box.options().get("time_zero")
         depth = not radar and self.segy_box.domain() == "depth"
-        text = f"Display: {display_steps(style, zero, radar, depth)}. {DISPLAY_ONLY}"
+        word = ""
+        if radar:
+            from .radar_box import SOURCE_WORDS
+            word = SOURCE_WORDS.get(self.radar_box.time_zero_from(), "")
+        text = f"Display: {display_steps(style, zero, radar, depth, word)}. {DISPLAY_ONLY}"
         group = self.provider.channel_group(self.dataset.profile_id)
         if group is not None and group.index_of(self.dataset.id) is not None:
             text += " " + DISPLAY_SWATH.format(n=len(group.channels))
@@ -399,17 +476,45 @@ class DatasetInfoDialog(QDialog):
             if self._time_zero_shown is not None:   # shown, not stored: no move by itself
                 old["time_zero"] = self._time_zero_shown
             moves = _hanging(options) != _hanging(old)
-            self.beside_changed = _beside(options) != _beside(old)
-            if moves and self._drawings_here() and not self._apply_move():
+            source = self.radar_box.all_channels() if self.radar_box is not None else None
+            plan, left = self._swath(source)
+            others = [(o, t) for o, t in plan if t != _time_zero_of(o)]
+            if (moves or others) and self._drawings_here() and not self._apply_move():
                 return                          # nothing saved; the dialog stays open
+            self.beside_changed = _beside(options) != _beside(old)
+            self.time_zero_changed = options.get("time_zero") != old.get("time_zero")
             if moves:
                 d = replace(d, reader_options=options)
                 self.moved = True
-            elif _beside(options) != _beside(old):  # moves nothing in the section
-                kept = {k: v for k, v in (self.dataset.reader_options or {}).items()
-                        if k != "lateral_offset"}
+            else:                               # what moves nothing in the section
+                stored = dict(self.dataset.reader_options or {})
+                kept = {k: v for k, v in stored.items() if k != "lateral_offset"}
                 if _beside(options):
                     kept["lateral_offset"] = _beside(options)
-                d = replace(d, reader_options=kept)
+                if options.get("time_zero_from") not in (None, kept.get("time_zero_from")):
+                    kept.update(time_zero=options["time_zero"],     # the choice is kept
+                                time_zero_from=options["time_zero_from"])
+                if kept != stored:
+                    d = replace(d, reader_options=kept)
+            for other, t in plan:
+                self.store.save_dataset(replace(other, reader_options={
+                    **(other.reader_options or {}), "time_zero": t, "time_zero_from": source}))
+            if source is not None:
+                self.moved = self.moved or bool(others)
+                self.swath_report = SWATH_ZERO[source].format(done=len(plan) + 1) + (
+                    SWATH_LEFT[source].format(n=left) if left else "")
         self.store.save_dataset(d)
         super().accept()
+
+    def _swath(self, source) -> tuple[list, int]:
+        """``_swath_plan`` for ``source`` under a wait cursor (the channels' files are
+        measured); nothing without a source."""
+        if source is None:
+            return [], 0
+        from qgis.PyQt.QtCore import Qt
+        from qgis.PyQt.QtWidgets import QApplication
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            return self._swath_plan(source)
+        finally:
+            QApplication.restoreOverrideCursor()

@@ -4,8 +4,8 @@ import pytest
 
 from groundwork_geophysics.core.trace_section import (
     DisplayGain, TraceSection, Velocity, agc, color_limits, depth_at, dielectric_from_velocity,
-    display_values, first_arrival, ground_time, muted_mask, place, reduce_image, sample_depths,
-    velocity_from_dielectric)
+    display_values, first_arrival, ground_time, measured_arrival, muted_mask, place, reduce_image,
+    sample_depths, velocity_from_dielectric)
 
 
 def _section(a, **kw):
@@ -785,3 +785,45 @@ def test_a_pooled_sample_costs_about_the_same_however_many_sections(monkeypatch)
     ts.pooled_sample([(big, gain, 0.0, 0)] * 40, limit=400_000)
     assert all(ts.POOL_LEAST - 100 <= g <= ts.POOL_LEAST for g in gained)
     assert ts.pooled_sample([]).size == 0
+
+
+def _clipped(lead: int, level: float = 3285.0) -> np.ndarray:
+    """A processed trace whose samples before its start time are clipped: the recorder's
+    rest level from ``lead`` on, the first half of the direct wave from ``lead`` + 16, then
+    quiet traces with a weak reflection."""
+    a = np.zeros(200, np.float32)
+    a[:lead] = np.linspace(250.0, 100.0, lead)
+    a[lead:lead + 15] = -level + np.linspace(0.0, -40.0, 15)       # not quite constant
+    a[lead + 15] = 120.0
+    a[lead + 16:lead + 29] = level - np.linspace(40.0, 0.0, 13)
+    a[lead + 40:lead + 44] = [-60, 150, -90, 30]
+    return np.tile(a, (30, 1))
+
+
+def test_a_first_arrival_is_a_measurement_only_after_a_quiet_stretch():
+    a = np.zeros((50, 200), np.float32)
+    a[:, 40:44] = [300, -500, 400, -100]
+    assert measured_arrival(_section(a, step=1e-9)) == (pytest.approx(40e-9), True)
+    ringing = a.copy()
+    ringing[:, :40] = np.tile([40.0, -40.0], 20)     # never quiet before the wave
+    t, clear = measured_arrival(_section(ringing, step=1e-9))
+    assert (t, clear) == (first_arrival(_section(ringing, step=1e-9)), False)
+    assert measured_arrival(_section(np.zeros((3, 10)), first=0.002)) == (0.002, False)
+
+
+def test_the_first_arrival_of_clipped_samples_is_where_they_leave_the_rest_level():
+    """A processed array file holds its samples before the start time clipped: the level the
+    recorder rests at and the first half of the direct wave are two flat stretches. The
+    arrival is where the traces leave the first of them, as in the raw file."""
+    assert measured_arrival(_section(_clipped(7), step=1e-9)) == (pytest.approx(22e-9), True)
+    late = _clipped(58)                              # a channel whose wave comes later
+    late[:, 22:50] = 0.0                             # quiet, then a ramp down to the level
+    late[:, 50:58] = np.linspace(-9.0, -261.0, 8)
+    assert measured_arrival(_section(late, step=1e-9)) == (pytest.approx(73e-9), True)
+
+
+def test_the_flat_top_of_a_densely_sampled_wavelet_is_not_taken_for_clipped():
+    t = np.arange(600)
+    wave = np.where((t >= 100) & (t < 500), np.sin((t - 100) * 2 * np.pi / 400), 0.0) * 1000
+    s = _section(np.tile(wave.astype(np.float32), (20, 1)), step=1e-9)
+    assert first_arrival(s) == pytest.approx(104e-9, abs=1e-9)     # 5 % of the top

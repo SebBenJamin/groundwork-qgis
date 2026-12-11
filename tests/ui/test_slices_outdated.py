@@ -123,7 +123,7 @@ def test_another_distance_beside_the_line_says_it(qgis_app, swath, project, tmp_
     ll.say = said.append
 
     class Changed:
-        moved, beside_changed = False, True
+        moved, beside_changed, time_zero_changed, swath_report = False, True, False, ""
 
         def __init__(self, *a, **k):
             pass
@@ -153,3 +153,41 @@ def test_a_deleted_swaths_profile_leaves_no_channel_entry(swath):
     prov.on_style.append(lambda: told.append(1))
     prov.forget_profile(p.id)
     assert prov.channel_settings() == {} and told
+
+
+@pytest.mark.parametrize("report", ["", "Time zero of 5 channels of this swath is now each "
+                                        "channel's own first arrival."])
+def test_another_time_zero_says_that_the_slices_are_old(qgis_app, swath, project, tmp_path,
+                                                        monkeypatch, report):
+    """Time slices count their windows from each radargram's time zero: after a change in
+    Dataset info… the slices made before are old, said with what was done to a swath."""
+    from groundwork_geophysics.section.layer_list import LayerList
+    from groundwork_geophysics.ui import dataset_info_dialog
+    store, p, _plain = swath
+    _with_slice(store, project, tmp_path)
+    prov = SectionDataProvider(store)
+    ll = LayerList()
+    ll.set_layers(prov, prov.layers(p.id))
+    said = []
+    ll.say = said.append
+
+    class Changed:
+        moved, beside_changed, time_zero_changed, swath_report = True, False, True, report
+        dataset = next(d for d in store.datasets(p.id) if d.id == "c3")
+
+        def __init__(self, *a, **k):
+            pass
+
+        def exec(self):
+            return 1
+
+        def result(self):
+            return 1
+
+        def deleteLater(self):
+            pass
+    monkeypatch.setattr(dataset_info_dialog, "DatasetInfoDialog", Changed)
+    ll.edit_info("c3")
+    assert len(said) == 1 and said[0].endswith(SLICES_OLD)
+    assert said[0].startswith(report or "“") and "time zero" in said[0].lower()
+    ll.deleteLater()

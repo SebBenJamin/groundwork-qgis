@@ -499,3 +499,102 @@ def test_an_ids_array_file_is_read_as_a_radargram_of_its_own(
     assert dlg.result() == 1, warnings_shown
     [d] = st.datasets(p.id)
     assert d.kind == "gpr_section" and d.reader == "ids_dt" and d.name == "LA030012"
+
+
+# -- time zero: from the file, or the first arrival ----------------------------------------------
+def _ekko(folder, name, arrival, stated):
+    """A pulseEKKO line whose direct wave arrives at sample ``arrival`` (1 ns a sample) and
+    whose header states time zero at ``stated`` ns."""
+    a = np.zeros((101, 50), np.int16)
+    a[:, arrival:arrival + 3] = (3000, -5000, 2000)
+    return write_pulseekko(folder / name, a, 50.0, step_m=0.2, timezero_point=stated + 1)
+
+
+def _pick(box, source):
+    i = box.time_zero_combo.findData(source)
+    box.time_zero_combo.setCurrentIndex(i)
+    box.time_zero_combo.activated.emit(i)
+
+
+def test_the_file_and_the_first_arrival_are_said_where_they_differ(
+        qgis_app, make_dialog, project_store, tmp_path, warnings_shown):
+    from groundwork_geophysics.ui.radar_box import difference_text
+    path = _ekko(tmp_path, "LINE00.DT1", 12, 19)
+    st, prj = project_store
+    p = _profile(st)
+    dlg = make_dialog(st, p.id, project=prj)
+    dlg.set_files([path])
+    box = dlg.radar_box
+    _type(box.velocity_edit, "0,1")
+    box.set_zero("ground")
+    assert box.time_zero_note.text() == difference_text(19 * NS, 12 * NS, 1.0e8)
+    assert box.time_zero_note.text().endswith("The difference is 35 cm at 0.10 m/ns.")
+    assert box.time_zero_combo.currentData() == "file"      # the file's stays the default
+    assert dlg.height() <= 580
+    dlg.accept()
+    assert dlg.result() == 1, warnings_shown
+    [d] = st.datasets(p.id)
+    assert d.reader_options["time_zero"] == pytest.approx(19 * NS)
+    assert d.reader_options["time_zero_from"] == "file"
+
+
+def test_the_first_arrival_is_taken_on_request_and_kept_with_the_dataset(
+        qgis_app, make_dialog, project_store, tmp_path, warnings_shown):
+    path = _ekko(tmp_path, "LINE00.DT1", 12, 19)
+    st, prj = project_store
+    p = _profile(st)
+    dlg = make_dialog(st, p.id, project=prj)
+    dlg.set_files([path])
+    _type(dlg.radar_box.velocity_edit, "0,1")
+    dlg.radar_box.set_zero("ground")
+    _pick(dlg.radar_box, "first_arrival")
+    assert dlg.radar_box.time_zero_edit.text() == "12"
+    dlg.accept()
+    assert dlg.result() == 1, warnings_shown
+    [d] = st.datasets(p.id)
+    assert d.reader_options["time_zero"] == pytest.approx(12 * NS)
+    assert d.reader_options["time_zero_from"] == "first_arrival"
+
+
+def test_an_estimated_time_zero_is_kept_as_the_first_arrival(
+        qgis_app, make_dialog, project_store, tmp_path, warnings_shown):
+    path = write_dzt(tmp_path / "a.dzt", _radargram(arrival=10), 64.0, scans_per_metre=10.0)
+    st, prj = project_store
+    p = _profile(st)
+    dlg = make_dialog(st, p.id, project=prj)
+    dlg.set_file(path)
+    _type(dlg.radar_box.velocity_edit, "0,1")
+    dlg.radar_box.set_zero("ground")
+    assert dlg.radar_box.time_zero_combo.currentData() == "first_arrival"
+    assert dlg.radar_box.options()["time_zero_from"] == "first_arrival"
+    _type(dlg.radar_box.time_zero_edit, "11")           # typed over: the user's own
+    dlg.accept()
+    assert dlg.result() == 1, warnings_shown
+    [d] = st.datasets(p.id)
+    assert d.reader_options["time_zero"] == pytest.approx(11 * NS)
+    assert d.reader_options["time_zero_from"] == "user"
+
+
+def test_the_choice_applies_to_all_files_each_with_its_own_value(
+        qgis_app, make_dialog, project_store, tmp_path, warnings_shown):
+    st, prj = project_store
+    p1, p2 = _profile(st, name="L1"), _profile(st, name="L2")
+    a = _ekko(tmp_path, "L1.DT1", 12, 19)
+    b = _ekko(tmp_path, "L2.DT1", 24, 30)
+    dlg = make_dialog(st, project=prj)
+    dlg.set_files([a, b])
+    box = dlg.files_box
+    _type(dlg.radar_box.velocity_edit, "0,1")
+    dlg.radar_box.set_zero("ground")
+    assert [box.time_zero_text(i) for i in range(2)] == ["19 ns (from the file)",
+                                                          "30 ns (from the file)"]
+    assert "each file gets its own value" in dlg.radar_box.time_zero_combo.toolTip()
+    _pick(dlg.radar_box, "first_arrival")
+    assert [box.time_zero_text(i) for i in range(2)] == ["12 ns (first arrival)",
+                                                          "24 ns (first arrival)"]
+    dlg.accept()
+    assert dlg.result() == 1, warnings_shown
+    got = {d.profile_id: d.reader_options for d in st.datasets(p1.id) + st.datasets(p2.id)}
+    assert got[p1.id]["time_zero"] == pytest.approx(12 * NS)
+    assert got[p2.id]["time_zero"] == pytest.approx(24 * NS)
+    assert {o["time_zero_from"] for o in got.values()} == {"first_arrival"}

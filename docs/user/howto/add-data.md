@@ -58,7 +58,8 @@ Choose several files in **Browse…** (Ctrl or Shift while clicking). The dialog
 - **Read as cells of**: for a very fine file, the coarser cells proposed for it (see
   [Very fine models](#very-fine-models)); untick to keep every point.
 - **Time zero** (radar files only): each file's own, from its header or estimated from its
-  traces. The velocity in the dialog is used for all.
+  traces. The velocity in the dialog is used for all, and so is the
+  [source of time zero](gpr.md#from-the-file-or-the-first-arrival).
 - **Beside line** (the channels of array radars only): how far each antenna sits beside the
   line. See [Array radar: swaths](gpr.md#array-radar-swaths), which also covers one
   coordinate file beside each radar file.

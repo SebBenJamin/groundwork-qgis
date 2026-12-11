@@ -57,7 +57,8 @@ the steps a header states).
 
 To add several radar files at once, choose them together in **Browse…**. The **Files** table
 then has a **Time zero** column: each file gets its own, from its header or estimated from its
-own traces. The velocity is the same for all. See
+own traces. The velocity is the same for all, and so is the **Source** of time zero: with
+**First arrival** chosen every file gets its own first arrival. See
 [Several files at once](add-data.md#c-several-files-at-once).
 
 ## Velocity and dielectric constant
@@ -105,6 +106,34 @@ zones** is ticked (see below).
   it when you know better.
 - A time zero too late lifts every reflector by the difference times half the velocity:
   2 ns too late at 0.1 m/ns puts everything 10 cm too high.
+
+### From the file, or the first arrival
+
+**Source**, beside the field, says where the number comes from and switches it:
+
+| Source | Time zero is |
+|---|---|
+| **From the file** | The value the file states: the instrument's or the survey software's. Chosen whenever a file states one |
+| **First arrival** | The first break of the direct wave, measured in the file's traces. Chosen for a file that states none |
+| **Set by you** | The number you typed in the field |
+
+The two are different conventions. A vendor's time zero usually lies a little after the first
+break, near the first zero crossing of the direct wave, so depths counted from it are smaller
+than depths counted from the first arrival: by the difference times half the velocity. Use one
+convention for all radargrams of a survey, and the one your depths are to be compared with.
+
+When a file states a time zero and its first arrival lies more than 1 ns away, one line says
+so, e.g. "The file states 6.50 ns; the first arrival is at 3.69 ns. The difference is 14 cm
+at 0.10 m/ns." A source that is not there cannot be chosen, and its tooltip says why: the
+file states no time zero, or its traces are not quiet before the direct wave, so that no clear
+first arrival is found.
+
+The choice is kept with the radargram. **Dataset info…** shows it, changes it, and names it in
+its display line ("time zero 6.5 ns (from the file)"). For a channel of an array swath, tick
+**For all … channels of this swath** to take the same source for every channel: each channel
+gets its own value, its own file's or its own first arrival, because the channels of an array
+do not all start at the same time. A radargram added before Groundwork kept the choice stays
+as it is; its source is named when its time zero is the file's value or the first arrival.
 
 **Time zero is** says where it hangs: **On the ground line** (the usual case, the radargram
 follows the terrain) or **At a fixed height** that you type. On a profile without heights the
@@ -438,7 +467,8 @@ and you style it in QGIS like any raster.
 
 A slice is a picture made from the radargrams, not data. The radargrams are not changed.
 A slice is not made again by itself: after you move a profile's line, change a channel's
-distance beside the line, remove a radargram or delete a profile, the slices made before
+distance beside the line or a radargram's time zero, remove a radargram or delete a profile,
+the slices made before
 show the old state. Groundwork says so where it asks or reports the change; run
 **Time Slices…** again with the same window to write over them.
 
@@ -494,8 +524,8 @@ What to keep in mind when reading a slice:
 ## In Dataset info, on plates and in 3D
 
 - **[Dataset info](dataset-info.md)** shows the antenna, the number of traces and samples and
-  the time window, and edits the velocity (or dielectric constant), time zero, where time zero
-  lies, the smoothing of the ground and how far the antenna ran beside the line (for
+  the time window, and edits the velocity (or dielectric constant), time zero and
+  [where it comes from](#from-the-file-or-the-first-arrival), where time zero lies, the smoothing of the ground and how far the antenna ran beside the line (for
   [time slices](#time-slices)). One line names the display steps the picture is shown with and
   their settings, e.g. "Display: time zero 3.7 ns, dewow 7.4 ns, background (whole line),
   AGC 18.5 ns; clip 98 %". They change the picture only; the traces in the file are unchanged.

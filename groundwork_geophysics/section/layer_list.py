@@ -182,13 +182,14 @@ _BACKGROUND_WORDS = {"all": "whole line", "window": "moving window, {n} traces"}
 
 
 def display_steps(style, time_zero: float | None = None, radar: bool = True,
-                  depth: bool = False) -> str:
+                  depth: bool = False, time_zero_from: str = "") -> str:
     """What a trace section's picture is shown with, each step with its setting: "time zero
     3.7 ns, band-pass 135–540 MHz, background (whole line), AGC 18.5 ns; clip 98 %". The
     steps stand in processing order and in the words of the row's summary
     (``trace_look_text``), with the Display dialog's units (ns and MHz for a radargram, ms
     and Hz for another time section, m for a ``depth`` section); the clip (or the typed
-    limits) and the depth shown come last. ``time_zero`` (s): said first when given.
+    limits) and the depth shown come last. ``time_zero`` (s): said first when given, with
+    ``time_zero_from`` in brackets after it ("from the file", "first arrival", "set by you").
     Numbers in the QGIS locale."""
     from ..core.numbers import fmt_trim
     gain = style.gain
@@ -199,7 +200,8 @@ def display_steps(style, time_zero: float | None = None, radar: bool = True,
     hertz, per_hz = ("MHz", 1e-6) if radar else ("Hz", 1.0)
     steps = []
     if time_zero is not None and not depth:
-        steps.append(f"time zero {fmt_trim(time_zero * per, 2)} {unit}")
+        steps.append(f"time zero {fmt_trim(time_zero * per, 2)} {unit}"
+                     + (f" ({time_zero_from})" if time_zero_from else ""))
     if gain.dewow_window is not None and gain.dewow_window > 0:
         steps.append(f"dewow {fmt_trim(gain.dewow_window * per, 1)} {unit}")
     low, high = corner(gain.band_low) * per_hz, corner(gain.band_high) * per_hz
@@ -1279,6 +1281,14 @@ class LayerList(QWidget):
         dlg.exec()
         if dlg.moved:
             self.provider.notify_changed()
+        if dlg.result() and (dlg.swath_report or dlg.time_zero_changed):
+            layer = self._layers.get(dataset_id)
+            name = layer_name(layer.dataset) if layer is not None else dlg.dataset.name
+            old = self._slices_outdated(dlg.dataset.profile_id)
+            if dlg.swath_report or old:         # one radargram: the section shows the move
+                from ..ui.time_slice_layers import SLICES_OLD
+                said = dlg.swath_report or f"“{name}” has another time zero now."
+                self.say(said + (" " + SLICES_OLD if old else ""))
         if dlg.result() and dlg.beside_changed:
             self.provider.channel_moved(dataset_id)
             layer = self._layers.get(dataset_id)
