@@ -44,6 +44,10 @@ LOOK_ITEMS = (
     ("picture", "Section Picture",
      "A picture of the section exactly as the panel draws it, labels included; all of a "
      "profile's pictured models in one picture. No values on Identify."))
+#: the row of an array radar's channels that share one row in the section
+SWATH_TIP = ("The channels of this array radar share one row in the section. The 3D view "
+             "shows the channel the section shows, where that channel ran, and follows "
+             "when you step through the channels.")
 LOOK_TIP = "How this model stands in the 3D view"
 LOOK_OFF_TIP = "Tick the model to choose how it stands in the 3D view"
 LOOK_ALL_TEXT = "Show All As"
@@ -81,20 +85,32 @@ def _size_box(value: float | None, auto: float, tip: str) -> QgsDoubleSpinBox:
     return box
 
 
+def _swath_text(group) -> str:
+    """A swath's row: the shown channel's name and its place, as its row in the section's
+    Layers list says them ("LA040034 · Channel 4 of 7 · 0.00 m")."""
+    from ..section.layer_list import channel_position_text
+    return f"{group.current.name} · {channel_position_text(group)}"
+
+
 class View3dDialog(QDialog):
     """The store's profiles with their models and boreholes; ``choice()`` gives the ticks,
     representations and options. Profiles in ``local`` (no real heights) are listed greyed
     out, saying why; a profile not in ``with_boreholes`` (None: every profile may have
     some) nor in ``with_soundings`` has no Boreholes entry; one in ``with_soundings`` names
     its soundings there (one tick for both). ``applied`` is emitted by Apply and by OK (before the
-    dialog closes); ``restyle_requested`` by the restyle button."""
+    dialog closes); ``restyle_requested`` by the restyle button. ``channel_groups``: profile
+    id -> the channels of its array radar while the section shows them in one row
+    (``SectionDataProvider.channel_group``): they are one row here too, ticked when any of
+    them was chosen, and stand for all of them."""
 
     applied = pyqtSignal()
     restyle_requested = pyqtSignal()
 
     def __init__(self, store, choice: Choice, local=(), parent=None, with_boreholes=None,
-                 with_soundings=()):
+                 with_soundings=(), channel_groups=None):
         super().__init__(parent)
+        groups = {pid: g for pid, g in (channel_groups or {}).items() if g is not None}
+        self._swath_items: dict[str, QTreeWidgetItem] = {}
         self.setWindowTitle(TITLE)
         intro = QLabel(INTRO)
         intro.setWordWrap(True)
@@ -116,7 +132,21 @@ class View3dDialog(QDialog):
             top.setFlags(top.flags() | Qt.ItemFlag.ItemIsUserCheckable
                          | Qt.ItemFlag.ItemIsAutoTristate)
             self.tree.addTopLevelItem(top)
+            group = groups.get(profile.id)
+            members = set() if group is None else set(group.ids)
             for d in store.datasets(profile.id):
+                if d.id in members:             # the swath's one row, where its first stands
+                    if profile.id in self._swath_items:
+                        continue
+                    item = self._child(top, _swath_text(group), "swath", sorted(members),
+                                       bool(members & choice.models))
+                    item.setToolTip(0, SWATH_TIP)
+                    self._swath_items[profile.id] = item
+                    combo = self._look_combo(item, "picture", ("picture",))
+                    for member in members:
+                        self._looks[member] = combo
+                        self._look_items[member] = item
+                    continue
                 if in_3d(d.kind):
                     item = self._child(top, d.name or d.id, "model", d.id,
                                        d.id in choice.models)
@@ -237,9 +267,21 @@ class View3dDialog(QDialog):
             top = self.tree.topLevelItem(i)
             for k in range(top.childCount()):
                 item = top.child(k)
+                if item.data(0, _KIND) == "swath":
+                    if set(item.data(0, _ID)) & set(models):
+                        item.setCheckState(0, Qt.CheckState.Checked)
+                    continue
                 wanted = models if item.data(0, _KIND) == "model" else boreholes
                 if item.data(0, _ID) in wanted:
                     item.setCheckState(0, Qt.CheckState.Checked)
+
+    def sync_channels(self, channel_groups: dict) -> None:
+        """Another channel of a swath is shown: its row names that one (``channel_groups``
+        as given to the dialog; a swath no longer among them keeps its text)."""
+        for profile_id, item in self._swath_items.items():
+            group = channel_groups.get(profile_id)
+            if group is not None:
+                item.setText(0, _swath_text(group))
 
     def _enable_looks(self) -> None:
         """A model's Show As choice is open while it is ticked (on a profile with heights)."""
@@ -278,6 +320,9 @@ class View3dDialog(QDialog):
             for k in range(top.childCount()):
                 item = top.child(k)
                 if item.checkState(0) != Qt.CheckState.Checked:
+                    continue
+                if item.data(0, _KIND) == "swath":
+                    models.update(item.data(0, _ID))
                     continue
                 (models if item.data(0, _KIND) == "model" else boreholes).add(item.data(0, _ID))
         looks = {did: combo.currentData() for did, combo in self._looks.items()}

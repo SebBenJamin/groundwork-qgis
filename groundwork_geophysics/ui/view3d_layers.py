@@ -33,7 +33,7 @@ from qgis.core import (Qgis, QgsFeature, QgsFillSymbol, QgsGeometry,
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtGui import QColor
 
-from ..core.dataset_types import is_fill_kind, is_trace_kind
+from ..core.dataset_types import is_fill_kind, is_radar_kind, is_trace_kind
 from ..ids import LEGACY_ID
 from .project_actions import SCOPE, plugin_group, station_radius
 from .qgis_objects import as_kind, handed_over
@@ -576,7 +576,102 @@ def _gather(store, provider, choice: Choice) -> list[tuple]:
                 except Exception as exc:
                     _log(f"3D view: profile '{profile.name}' could not be built: {exc}")
         out.append((profile, d, by_profile[profile.id].get(d.id)))
+    return _one_channel(store, provider, out)
+
+
+def _one_channel(store, provider, gathered: list) -> list:
+    """``gathered`` (``_gather``) with the channels of an array radar that share one row in
+    the section taken as one: of a swath any of whose channels is chosen, only the channel
+    the section shows stands in 3D (as the section draws it), whichever of them were chosen.
+    Channels shown as separate layers stay as chosen."""
+    group_of = getattr(provider, "channel_group", None)
+    if group_of is None:
+        return gathered
+    groups, out, done = {}, [], set()
+    for profile, d, la in gathered:
+        if not is_radar_kind(d.kind):
+            out.append((profile, d, la))
+            continue
+        if profile.id not in groups:
+            try:
+                groups[profile.id] = group_of(profile.id)
+            except Exception:                   # noqa: BLE001 - as chosen, then
+                groups[profile.id] = None
+        group = groups[profile.id]
+        if group is None or group.index_of(d.id) is None:
+            out.append((profile, d, la))
+            continue
+        if profile.id in done:
+            continue
+        done.add(profile.id)
+        shown = group.current.dataset_id
+        if d.id != shown:                       # the shown one, chosen or not
+            d = next((x for x in store.datasets(profile.id) if x.id == shown), None)
+            la = None
+            if d is not None and not _is_local(provider, profile.id):
+                try:
+                    la = next((x for x in provider.layers(profile.id)
+                               if x.dataset.id == shown), None)
+                except Exception as exc:        # noqa: BLE001
+                    _log(f"3D view: profile '{profile.name}' could not be built: {exc}")
+        if d is not None:
+            out.append((profile, d, la))
     return out
+
+
+class PlaceLine:
+    """Where a section picture hangs when it shows one channel of an array radar: along the
+    channel's own way on the map (``core.channel_place``) by distance along the profile, as
+    the pieces drawn on that channel stand."""
+
+    def __init__(self, place, bends):
+        self._place, self.bends = place, [float(s) for s in bends]
+
+    def to_xy(self, s) -> np.ndarray:
+        return self._place.to_xy(s)
+
+    def left(self, s) -> np.ndarray:
+        """(n, 2) unit vectors to the left of the channel's way at the distances ``s``
+        (taken over a metre: the way is known to the centimetre)."""
+        s = np.atleast_1d(np.asarray(s, float))
+        d = (np.atleast_2d(self._place.to_xy(s + 0.5))
+             - np.atleast_2d(self._place.to_xy(s - 0.5))).astype(float)
+        d /= np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-12)[:, None]
+        return np.column_stack([-d[:, 1], d[:, 0]])
+
+    def signature(self) -> bytes:
+        return np.ascontiguousarray(self._place.path(), dtype=float).tobytes()
+
+
+def picture_place(provider, profile, layers):
+    """Where the section picture of ``layers`` hangs when it is not on the profile's line:
+    a ``PlaceLine`` along the shown channel's way when the picture shows that channel of an
+    array radar and nothing else, and the channel ran beside the line; else None (on the
+    line: a picture that also holds a model stays with the model)."""
+    from ..core.channel_place import ChannelTrack
+    from ..core.view3d import bend_chainages
+    shown_of = getattr(provider, "shown_channel", None)
+    if shown_of is None or len(layers) != 1:
+        return None
+    try:
+        shown = shown_of(profile.id)
+        if shown is None or shown.dataset_id != layers[0].dataset.id:
+            return None
+        place = provider.channel_place(profile, shown.dataset_id)
+    except Exception:                           # noqa: BLE001 - on the line, then
+        return None
+    if place is None:
+        return None
+    if isinstance(place, ChannelTrack):
+        length = float(profile.chainage.length)
+        try:                                    # the track's real bends, as for a line
+            bends = ChannelTrack(place.knots, place.xy, max(0.3, 0.01 * length)).knots[1:-1]
+        except ValueError:
+            bends = []
+        return PlaceLine(place, bends)
+    if not shown.offset:
+        return None                             # on the line itself
+    return PlaceLine(place, bend_chainages(profile.chainage))
 
 
 def _shown(section_layer) -> bool:
@@ -945,9 +1040,11 @@ def _interp_signature(interpretation) -> str:
     return h.hexdigest()
 
 
-def _picture_signature(layers, profile, topo, interpretation=None, gap: float = 0.0) -> str:
+def _picture_signature(layers, profile, topo, interpretation=None, gap: float = 0.0,
+                       place=None) -> str:
     """A short stable fingerprint of what a profile's picture shows: everything the section
-    draws of its models (in their order) and, when painted in, the interpretation."""
+    draws of its models (in their order) and, when painted in, the interpretation; and
+    where it hangs when that is not the profile's line (``place``, a ``PlaceLine``)."""
     from ..section import picture
     h = hashlib.sha1()
     for section_layer in layers:
@@ -960,6 +1057,8 @@ def _picture_signature(layers, profile, topo, interpretation=None, gap: float = 
     h.update(repr((picture.PX_PER_M, picture.MAX_PIXELS, picture.LABEL_SHARE,
                    picture.LENGTH_SHARE, 2, round(gap, 6))).encode())
     h.update(_interp_signature(interpretation).encode())
+    if place is not None:
+        h.update(place.signature())
     return h.hexdigest()[:10]
 
 
@@ -986,18 +1085,19 @@ def ecef_transform(crs_authid: str, transform_context):
 
 def _write_picture(path: Path, crs_authid: str, transform_context, profile, layers, topo,
                    interpretation=None, gap: float | None = None, base=None,
-                   to_ecef=None) -> bool:
+                   to_ecef=None, place=None) -> bool:
     """The profile's section picture of ``layers`` (bottom first; with ``interpretation``
     over them) as a tileset at ``path`` (and its glTF beside it), each face ``gap`` back from
-    the plane, on the colour ``base``; False when nothing is painted. Runs in any thread when
-    given copies and ``to_ecef`` (``ecef_transform``, made on the main thread): a
-    "Preparing 3D" task paints the pictures."""
+    the plane, on the colour ``base``; False when nothing is painted. The plane follows the
+    profile's line, or ``place`` (a ``PlaceLine``: the way of the channel pictured). Runs in
+    any thread when given copies and ``to_ecef`` (``ecef_transform``, made on the main
+    thread): a "Preparing 3D" task paints the pictures."""
     from qgis.core import QgsCoordinateTransform, QgsVector3D
 
     from ..core.tiles3d import enu_axes, glb, tileset
     from ..core.view3d import bend_chainages, curtain_gap, left_normals, picture_strip
     from ..section.picture import section_pictures
-    bends = bend_chainages(profile.chainage)
+    bends = bend_chainages(profile.chainage) if place is None else place.bends
     gap = gap or curtain_gap(profile.chainage.length)
     raw = []
     for pic in section_pictures(layers, topo, interpretation, base):
@@ -1012,8 +1112,12 @@ def _write_picture(path: Path, crs_authid: str, transform_context, profile, laye
     if not raw:
         return False
     sz = np.vstack([r[0] for r in raw])
-    xy = np.atleast_2d(profile.chainage.to_xy(sz[:, 0])).reshape(-1, 2)
-    side = left_normals(profile.chainage, sz[:, 0]) * gap
+    if place is None:
+        xy = np.atleast_2d(profile.chainage.to_xy(sz[:, 0])).reshape(-1, 2)
+        side = left_normals(profile.chainage, sz[:, 0]) * gap
+    else:
+        xy = np.atleast_2d(place.to_xy(sz[:, 0])).reshape(-1, 2).astype(float)
+        side = place.left(sz[:, 0]) * gap
     first = np.concatenate([np.r_[np.ones(r[3]), -np.ones(r[3])] for r in raw])
     xy = xy + side * first[:, None]
     if to_ecef is None:
@@ -1126,15 +1230,17 @@ def _section_order(provider, profile_id: str, layers: list) -> list:
 
 def picture_plan(store, provider, profile, layers, topo, interpretation: bool, gap):
     """What a profile's section picture of ``layers`` needs: (its layers in the section's
-    order, the interpretation or None, its gap, its file). The same plan gives the same file,
-    so a picture painted beforehand (``view3d_prepare``) is picked up by the fill."""
+    order, the interpretation or None, its gap, its file, where it hangs when not on the
+    line: ``picture_place``). The same plan gives the same file, so a picture painted
+    beforehand (``view3d_prepare``) is picked up by the fill."""
     from ..core.view3d import curtain_gap
     layers = _section_order(provider, profile.id, layers)
     interp = _interpretation(provider, profile.id) if interpretation else None
     gap = gap or curtain_gap(profile.chainage.length)
-    signature = _picture_signature(layers, profile, topo, interp, gap)
+    place = picture_place(provider, profile, layers)
+    signature = _picture_signature(layers, profile, topo, interp, gap, place)
     path = cloud_folder(store) / f"{profile.id}-{signature}.json"
-    return layers, interp, gap, path
+    return layers, interp, gap, path, place
 
 
 def pictured_by_profile(provider, gathered, choice) -> dict:
@@ -1175,16 +1281,17 @@ def _sync_pictures(store, provider, project, chosen, interpretation: bool, may_c
         topo = topo_of(pid)
         failed = False
         try:
-            layers, interp, gap, path = picture_plan(store, provider, profile, layers, topo,
-                                                     interpretation, gaps.get(pid))
+            layers, interp, gap, path, place = picture_plan(
+                store, provider, profile, layers, topo, interpretation, gaps.get(pid))
             if layer is not None and layer.isValid() and _picture_file(layer) == path \
                     and path.exists():
                 out[pid] = layer
                 continue
             # the same signature always gives the same files: ones already there are reused
             painted = (path.exists() and path.with_suffix(".glb").exists()) or \
-                _busy(_write_picture, path, store.crs_authid, project.transformContext(),
-                      profile, layers, topo, interp, gap)
+                _busy(lambda: _write_picture(
+                    path, store.crs_authid, project.transformContext(), profile, layers,
+                    topo, interp, gap, place=place))
         except Exception as exc:
             _log(f"3D view: the section picture of '{profile.name}' could not be drawn: {exc}")
             painted, failed = False, True

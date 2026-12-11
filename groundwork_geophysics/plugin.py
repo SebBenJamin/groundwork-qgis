@@ -358,6 +358,7 @@ class WorkbenchPlugin:
             self.provider.on_data_change.append(self._radar_may_differ)  # a first radargram
             self._sync_derived(create=True, keep=from_project)
             self.provider.on_change.append(self._schedule_3d)
+            self.provider.on_channel.append(self._channel_shown)
             self.provider.on_data_change.append(lambda: self._schedule_3d(boreholes=True))
             self._sync_3d()
             self._context_logged.clear()
@@ -670,7 +671,8 @@ class WorkbenchPlugin:
                 dialog = View3dDialog(self.store, read_choice(project), local=local,
                                       parent=self.iface.mainWindow(),
                                       with_boreholes=with_boreholes,
-                                      with_soundings=with_soundings)
+                                      with_soundings=with_soundings,
+                                      channel_groups=self._channel_groups())
         finally:
             QGuiApplication.restoreOverrideCursor()
         dialog.applied.connect(lambda: self._apply_3d(dialog))
@@ -678,6 +680,30 @@ class WorkbenchPlugin:
         dialog.finished.connect(lambda _r: self._forget_view3d_dialog(dialog))
         self._view3d_dialog = dialog
         dialog.show()
+
+    def _channel_groups(self) -> dict:
+        """profile id -> the channels of its array radar that share one row in the section
+        (profiles without such a row are left out)."""
+        groups = {}
+        for profile in self.store.profiles():
+            try:
+                group = self.provider.channel_group(profile.id)
+            except Exception:                   # noqa: BLE001 - listed channel by channel
+                group = None
+            if group is not None:
+                groups[profile.id] = group
+        return groups
+
+    def _channel_shown(self, profile_id: str, _dataset_id) -> None:
+        """Another channel of an array radar is shown (or its channels became separate
+        layers, or one row again): the 3D picture of the swath follows once things settle,
+        so that a step stays as quick as it is, and Show in 3D… names the channel."""
+        self._schedule_3d()
+        dialog = self._view3d_dialog
+        if dialog is not None and self.provider is not None:
+            group = self.provider.channel_group(profile_id)
+            if group is not None:
+                dialog.sync_channels({profile_id: group})
 
     def _forget_view3d_dialog(self, dialog) -> None:
         if self._view3d_dialog is dialog:

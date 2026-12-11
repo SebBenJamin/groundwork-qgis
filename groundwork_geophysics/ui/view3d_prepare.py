@@ -33,6 +33,8 @@ class Job3D:
     base: object = None
     transform_context: object = None
     to_ecef: object = None
+    #: where the picture hangs when not on the profile's line (``view3d_layers.PlaceLine``)
+    place: object = None
 
 
 def pending_3d(store, provider, project) -> list[Job3D]:
@@ -81,8 +83,8 @@ def _pending_pictures(store, provider, project, choice, topos: dict) -> list[Job
         if pid not in topos:
             topos[pid] = v3._surface_line(provider, pid)
         topo = topos[pid]
-        layers, interp, gap, path = v3.picture_plan(store, provider, profile, layers, topo,
-                                                    choice.interpretation, gap)
+        layers, interp, gap, path, place = v3.picture_plan(
+            store, provider, profile, layers, topo, choice.interpretation, gap)
         if path.exists() and path.with_suffix(".glb").exists():
             continue
         if interp is not None:
@@ -93,7 +95,8 @@ def _pending_pictures(store, provider, project, choice, topos: dict) -> list[Job
         copies = [replace(la, style=replace(la.style)) for la in layers]
         mine = replace(profile, xy=profile.xy.copy(), metadata=dict(profile.metadata))
         jobs.append(Job3D("picture", path, profile.name, store.crs_authid, mine, None, None,
-                          topo, copies, interp, gap, panel_colour(), context, to_ecef))
+                          topo, copies, interp, gap, panel_colour(), context, to_ecef,
+                          place))
     return jobs
 
 
@@ -104,7 +107,7 @@ def run_job3d(job: Job3D) -> None:
     elif job.kind == "picture":
         v3._write_picture(job.path, job.crs_authid, job.transform_context, job.profile,
                           job.layers, job.topo, job.interpretation, job.gap, job.base,
-                          job.to_ecef)
+                          job.to_ecef, place=job.place)
     else:
         v3._contour_rows(job.path, job.profile, job.dataset, job.section_layer, job.topo)
 
