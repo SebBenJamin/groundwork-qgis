@@ -1574,9 +1574,14 @@ class AddDataDialog(QDialog):
             text += f"; {_count(len(rows) - len(grouped), 'other file')}"
             if other_new:
                 text += f" ({_count(other_new, 'new profile')})"
-        left = sum(1 for status in statuses if status != READY)
+        there = sum(1 for status in statuses if status == ALREADY_THERE)
+        left = sum(1 for status in statuses if status != READY) - there
+        if there:
+            text += f". {there} already on {'its' if there == 1 else 'their'} profile"
         if left:
-            text += f". {left} cannot be added yet."
+            text += f". {left} cannot be added yet"
+        if there or left:
+            text += "."
         box.set_summary(text)
         box.set_note(" ".join(dict.fromkeys(p.note for p in places.values() if p.note)))
 
