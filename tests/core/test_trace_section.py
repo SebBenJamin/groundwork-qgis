@@ -728,6 +728,18 @@ def test_first_arrival_is_not_taken_from_a_disturbance_in_the_first_samples():
     assert first_arrival(_section(a, step=1e-9)) == pytest.approx(36e-9, abs=1e-9)
 
 
+def test_first_arrival_is_not_taken_from_a_drift_that_is_strongest_late_in_the_trace():
+    """A raw trace can carry a slow drift that grows down the trace and holds its strongest
+    sample near the end; a quiet zero crossing of the drift is not where the arrival begins.
+    The direct wave is a short wavelet: it holds the steepest change."""
+    t = np.arange(400)
+    drift = np.where(t >= 44, np.sin((t - 44) * 2 * np.pi / 60) * (t - 44) * 4.0, 0.0)
+    a = np.tile(drift.astype(np.float32), (50, 1))
+    a[:, 40:44] += np.array([300, -500, 400, -100], np.float32)
+    assert np.abs(a[0]).argmax() > 300                   # the drift holds the strongest sample
+    assert measured_arrival(_section(a, step=1e-9)) == (pytest.approx(40e-9), True)
+
+
 # -- the values several sections share their colour limits from ---------------------------------
 def _channel(k: int, strength: float, n=30, ns=40):
     rng = np.random.default_rng(k)

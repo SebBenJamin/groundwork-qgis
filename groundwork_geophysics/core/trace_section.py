@@ -536,16 +536,22 @@ _CLIPPED_GAP = 3
 
 def first_arrival(section: TraceSection, sample_limit: int = 2000, skip: int = 0) -> float:
     """An estimate of time zero (s; m for a depth section) from the mean trace of at most
-    ``sample_limit`` traces taken with a regular stride: where the arrival that holds the
-    strongest sample of the absolute mean trace (its median removed) begins, i.e. the first
-    sample above 5 % of that maximum after the last quiet stretch (``_QUIET_SAMPLES`` samples
-    below it) before the maximum. Without a quiet stretch it is the first sample above 5 %;
-    ``section.first`` when no sample is. The first ``skip`` samples of every trace (not data)
-    are left out.
+    ``sample_limit`` traces taken with a regular stride (its median removed). An arrival is a
+    run of samples above 5 % of the strongest absolute sample; it begins at the first of them
+    after the last quiet stretch (``_QUIET_SAMPLES`` samples below 5 %) before a given sample,
+    and at the first sample above 5 % of all when no quiet stretch lies before it. Time zero
+    is where the earlier of two arrivals begins: the one that holds the strongest sample, and
+    the one that holds (or follows) the steepest change from one sample to the next.
+    ``section.first`` when no sample is above 5 %. The first ``skip`` samples of every trace
+    (not data) are left out.
 
-    Going back from the strongest sample, and not forward from the start, keeps a short
-    disturbance in a recorder's first samples from being taken for the direct wave (raw files
-    of an array radar start with a few such samples, then lie quiet until the wave arrives).
+    Going back from the arrival, and not forward from the start, keeps a short disturbance in
+    a recorder's first samples from being taken for the direct wave (raw files of an array
+    radar start with a few such samples, then lie quiet until the wave arrives). The steepest
+    change keeps a slow drift from being taken for it: the direct wave is a short wavelet, so
+    it holds the steepest change even where a drift that grows down the trace holds the
+    strongest sample (raw files of a single-channel radar can drift so), and a quiet zero
+    crossing of the drift is not where the arrival begins.
 
     Where the strongest sample lies on a clipped stretch (``measured_arrival``), the arrival
     is where the traces leave the level they are stuck at before it."""
@@ -554,10 +560,10 @@ def first_arrival(section: TraceSection, sample_limit: int = 2000, skip: int = 0
 
 def measured_arrival(section: TraceSection, sample_limit: int = 2000,
                      skip: int = 0) -> tuple[float, bool]:
-    """(``first_arrival``'s estimate, whether it is a measurement): True when the arrival
-    begins after a quiet stretch, False when no quiet stretch lies before it (ringing from
-    the first sample on; the estimate is then only the first sample above 5 %) and when no
-    sample qualifies.
+    """(``first_arrival``'s estimate, whether it is a measurement): True when the (earlier)
+    arrival begins after a quiet stretch, False when no quiet stretch lies before it (ringing
+    from the first sample on; the estimate is then only the first sample above 5 %) and when
+    no sample qualifies.
 
     A processed file can hold its samples before the start time clipped: the mean trace then
     sits flat at the clipping level (``_CLIPPED_SAMPLES`` samples within ``_CLIPPED_SPREAD``
@@ -587,16 +593,31 @@ def measured_arrival(section: TraceSection, sample_limit: int = 2000,
     if not top > 0:
         return section.first, False
     loud = m > 0.05 * top
-    start, quiet, found = int(np.argmax(loud)), 0, False
-    for i in range(int(np.argmax(m)), -1, -1):
-        quiet = 0 if loud[i] else quiet + 1
-        if quiet >= _QUIET_SAMPLES:
-            start, found = i + quiet, True
-            break
+    start, found = _arrival_start(loud, int(np.argmax(m)))
+    if ns > 1:                                   # the arrival that holds the steepest change
+        steepest = int(np.argmax(np.abs(np.diff(centred))))
+        after = np.flatnonzero(loud[steepest:])
+        if after.size:
+            steep = _arrival_start(loud, steepest + int(after[0]))
+            if steep[0] < start:
+                start, found = steep
     left = _clipped_end(centred, top)
     if left is not None:
         start, found = left, True
     return float(section.first + (skip + start) * section.step), found
+
+
+def _arrival_start(loud: np.ndarray, anchor: int) -> tuple[int, bool]:
+    """(where the arrival that holds the loud sample ``anchor`` begins, whether a quiet
+    stretch lies before it): the first loud sample after the last ``_QUIET_SAMPLES`` samples
+    in a row that are not loud before ``anchor``; without such a stretch the first loud
+    sample of all, and False."""
+    quiet = 0
+    for i in range(anchor, -1, -1):
+        quiet = 0 if loud[i] else quiet + 1
+        if quiet >= _QUIET_SAMPLES:
+            return i + quiet, True
+    return int(np.argmax(loud)), False
 
 
 def _clipped_end(centred: np.ndarray, top: float) -> int | None:
