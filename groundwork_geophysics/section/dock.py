@@ -375,6 +375,7 @@ class SectionDock(QDockWidget):
         top.addWidget(self.topo.label)
         top.addWidget(self.topo_combo)
         top.addWidget(self.topo.reference_button)
+        top.addWidget(self.topo.apply_button)
         top.addStretch(1)
         top.addWidget(QLabel("Vertical exaggeration"))
         top.addWidget(self.ve_spin)
@@ -420,6 +421,11 @@ class SectionDock(QDockWidget):
         layout.addLayout(top)
         from .interp_controller import InterpController
         self.interp = InterpController(self)
+        # one setting of a radargram or of the open profile for other profiles: the row
+        # menu's Apply to Other Profiles and the button beside Reference Height…
+        from .apply_others import ApplyOthers
+        self.apply_others = ApplyOthers(self)
+        self.layer_list.apply_others = self.apply_others
         # Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) while the panel has focus, as in QGIS
         stack = self.interp.undo.stack
         self.undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)

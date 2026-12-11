@@ -308,21 +308,14 @@ class DatasetInfoDialog(QDialog):
         """The other channels of the swath with the time zero ``source`` gives each of them
         (its own file's value, or its own measured first arrival): ([(dataset, time zero
         in s)], how many have none and are left as they are)."""
+        from .radar_box import own_time_zero
         group = self.provider.channels(self.dataset.profile_id)
         ids = set(group.ids) - {self.dataset.id}
         plan, left = [], 0
         for d in self.store.datasets(self.dataset.profile_id):
             if d.id not in ids:
                 continue
-            p = d.provenance or {}
-            if source == "file":
-                value = p.get("time_zero_file")
-            else:
-                from .radar_box import measured_first_arrival
-                path = self._path(d)
-                found = measured_first_arrival(d.reader, path, p.get("reserved_samples")) \
-                    if os.path.isfile(path) else None
-                value = found[0] if found is not None and found[1] else None
+            value, _why = own_time_zero(d, self._path(d), source)
             if value is None:
                 left += 1
             else:

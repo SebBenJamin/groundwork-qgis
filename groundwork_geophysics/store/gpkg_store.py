@@ -767,6 +767,37 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
                     done += 1
         return done
 
+    def set_options(self, changes: dict[str, dict]) -> int:
+        """Set reader options of many datasets at once: ``changes`` is dataset id -> {key:
+        value}, a value of None taking the key away. Only these keys change, nothing else of
+        a dataset; a dataset that is not there is skipped. One transaction (all or nothing);
+        returns how many datasets changed."""
+        return self._set_keys("datasets", "reader_options", changes)
+
+    def set_profile_metadata(self, changes: dict[str, dict]) -> int:
+        """The same for the metadata of many profiles: profile id -> {key: value}, None
+        taking the key away. Lines, names and every other key stay."""
+        return self._set_keys("profiles", "metadata", changes)
+
+    def _set_keys(self, table: str, column: str, changes: dict[str, dict]) -> int:
+        if not changes:
+            return 0
+        done = 0
+        with self._tx() as ds:
+            lyr = ds.GetLayerByName(table)
+            for f in self._select(lyr):         # one pass over the table, not one per row
+                new = changes.get(_text(f, "id"))
+                if new is None:
+                    continue
+                kept = json.loads(_text(f, column) or "{}")
+                after = {k: v for k, v in kept.items() if k not in new}
+                after.update({k: v for k, v in new.items() if v is not None})
+                if after != kept:
+                    f[column] = _dumps(after)
+                    lyr.SetFeature(f)
+                    done += 1
+        return done
+
     def datasets(self, profile_id: str | None = None) -> list[Dataset]:
         """The datasets of ``profile_id`` in their order; without it those of every profile
         (read at once)."""

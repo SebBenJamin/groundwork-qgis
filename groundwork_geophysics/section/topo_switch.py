@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import weakref
 
+from qgis.core import QgsApplication
 from qgis.PyQt.QtWidgets import QComboBox, QLabel, QToolButton
 
-from .topography import LOCAL_KINDS, station_line
+from .apply_others import (BUTTON_TEXT, TOPO_CHOICE_TIP, TOPO_NO_CHOICE_TIP,
+                           TOPO_NO_REFERENCE_TIP, TOPO_REFERENCE_TIP)
+from .topography import LOCAL_KINDS, reference_height, station_line
 
 #: "Local", "Model top" and "Soundings" are indicators, never chosen by hand: "Local" is shown
 #: (and the only entry enabled) while the profile has no heights of its own (a local model's
@@ -25,7 +28,11 @@ REFERENCE_OFF_TIP = ("Only for a profile without heights; this one has heights f
                      "stations, the DEM, a model or its soundings")
 NO_PROFILE_TIP = "Open a profile first"
 LOCAL_TIP = ("This profile has no heights yet: the section is drawn in depth below its "
-             "surface. Set a reference height, or add stations with heights or a DEM.")
+             "surface. Set a reference height, or add stations with heights, or choose an "
+             "elevation model in Context Layers…, which serves every profile at once.")
+#: under the section after a reference height was set through the button
+REFERENCE_SET = ("Reference height set. The button beside Reference Height… gives it to the "
+                 "other profiles without heights.")
 #: the "Stations" entry, disabled while the profile hangs from the DEM for want of them
 NO_STATIONS_TIP = "This profile has no stations with heights"
 MODEL_TOP_TIP = ("The ground is the top edge of the first model with elevations; add stations "
@@ -39,7 +46,9 @@ class TopoSwitch:
     """Combo (Stations/DEM/Local) bound to the open profile of ``dock``. The choice is saved
     in the profile by ``provider.set_topography_source``; DEM is disabled without DEM data.
     "Reference Height…" sets the reference of a profile without heights (on the dock's
-    undo stack)."""
+    undo stack). The small button beside it gives the open profile's topography to other
+    profiles (``apply_others``): its reference height to the others without heights, or
+    its choice of Stations or DEM to the others that have both."""
 
     def __init__(self, dock):
         self.dock = weakref.proxy(dock)         # no reference cycle with the dock
@@ -56,6 +65,16 @@ class TopoSwitch:
         #: tests replace it
         from ..ui.reference_height_dialog import ask_reference_height
         self.ask_reference = ask_reference_height
+        self.apply_button = QToolButton()
+        self.apply_button.setObjectName("apply_topography")
+        self.apply_button.setText(BUTTON_TEXT)
+        self.apply_button.setAutoRaise(True)
+        icon = QgsApplication.getThemeIcon("/mActionEditCopy.svg")
+        if not icon.isNull():
+            self.apply_button.setIcon(icon)
+        self.apply_button.clicked.connect(self._apply_to_others)
+        #: what the button gives to other profiles: "reference", "topography" or None
+        self.apply_what: str | None = None
         self.sync()
 
     def _surface_kind(self, provider, profile) -> str | None:
@@ -80,11 +99,13 @@ class TopoSwitch:
             return
         have_dem = False
         choice = "stations"
-        local = no_stations = model_top = soundings = False
+        local = no_stations = model_top = soundings = referenced = False
         if provider is not None and profile is not None:
             have_dem = provider.has_dem(profile.id)
             try:                                # fresh: the dock's copy may predate a switch
-                choice = provider.store.profile(profile.id).metadata.get("topography", "stations")
+                metadata = provider.store.profile(profile.id).metadata
+                choice = metadata.get("topography", "stations")
+                referenced = reference_height(metadata) is not None
                 no_stations = station_line(provider.store.station_sets(profile.id)) is None
             except KeyError:
                 pass
@@ -127,6 +148,24 @@ class TopoSwitch:
         self.reference_button.setToolTip(REFERENCE_TIP if local else
                                          NO_PROFILE_TIP if profile is None else
                                          REFERENCE_OFF_TIP)
+        both = model.item(0).isEnabled() and model.item(1).isEnabled()
+        self.apply_what = None if profile is None else \
+            ("reference" if referenced else None) if local else \
+            "topography" if both else None
+        self.apply_button.setEnabled(self.apply_what is not None)
+        self.apply_button.setToolTip(
+            NO_PROFILE_TIP if profile is None else
+            TOPO_REFERENCE_TIP if self.apply_what == "reference" else
+            TOPO_NO_REFERENCE_TIP if local else
+            TOPO_CHOICE_TIP if self.apply_what == "topography" else TOPO_NO_CHOICE_TIP)
+
+    def _apply_to_others(self, *_args) -> None:
+        """The button beside Reference Height…: Apply to Other Profiles…."""
+        try:
+            if self.apply_what is not None:
+                self.dock.apply_others.start(self.apply_what)
+        except ReferenceError:                  # the dock is gone
+            return
 
     def _changed(self, _index: int) -> None:
         try:
@@ -164,5 +203,6 @@ class TopoSwitch:
             return
         if answer is False:
             dock.set_reference_height(None, None)
-        else:
-            dock.set_reference_height(*answer)
+        elif dock.set_reference_height(*answer) is None and \
+                len(provider.store.profiles()) > 1:
+            dock.readout.setText(REFERENCE_SET)     # how the other profiles get it

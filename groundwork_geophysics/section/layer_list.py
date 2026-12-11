@@ -753,6 +753,9 @@ class LayerList(QWidget):
         self.provider = None
         #: where an install's result is said (QGIS's message bar; None: QGIS's own)
         self.message_bar = None
+        #: the panel's Apply to Other Profiles (``apply_others.ApplyOthers``); None: a list
+        #: without a panel, which offers none
+        self.apply_others = None
         self._install_task = None
         self._layers: dict[str, SectionLayer] = {}
         self._rows: dict[str, _LayerRow] = {}   # by row key, top first
@@ -1208,6 +1211,7 @@ class LayerList(QWidget):
             self._add_moves(menu, dataset_id)
             menu.addSeparator()
         self._add_apply_all(menu, dataset_id)
+        self._add_apply_others(menu, dataset_id)
         menu.addSeparator()
         menu.addAction(REMOVE_TEXT).triggered.connect(lambda: self.remove_dataset(dataset_id))
         return menu
@@ -1251,6 +1255,24 @@ class LayerList(QWidget):
                           (tip if targets else APPLY_ALL_OFF_TIP).format(what=what))
         menu.setToolTipsVisible(True)
         action.triggered.connect(lambda: self.apply_all_requested.emit(dataset_id))
+
+    def _add_apply_others(self, menu: QMenu, dataset_id: str) -> None:
+        """Apply to Other Profiles, for a radargram: one of its settings (display, velocity,
+        time zero source, the channel shown) for other profiles chosen in a list. An entry
+        that cannot be used is greyed and says why."""
+        entries = self.apply_others.entries(dataset_id) if self.apply_others is not None \
+            else []
+        if not entries:
+            return
+        from .apply_others import MENU_TEXT
+        sub = menu.addMenu(MENU_TEXT)
+        sub.setToolTipsVisible(True)
+        for what, text, off, tip in entries:
+            action = sub.addAction(text)
+            action.setEnabled(not off)
+            action.setToolTip(off or tip)
+            action.triggered.connect(
+                lambda _=False, w=what: self.apply_others.start(w, dataset_id))
 
     def install_library(self, name: str) -> None:
         """Install segyio… (a layer whose reader needs a library that is missing): ask, then

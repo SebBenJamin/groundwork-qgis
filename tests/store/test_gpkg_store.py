@@ -157,3 +157,29 @@ def test_files_released_and_no_global_gdal_state(tmp_path):
     st.save_profile(p); st.save_station_set(s); st.profiles()
     assert gdal.GetUseExceptions() == before
     path.unlink()
+
+
+def test_options_and_metadata_of_many_records_are_set_in_one_write(tmp_path):
+    st = ProjectStore.create(tmp_path / "p.gpkg", "EPSG:25832")
+    p, s = profile_from_stations("P1", "EPSG:25832", np.array([[0, 0], [10, 0.0]]))
+    p.metadata["note"] = "kept"
+    st.save_profile(p)
+    for i in range(3):
+        st.save_dataset(Dataset(f"d{i}", p.id, s.id, "gpr_section", f"f{i}", 0, "", "gssi_dzt",
+                                {"velocity": 1e8, "time_zero": 1e-9}, {"step": 1e-10},
+                                name=f"n{i}"))
+    before = {d.id: d for d in st.datasets()}
+    assert st.set_options({"d0": {"velocity": 1.2e8}, "d2": {"time_zero": None, "gain": 2},
+                           "d1": {"velocity": 1e8}, "gone": {"velocity": 5.0}}) == 2
+    after = {d.id: d for d in st.datasets()}
+    assert after["d0"].reader_options == {"velocity": 1.2e8, "time_zero": 1e-9}
+    assert after["d1"].reader_options == before["d1"].reader_options     # the same: not written
+    assert after["d2"].reader_options == {"velocity": 1e8, "gain": 2}    # None removes the key
+    for i, d in after.items():                          # nothing else of a record is touched
+        assert (d.name, d.source_path, d.provenance, d.kind) == \
+            (before[i].name, before[i].source_path, before[i].provenance, before[i].kind)
+    assert st.set_profile_metadata({p.id: {"topography": "dem"}}) == 1
+    assert st.profile(p.id).metadata == {"note": "kept", "topography": "dem"}
+    assert st.set_profile_metadata({p.id: {"topography": None}}) == 1
+    assert st.profile(p.id).metadata == {"note": "kept"}
+    assert st.set_options({}) == 0

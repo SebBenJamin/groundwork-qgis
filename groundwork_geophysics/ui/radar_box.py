@@ -16,6 +16,7 @@ assumed: without a dielectric in the header the velocity is empty and needed."""
 from __future__ import annotations
 
 import math
+import os
 
 import numpy as np
 from qgis.core import QgsCoordinateReferenceSystem, QgsProject
@@ -168,6 +169,32 @@ def measured_first_arrival(reader: str, path, reserved: int | None = None):
     except (OSError, ValueError):
         return None
     return (float(t), bool(clear)) if math.isfinite(t) else None
+
+
+#: why a radargram gets no time zero from a source (``own_time_zero``)
+NO_VALUE, NOT_FOUND, UNREADABLE, UNCLEAR = "no_value", "not_found", "unreadable", "unclear"
+
+
+def own_time_zero(dataset, path: str, source: str) -> tuple[float | None, str]:
+    """The time zero (s) the ``source`` gives the radargram ``dataset`` whose file is at
+    ``path``: "file" the value its own file states (as kept when it was added),
+    "first_arrival" the first arrival measured in its own traces. (the value, "") or (None,
+    why there is none: ``NO_VALUE`` the file states none, ``NOT_FOUND`` the file is not
+    there, ``UNREADABLE`` it cannot be read, ``UNCLEAR`` no clear first arrival). Every
+    radargram gets a value of its own; none is ever given another one's."""
+    p = dataset.provenance or {}
+    if source == "file":
+        try:
+            value = float(p.get("time_zero_file"))
+        except (TypeError, ValueError):
+            return None, NO_VALUE
+        return (value, "") if math.isfinite(value) else (None, NO_VALUE)
+    if not os.path.isfile(path):
+        return None, NOT_FOUND
+    found = measured_first_arrival(dataset.reader, path, p.get("reserved_samples"))
+    if found is None:
+        return None, UNREADABLE
+    return (found[0], "") if found[1] else (None, UNCLEAR)
 
 
 def source_of(time_zero, file_zero, arrival, step=None) -> str | None:

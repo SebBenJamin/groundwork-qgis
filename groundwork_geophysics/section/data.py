@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
@@ -889,6 +890,12 @@ def _valued_cells(mesh: SectionMesh) -> SectionMesh:
                    coverage=None if mesh.coverage is None else mesh.coverage[keep])
 
 
+def _may_have_top(d: Dataset) -> bool:
+    """Whether ``d`` can be a model with a top edge (``_first_top``): a trace section and a
+    fill between soundings never are."""
+    return not (is_trace_kind(d.kind) or is_fill_kind(d.kind))
+
+
 def _first_top(datasets: list[Dataset], placed: dict, z_kind: str
                ) -> tuple[np.ndarray, np.ndarray] | None:
     """Top edge ``(s, z)`` of the first model of ``z_kind`` placed in ``placed``
@@ -1029,6 +1036,7 @@ class SectionDataProvider:
         #: counts the change notices (``notify_changed``, ``notify_redraw``): what is
         #: remembered for stepping through channels holds only while it stands
         self._epoch = 0
+        self._held: dict | None = None          # the notices held back inside ``held``
         self._groups: dict[str, tuple] = {}     # profile id -> (epoch, channels, datasets)
         self._numbers: dict[str, tuple] = {}    # dataset id -> (file, its pass, its number)
         #: dataset id -> what its file said about its place in an array, to keep with the
@@ -1116,6 +1124,29 @@ class SectionDataProvider:
         self._builds.clear()                    # a surface may come from the DEM or soundings
         self._elevated.clear()
 
+    @contextmanager
+    def held(self):
+        """Many changes as one: the change notices asked for inside (``notify_changed``,
+        ``notify_redraw``) are told once when the block ends, and the interpretation's map
+        and 3D shapes are written anew once (``rebuild_interpretation``). What is remembered
+        is still dropped at each change, so everything read inside is fresh. Nested blocks
+        are one block. Main thread only."""
+        if self._held is not None:
+            yield
+            return
+        held = self._held = {"changed": False, "redraw": False, "ties": False,
+                             "rebuild": []}
+        try:
+            yield
+        finally:
+            self._held = None
+            for version in dict.fromkeys(held["rebuild"]):
+                self.rebuild_interpretation(version)
+            if held["changed"]:
+                self.notify_changed()
+            elif held["redraw"]:
+                self.notify_redraw(held["ties"])
+
     def notify_changed(self) -> None:
         """Store, styles or context layers changed: drop the cached context, ties, placements
         and surfaces (they depend on all three, and on the topography choice), then tell
@@ -1125,6 +1156,9 @@ class SectionDataProvider:
         self._ties.clear()
         self._builds.clear()
         self._elevated.clear()
+        if self._held is not None:
+            self._held["changed"] = True
+            return
         for callback in list(self.on_change):
             callback()
         for callback in list(self.on_data_change):
@@ -1150,6 +1184,10 @@ class SectionDataProvider:
         self._epoch += 1
         if ties:
             self._ties.clear()
+        if self._held is not None:
+            self._held["redraw"] = True
+            self._held["ties"] = self._held["ties"] or ties
+            return
         for callback in list(self.on_change):
             callback()
 
@@ -1380,6 +1418,49 @@ class SectionDataProvider:
         for callback in list(self.on_channel):
             callback(profile_id, dataset_id)
         return True
+
+    def set_shown_channels(self, wanted: dict[str, str]) -> list[str]:
+        """``set_shown_channel`` for many profiles at once (profile id -> the dataset id of
+        the channel to show): what the project keeps is written once at the end. The ids of
+        the profiles that show another channel now."""
+        done = []
+        for profile_id, dataset_id in wanted.items():
+            group, datasets = self._channel_info(profile_id, keep=False)
+            if group is None or profile_id in self._separate or \
+                    group.index_of(dataset_id) is None or \
+                    group.current.dataset_id == dataset_id:
+                continue
+            look = self.style(group.current.dataset_id)
+            self._styles.update({
+                c.dataset_id: self._member_style(group, datasets, datasets[c.dataset_id],
+                                                 look, dataset_id) for c in group.channels})
+            self._channels[profile_id] = dataset_id
+            self._groups[profile_id] = (self._epoch, group.showing(dataset_id), datasets)
+            self._stepped.add(profile_id)
+            done.append(profile_id)
+        self._keep_array_places()
+        if done:
+            self._told_style()
+            for profile_id in done:
+                for callback in list(self.on_channel):
+                    callback(profile_id, wanted[profile_id])
+        return done
+
+    def set_options(self, changes: dict[str, dict]) -> int:
+        """Set reader options of many datasets at once (dataset id -> {key: value}, None
+        taking a key away; ``ProjectStore.set_options``): one write, one change notice. How
+        many datasets changed."""
+        done = self.store.set_options(changes)
+        if done:
+            self.notify_changed()
+        return done
+
+    def set_profile_metadata(self, changes: dict[str, dict]) -> int:
+        """The same for the metadata of many profiles (profile id -> {key: value})."""
+        done = self.store.set_profile_metadata(changes)
+        if done:
+            self.notify_changed()
+        return done
 
     def step_channel(self, profile_id: str, step: int) -> bool:
         """Show the channel ``step`` places from the shown one (negative: towards the left
@@ -1704,6 +1785,9 @@ class SectionDataProvider:
         where its channel ran."""
         if version_id is None:
             version_id = self._current_version()
+        if version_id is not None and self._held is not None:
+            self._held["rebuild"].append(version_id)    # once, when the block ends
+            return
         if version_id is not None:
             self.store.rebuild_derived(version_id, self._chainages(),
                                        self.channel_places(version_id))
@@ -1858,7 +1942,9 @@ class SectionDataProvider:
         line, is_dem = self._chosen_topography(profile, sets)
         if line is not None:
             return Surface(line, "dem" if is_dem else "stations")
-        placed = place()
+        # only a model has a top edge: a profile of radargrams or reflection sections alone
+        # is not read to learn that it has none (a survey of many swaths is asked at once)
+        placed = place() if any(_may_have_top(d) for d in datasets) else {}
         top = _first_top(datasets, placed, "elevation")
         if top is not None:
             return Surface(top, "model")
