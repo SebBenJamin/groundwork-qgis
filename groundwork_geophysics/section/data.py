@@ -133,6 +133,12 @@ def _map_crs(d: Dataset) -> str:
     return map_crs_of(d.reader_options)
 
 
+def _own_placed(d: Dataset) -> bool:
+    """Whether the radargram ``d`` is placed by positions of its own (a coordinate file or
+    the file's GPS)."""
+    return (d.reader_options or {}).get("position") in ("table", "gps")
+
+
 def own_positions(options: dict, path: str, reader: str | None, store_crs: str):
     """``positions(n_traces) -> (n, 2) or None`` for a radargram placed by coordinates
     (``position`` "table" or "gps"): the map position of each of its traces, in the store's CRS,
@@ -1027,6 +1033,11 @@ class SectionDataProvider:
         self._unkept: dict[str, dict] = {}
         self._drawn: tuple | None = None        # the panel's last snapshot (``snapshot_for``)
         self._tracks: dict[str, tuple] = {}     # dataset id -> (read key, ``ChannelTrack``)
+        #: dataset id -> (what it was made of, (xmin, ymin, xmax, ymax)): where the traces of
+        #: a radargram with coordinates of its own lie on the map, kept in the cache folder
+        #: so that a click on the map need not read every file (``channel_at``)
+        self._extents: dict[str, tuple] | None = None
+        self._extents_new = False
         self._stepped: set[str] = set()         # profiles whose channel changed since it
         self.on_change: list[Callable[[], None]] = []
         #: called after the user changed a style (to keep the styles in the project)
@@ -1444,6 +1455,7 @@ class SectionDataProvider:
                 if xy is not None:
                     track = ChannelTrack(section.x, xy)
                     self._tracks[d.id] = (job.key, track)
+                    self._keep_extent(d, track.xy)
                     return track
         except Exception:                       # noqa: BLE001 - the file is gone or unreadable
             pass
@@ -1466,34 +1478,190 @@ class SectionDataProvider:
             return None
         return self._channel_place(datasets[dataset_id], profile)
 
+    # -- where the radargrams with coordinates of their own lie ----------------------------------
+    @staticmethod
+    def _extent_key(d: Dataset) -> str:
+        """What the map extent of ``d``'s own trace positions depends on: its file and how
+        it is read (not its profile's line, nor its distance beside it)."""
+        read_part = {k: v for k, v in (d.reader_options or {}).items() if k not in HANG_KEYS}
+        text = repr((d.source_path, d.source_sha1, round(float(d.source_mtime or 0.0), 3),
+                     d.reader, json.dumps(read_part, sort_keys=True, default=str)))
+        return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:16]
+
+    def _extents_file(self) -> Path:
+        return cache_folder(self.store) / "track_extents.json"
+
+    def _known_extents(self) -> dict:
+        if self._extents is None:
+            self._extents = {}
+            try:
+                kept = json.loads(self._extents_file().read_text(encoding="utf-8"))
+                for dataset_id, (key, box) in kept.items():
+                    if len(box) == 4 and all(np.isfinite(float(v)) for v in box):
+                        self._extents[str(dataset_id)] = (str(key), tuple(map(float, box)))
+            except (OSError, ValueError, TypeError, AttributeError):
+                self._extents = {}              # none kept, or not readable: found again
+        return self._extents
+
+    def _keep_extent(self, d: Dataset, xy) -> tuple | None:
+        """Remember where the positions ``xy`` of ``d``'s traces lie (their box on the map);
+        None when they are no positions."""
+        xy = np.asarray(xy, dtype=float).reshape(-1, 2)
+        xy = xy[np.isfinite(xy).all(axis=1)]
+        if not len(xy):
+            return None
+        box = (float(xy[:, 0].min()), float(xy[:, 1].min()),
+               float(xy[:, 0].max()), float(xy[:, 1].max()))
+        key = self._extent_key(d)
+        if self._known_extents().get(d.id) != (key, box):
+            self._known_extents()[d.id] = (key, box)
+            self._extents_new = True
+        return box
+
+    def _save_extents(self) -> None:
+        """Write the extents learnt since the last time into the cache folder (a folder
+        that cannot be written: they are found again next session)."""
+        if not self._extents_new or self._extents is None:
+            return
+        self._extents_new = False
+        try:
+            target = self._extents_file()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            part = target.with_name(target.name + ".part")
+            part.write_text(json.dumps({k: [key, list(box)]
+                                        for k, (key, box) in self._extents.items()}),
+                            encoding="utf-8")
+            part.replace(target)
+        except OSError:
+            pass
+
+    def _track_extent(self, d: Dataset, read: bool = False) -> tuple | None:
+        """The box on the map of ``d``'s own trace positions when it is known (from this
+        session or the cache folder); with ``read`` it is found from the positions alone
+        (the coordinate file or the file's GPS, no samples) when it is not. None for a
+        radargram not placed by positions of its own, and when they cannot be read."""
+        kept = self._known_extents().get(d.id)
+        if kept is not None and kept[0] == self._extent_key(d):
+            return kept[1]
+        if not read:
+            return None
+        xy = self._own_xy(d)
+        return None if xy is None else self._keep_extent(d, xy)
+
+    def _own_xy(self, d: Dataset):
+        """The map positions of ``d``'s traces (the store's CRS) when the radargram is placed
+        by positions of its own and they can be read; else None. No samples are read when
+        the dataset says how many traces it has."""
+        if not _own_placed(d):
+            return None
+        try:
+            path = self.source_path(d)
+            own = own_positions(d.reader_options or {}, path, d.reader, self.store.crs_authid)
+            if own is None:
+                return None
+            n = int((d.provenance or {}).get("n_traces") or 0)
+            xy = own(n) if n > 0 else None
+            if xy is None:                      # the count is not kept, or another one now
+                profile = self._profile(d.profile_id)
+                section = None if profile is None else self._read(d, profile).traces
+                xy = None if section is None else own(section.n_traces)
+            return xy
+        except Exception:                       # noqa: BLE001 - the file is gone or unreadable
+            return None
+
+    def remeasure_channels(self, profile_id: str) -> int:
+        """Measure again how far each radargram of ``profile_id`` that has positions of its
+        own runs beside the profile's line, as Add Data measured it (the middle of its
+        traces' distances, to 1 cm), and keep it where it differs: after the line was moved
+        the distances said in the row and in Dataset info are true again. Nothing else of
+        the datasets changes, and their tracks stay where they were recorded. Returns how
+        many distances changed."""
+        from ..core.array_swaths import measured_offset
+        profile = self._profile(profile_id)
+        if profile is None:
+            return 0
+        changed = 0
+        for d in self.store.datasets(profile_id):
+            if not is_radar_kind(d.kind):
+                continue
+            xy = self._own_xy(d)
+            if xy is None:
+                continue
+            try:
+                offset = float(measured_offset(profile.chainage.xy, xy))
+            except ValueError:                  # no trace has a position beside the line
+                continue
+            if abs(offset - lateral_offset(d.reader_options)) < 0.005:
+                continue
+            options = {k: v for k, v in (d.reader_options or {}).items()
+                       if k != "lateral_offset"}
+            if offset:
+                options["lateral_offset"] = offset
+            self.store.save_dataset(replace(d, reader_options=options))
+            changed += 1
+        if changed:
+            self._groups.clear()
+        return changed
+
     def channel_at(self, xy, tolerance: float) -> tuple[str, str, float] | None:
         """(profile id, dataset id, distance in m) of the channel of an array radar that ran
         nearest to the map position ``xy`` (the store's CRS), no farther from it than
         ``tolerance`` (m); None when no channel ran that near. Swaths whose channels are
-        shown as separate layers are left out (none of their channels is the one shown), and
-        only the swaths the position can lie in are asked for their channels' ways."""
-        best = None
+        shown as separate layers are left out (none of their channels is the one shown).
+
+        Only the swaths the position can lie in are asked for their channels' ways: a
+        channel with positions of its own by where those lie on the map (its track need not
+        keep to the line, least of all after the line was moved), kept from one session to
+        the next; a channel placed by the line by its distance beside it. Where a track's
+        extent is not known yet, the swath is looked at when the position lies within its
+        channels' distances from the line, and, only if nothing is found at all, the
+        extents still missing are read once (the positions alone) and those swaths asked."""
+        xy = np.asarray(xy, dtype=float).reshape(2)
+        best, later = None, []
         of_profile: dict[str, list[Dataset]] = {}
         for d in self.store.datasets():
             of_profile.setdefault(d.profile_id, []).append(d)
-        for profile in self.store.profiles():
-            datasets = of_profile.get(profile.id)
-            try:
-                away = abs(float(profile.chainage.project(xy)[1][0])) if datasets else 0.0
-            except ValueError:                  # a line without length
-                continue
-            if not datasets or profile.id in self._separate:
-                continue
-            reach = max((abs(lateral_offset(d.reader_options)) for d in datasets
-                         if is_radar_kind(d.kind)), default=0.0)
-            # a channel with positions of its own need not keep its distance beside the line
-            if not reach or away > 2.0 * reach + tolerance:
-                continue
+
+        def inside(box) -> bool:
+            return box[0] - tolerance <= xy[0] <= box[2] + tolerance \
+                and box[1] - tolerance <= xy[1] <= box[3] + tolerance
+
+        def ask(profile, datasets) -> None:
+            nonlocal best
             group, by_id = self._channel_info(profile.id, datasets, keep=False)
             for channel in (group.channels if group is not None else ()):
                 dist = self._channel_place(by_id[channel.dataset_id], profile).distance(xy)
                 if dist <= tolerance and (best is None or dist < best[2]):
                     best = (profile.id, channel.dataset_id, dist)
+
+        for profile in self.store.profiles():
+            datasets = of_profile.get(profile.id) or []
+            radar = [d for d in datasets if is_radar_kind(d.kind)]
+            if len(radar) < 2 or profile.id in self._separate:
+                continue
+            reach = max(abs(lateral_offset(d.reader_options)) for d in radar)
+            if not reach:
+                continue                        # no radargram beside the line: no swath
+            own = [d for d in radar if _own_placed(d)]
+            boxes = {d.id: self._track_extent(d) for d in own}
+            unknown = [d for d in own if boxes[d.id] is None]
+            near = any(box is not None and inside(box) for box in boxes.values())
+            if not near and (unknown or len(own) < len(radar)):
+                try:
+                    away = abs(float(profile.chainage.project(xy)[1][0]))
+                except ValueError:              # a line without length
+                    away = np.inf
+                near = away <= 2.0 * reach + tolerance
+            if near:
+                ask(profile, datasets)
+            elif unknown:
+                later.append((profile, datasets, unknown))
+        if best is None:
+            for profile, datasets, unknown in later:
+                found = [self._track_extent(d, read=True) for d in unknown]
+                if any(box is not None and inside(box) for box in found):
+                    ask(profile, datasets)
+        self._save_extents()
         self._keep_array_places()
         return best
 

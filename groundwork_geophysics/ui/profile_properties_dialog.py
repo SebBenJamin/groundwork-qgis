@@ -352,6 +352,9 @@ class ProfilePropertiesDialog(QDialog):
         steps (they predate the move) follow."""
         from .field_notes_dialog import after_change
         store = self.store
+        # a radar channel with positions of its own stays where it was recorded: how far
+        # it runs beside the new line is measured again, so that its row says the truth
+        self.remeasured = self.provider.remeasure_channels(self.profile_id)
         if self.dock is not None:
             self.dock.interp.undo.clear()
         if self.dock is not None and store.has_interpretation():
