@@ -357,6 +357,89 @@ def test_a_virtual_raster_travels_with_the_rasters_it_points_to(spread, tmp_path
     assert values.shape == (4, 8) and values[0, 0] == 10.0 and values[0, 7] == 11.0
 
 
+def _moved_package(project, st, provider, tmp_path):
+    """Package ``project``, move the package away and open its Groundwork file:
+    (packed store, the plan, the result)."""
+    from groundwork_geophysics.store.gpkg_store import ProjectStore
+    from groundwork_geophysics.ui.package_project import (layer_sources, make_plan,
+                                                          write_package)
+    plan = make_plan(project, st, provider)
+    out = tmp_path / "out" / "site_package"
+    result = write_package(plan, out, layer_sources(plan, out))
+    moved = tmp_path / "elsewhere" / "p"
+    moved.parent.mkdir()
+    shutil.move(str(out), str(moved))
+    return ProjectStore.open(moved / "site_groundwork.gpkg"), plan, result
+
+
+def _read_packed(packed, dataset_id):
+    """The packed dataset read from the package, as the section reads it."""
+    from groundwork_geophysics import readers
+    from groundwork_geophysics.section.data import SectionDataProvider
+    d = next(d for p in packed.profiles() for d in packed.datasets(p.id) if d.id == dataset_id)
+    prov = SectionDataProvider(packed)
+    job = prov._job(d, packed.profile(d.profile_id))
+    return Path(job.path), readers.read(job.path, reader=job.reader, **job.options)
+
+
+def test_a_misfit_travels_with_the_files_its_reader_finds_beside_it(spread, tmp_path):
+    """ResIPy's f001_err.dat is read with electrodes.dat (and R2.out) beside it: both go
+    into the package beside it. Two runs with files of the same names on one profile each
+    keep their own."""
+    from groundwork_geophysics.core.model import Dataset, file_fingerprint
+    project, st, provider, (_work, inv, _gis) = spread
+    p = st.profiles()[0]
+    for run, factor in (("run1", 1.0), ("run2", 2.0)):
+        folder = inv / run
+        shutil.copytree(FIXTURES / "ert" / "r2_guelpe_t3", folder)
+        x = np.loadtxt(folder / "electrodes.dat", ndmin=2)
+        x[:, 0] *= factor
+        np.savetxt(folder / "electrodes.dat", x, fmt="%.3f")
+        mt, sha = file_fingerprint(folder / "f001_err.dat")
+        st.save_dataset(Dataset(f"m_{run}", p.id, "", "ert_misfit", str(folder / "f001_err.dat"),
+                                mt, sha, "r2_err", {}, {}, name=f"misfit {run}"))
+    packed, plan, result = _moved_package(project, st, provider, tmp_path)
+    assert not any("electrodes" in note or "R2.out" in note for note in result.notes)
+    spans = []
+    for run in ("run1", "run2"):
+        path, read = _read_packed(packed, f"m_{run}")
+        assert {"electrodes.dat", "R2.out"} <= {f.name for f in path.parent.iterdir()}
+        assert (path.parent / "electrodes.dat").read_bytes() == \
+            (inv / run / "electrodes.dat").read_bytes()
+        rd = read.mesh.readings
+        spans.append(np.nanmax(np.r_[rd.a, rd.b, rd.m, rd.n]))
+    assert spans[1] == pytest.approx(2 * spans[0])        # each its own electrodes
+
+
+def test_a_radar_line_added_by_its_header_file_takes_its_trace_file_along(spread, tmp_path):
+    from gpr_files import write_pulseekko
+    from groundwork_geophysics.core.model import Dataset, file_fingerprint
+    project, st, provider, (_work, inv, _gis) = spread
+    write_pulseekko(inv / "LINE07.DT1", np.ones((6, 8), np.float32), 8.0, bytes_per_point=4)
+    hd = inv / "LINE07.HD"
+    mt, sha = file_fingerprint(hd)
+    p = st.profiles()[0]
+    st.save_dataset(Dataset("g7", p.id, "", "gpr_section", str(hd), mt, sha, "pulseekko",
+                            {"position": "spacing", "spacing": 0.1}, {}, name="LINE07"))
+    packed, _plan, _result = _moved_package(project, st, provider, tmp_path)
+    path, read = _read_packed(packed, "g7")
+    assert path.name == "LINE07.HD" and (path.parent / "LINE07.DT1").is_file()
+    assert read.traces.n_traces == 6
+
+
+def test_a_file_the_options_name_that_is_not_found_is_said(spread, tmp_path):
+    from groundwork_geophysics.core.model import Dataset, file_fingerprint
+    from groundwork_geophysics.ui.package_project import make_plan
+    project, st, provider, (_work, inv, _gis) = spread
+    p = st.profiles()[0]
+    src = inv / "f001_res.dat"
+    mt, sha = file_fingerprint(src)
+    st.save_dataset(Dataset("d2", p.id, "", "ert_misfit", str(src), mt, sha, "bert_data",
+                            {"response": "gone_response.dat"}, {}, name="P1 data"))
+    plan = make_plan(project, st, provider)
+    assert ("Line 1/a: P1 data: gone_response.dat", "its file is not found") in plan.skipped
+
+
 def test_a_radargram_placed_by_its_gps_is_packaged_and_read_again_without_the_dialog(
         spread, tmp_path):
     from gpr_files import write_pulseekko

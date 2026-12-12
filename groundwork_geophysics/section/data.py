@@ -23,6 +23,7 @@ from typing import Callable
 import numpy as np
 
 from .. import readers
+from ..readers.base import FILE_OPTIONS
 from ..readers.errors import plain_error
 from ..readers.radar_info import ARRAY_PLACE, GPS_CRS, array_place, has_array_place
 from ..core.channel_group import Channel, ChannelGroup, group_of, lateral_offset
@@ -682,7 +683,7 @@ def _companion_mtime(path: str, options: dict):
     response, and the misfit must follow; -1.0 for a missing one, None without any, a tuple
     when there are several."""
     times = []
-    for key in ("response", "positions_file", "header_file"):
+    for key in FILE_OPTIONS:
         companion = (options or {}).get(key)
         if not companion:
             continue

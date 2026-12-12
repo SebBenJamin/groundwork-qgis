@@ -19,8 +19,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 DATA_DIR, LAYERS_DIR = "data", "layers"
-#: reader options that name a file read along with the data file
-COMPANION_KEYS = ("response", "positions_file", "header_file")
 #: files that belong to a layer's file: beside a shapefile, and beside any raster or vector
 SHAPE_PARTS = (".shx", ".dbf", ".prj", ".cpg", ".qix", ".sbn", ".sbx", ".qmd", ".qpj")
 ADDED_PARTS = (".aux.xml", ".ovr", ".qmd")
@@ -112,18 +110,24 @@ def safe_name(text: str) -> str:
 
 
 class _Names:
-    """Hands out target paths, each once: a second file of the same name gets ``_2``…"""
+    """Hands out target paths, each once: a second file of the same name gets ``_2``…; the
+    same file (``key``, its source) asked for again keeps the place it has."""
 
     def __init__(self):
-        self.taken: set = set()
+        #: target, lower case -> the key of the file placed there ("" when not told)
+        self.taken: dict = {}
 
-    def take(self, folder: str, name: str) -> str:
+    def free(self, folder: str, name: str, key: str = "") -> bool:
+        owner = self.taken.get(f"{folder}/{name}".lower())
+        return owner is None or bool(key) and owner == key
+
+    def take(self, folder: str, name: str, key: str = "") -> str:
         stem, suffix = os.path.splitext(name)
         candidate, n = name, 1
-        while f"{folder}/{candidate}".lower() in self.taken:
+        while not self.free(folder, candidate, key):
             n += 1
             candidate = f"{stem}_{n}{suffix}"
-        self.taken.add(f"{folder}/{candidate}".lower())
+        self.taken[f"{folder}/{candidate}".lower()] = key
         return f"{folder}/{candidate}" if folder else candidate
 
 
@@ -206,31 +210,48 @@ def _rewrite_vrt(source: Path, copy: Path, folder: Path, links: dict) -> None:
     tree.write(copy, encoding="utf-8")
 
 
-def _data_parts(path: Path, options: dict, folder: str) -> tuple[list, dict]:
-    """The files read along with the data file ``path`` as (source, target) and the reader
-    options with those files named beside it."""
-    from ..readers.radar_info import partner
-    parts, options = [], dict(options or {})
-    for key in COMPANION_KEYS:
+def _data_folder(names: _Names, folder: str, path: Path, companions: list) -> str:
+    """Where in the package the data file ``path`` goes when its reader finds
+    ``companions`` beside it by their names: the profile's folder, else (another file of
+    one of those names is there already, another run's electrodes.dat, say) a folder of its
+    own in it, named after the folder it comes from."""
+    files = [path, *companions]
+    sub = f"{folder}/{safe_name(path.parent.name)}"
+    for n in range(1, 10000):
+        here = folder if n == 1 else sub if n == 2 else f"{sub}_{n - 1}"
+        if all(names.free(here, f.name, _key(f)) for f in files):
+            return here
+    return f"{sub}_{_key(path)}"                  # never reached in practice
+
+
+def _data_parts(path: Path, item: Item, options: dict, names: _Names,
+                companions: list) -> tuple[list, dict, list]:
+    """The files read along with the data file ``path`` (packed as ``item``) as (source,
+    target): those its reader finds beside it by their names (``companions``, under those
+    names) and those named in the reader options (``FILE_OPTIONS``, beside it, the options
+    then naming them by their name in the package); the options so changed; and the names
+    of the files the options name that are not found."""
+    from ..readers.base import FILE_OPTIONS
+    folder = os.path.dirname(item.target)
+    parts, options, missing = [], dict(options or {}), []
+    for extra in companions:
+        if _key(extra) != item.key:
+            parts.append((extra, names.take(folder, extra.name, _key(extra))))
+    for key in FILE_OPTIONS:
         value = options.get(key)
-        if not value:
+        if not value or not isinstance(value, str):
             continue
         full = Path(value) if os.path.isabs(value) else path.parent / value
-        if os.path.isabs(value) or ".." in Path(value).parts:
+        if not full.is_file():
+            missing.append(full.name)
             options[key] = full.name            # an absolute path never travels
-        if full.is_file():
-            parts.append((full, f"{folder}/{options[key]}"))
-    implied = []
-    if path.suffix.lower() == ".dt1":
-        implied.append(partner(path, ".hd"))
-    if path.suffix.lower() == ".iprb":
-        implied.append(partner(path, ".iprh"))
-    if path.name.endswith("_xzv.txt"):
-        implied.append(path.with_name(path.name[:-len("_xzv.txt")] + "_topography.txt"))
-    for extra in implied:
-        if extra is not None and extra.is_file() and all(extra != p for p, _t in parts):
-            parts.append((extra, f"{folder}/{extra.name}"))
-    return parts, options
+            continue
+        target = item.target if _key(full) == item.key else \
+            names.take(folder, full.name, _key(full))
+        options[key] = os.path.basename(target)
+        if _key(full) != item.key and all(t != target for _p, t in parts):
+            parts.append((full, target))
+    return parts, options, missing
 
 
 def skipped_lines(plan: Plan) -> list[tuple[str, str]]:
@@ -261,6 +282,7 @@ def make_plan(project, store, provider) -> Plan:
     when the QGIS project has no file yet."""
     from qgis.core import QgsProviderRegistry
 
+    from .. import readers
     from ..core.dataset_types import is_fill_kind
     from ..plates.build import plate_logo
     name = project.fileName()
@@ -288,19 +310,22 @@ def make_plan(project, store, provider) -> Plan:
                 skipped.append((label, MISSING))
                 missing.setdefault(profile.name, []).append(label)
                 continue
+            companions = readers.companions(path, d.reader or None, d.reader_options)
             item = by_key.get(_key(path))
             if item is None:
                 if channels is None:
                     channels = _channel_ids(provider, profile.id)
-                item = Item("data", label, path, names.take(folder, path.name), _size(path),
-                            swath=profile.name if d.id in channels else "")
+                place = _data_folder(names, folder, path, companions) if companions else folder
+                item = Item("data", label, path, names.take(place, path.name, _key(path)),
+                            _size(path), swath=profile.name if d.id in channels else "")
                 by_key[item.key] = item
                 items.append(item)
-            parts, options = _data_parts(path, d.reader_options, os.path.dirname(item.target))
+            parts, options, gone = _data_parts(path, item, d.reader_options, names, companions)
             for part in parts:
                 if part not in item.parts:
                     item.parts.append(part)
                     item.size += _size(part[0])
+            skipped += [(f"{label}: {name}", MISSING) for name in gone]
             datasets[d.id] = (item.target, options)
     registry = QgsProviderRegistry.instance()
     for layer in project.mapLayers().values():

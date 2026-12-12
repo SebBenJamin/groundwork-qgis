@@ -25,6 +25,7 @@ from ..core.readings import RMS_TOLERANCE, Readings, check, readings_mesh
 from .base import Reader, ReaderResult
 
 ELECTRODE_FILES = ("electrodes.dat",)
+R2_OUT = "R2.out"
 #: header names of columns 5..7 (any case, prefix match): the file's own layout check
 COLUMNS = ("normalised", "observed", "calculated")
 
@@ -47,7 +48,7 @@ def _electrode_x(path: Path, option: str | None) -> np.ndarray:
 def _check_r2_out(path: Path, readings) -> None:
     """R2's own final (normalised) RMS, from R2.out next to the file, must agree with
     sqrt(chi2) from the normalised misfit: otherwise the file was misread."""
-    log = path.parent / "R2.out"
+    log = path.parent / R2_OUT
     if not log.is_file():
         return
     import re
@@ -64,6 +65,13 @@ def _check_r2_out(path: Path, readings) -> None:
 class R2ErrReader(Reader):
     name = "r2_err"
     label = "R2 / ResIPy misfit (f001_err.dat)"
+
+    def companions(self, path: Path, options: dict) -> list[Path]:
+        """ResIPy's electrodes.dat (unless the ``electrodes`` option names the file) and
+        R2.out, for its RMS check, when they lie beside the file."""
+        path = Path(path)
+        wanted = [] if options.get("electrodes") else [path.parent / n for n in ELECTRODE_FILES]
+        return [p for p in wanted + [path.parent / R2_OUT] if p.is_file()]
 
     def sniff(self, path: Path) -> bool:
         try:

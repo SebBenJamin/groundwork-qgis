@@ -463,8 +463,10 @@ def test_dataset_info_stores_the_offset_without_asking_about_drawings(world, mon
 def test_the_offset_travels_with_a_packaged_project(world):
     from pathlib import Path
 
-    from groundwork_geophysics.ui.package_project import _data_parts
+    from groundwork_geophysics.ui.package_project import Item, _Names, _data_parts
     store, _provider, _project, a, _b = world
     d = next(d for d in store.datasets(a.id) if d.id == "a2")
-    _parts, options = _data_parts(Path(d.source_path), d.reader_options, "data/A")
+    path = Path(d.source_path)
+    item = Item("data", "a2", path, f"data/A/{path.name}")
+    _parts, options, _gone = _data_parts(path, item, d.reader_options, _Names(), [])
     assert options["lateral_offset"] == 2.0

@@ -21,13 +21,17 @@ HEADER = "x z velocity converage standardized coverage sc_v"
 NO_TOPOGRAPHY = "no _topography.txt next to the file: station positions unknown"
 
 
+def _topography(path: Path) -> Path:
+    """``<line>_topography.txt`` beside ``<line>_xzv.txt``."""
+    stem = path.name[:-len("_xzv.txt")] if path.name.endswith("_xzv.txt") else path.stem
+    return path.with_name(f"{stem}_topography.txt")
+
+
 def _topography_x(path: Path) -> list[float] | None:
     """Sorted x of ``<line>_topography.txt`` beside ``<line>_xzv.txt``; None when missing
     or unreadable."""
-    stem = path.name[:-len("_xzv.txt")] if path.name.endswith("_xzv.txt") else path.stem
-    topo = path.with_name(f"{stem}_topography.txt")
     try:
-        a = np.loadtxt(topo, skiprows=1, ndmin=2)
+        a = np.loadtxt(_topography(path), skiprows=1, ndmin=2)
     except (OSError, ValueError):
         return None
     if a.shape[0] < 2 or a.shape[1] < 2:
@@ -38,6 +42,10 @@ def _topography_x(path: Path) -> list[float] | None:
 class RefrapyXzvReader(Reader):
     name = "refrapy_xzv"
     label = "Refrapy velocity model (_xzv.txt)"
+
+    def companions(self, path: Path, options: dict) -> list[Path]:
+        topo = _topography(Path(path))
+        return [topo] if topo.is_file() else []
 
     def sniff(self, path: Path) -> bool:
         try:

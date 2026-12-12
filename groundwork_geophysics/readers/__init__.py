@@ -64,6 +64,19 @@ def default_name(path, reader: str | None = None) -> str:
         return path.stem
 
 
+def companions(path, reader: str | None = None, options: dict | None = None) -> list[Path]:
+    """The files beside ``path`` that ``reader`` (else the detected one) reads with it by a
+    rule of its own (``Reader.companions``); [] when no reader is known for it."""
+    path = Path(path)
+    try:
+        if not reader:
+            found = detect(path)
+            reader = found[0] if found else None
+        return list(get(reader).companions(path, dict(options or {}))) if reader else []
+    except Exception:                          # noqa: BLE001 - an unknown reader reads nothing
+        return []
+
+
 def _register_builtins() -> None:
     from .bert_data import BertDataReader
     from .gssi_dzt import GssiDztReader

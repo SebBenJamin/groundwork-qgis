@@ -397,6 +397,12 @@ class PulseEkkoReader(Reader):
     name = "pulseekko"
     label = "Sensors & Software pulseEKKO (.dt1 + .hd)"
 
+    def companions(self, path: Path, options: dict) -> list[Path]:
+        """The other file of the line: either file is read with its partner."""
+        path = Path(path)
+        other = partner(path, ".DT1" if path.suffix.lower() == ".hd" else ".HD")
+        return [] if other is None else [other]
+
     def sniff(self, path: Path) -> bool:
         """By the name: a .dt1, or a .hd with a .dt1 of the same name beside it (a directory
         look; no file is opened)."""

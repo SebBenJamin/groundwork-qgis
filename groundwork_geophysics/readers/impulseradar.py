@@ -214,6 +214,12 @@ class ImpulseRadarReader(Reader):
     name = "impulseradar"
     label = "ImpulseRadar (.iprb + .iprh)"
 
+    def companions(self, path: Path, options: dict) -> list[Path]:
+        """The other file of the channel: either file is read with its partner."""
+        path = Path(path)
+        other = partner(path, ".IPRB" if path.suffix.lower() == ".iprh" else ".IPRH")
+        return [] if other is None else [other]
+
     def sniff(self, path: Path) -> bool:
         """By the name alone (.iprb or .iprh); no file is opened."""
         try:
