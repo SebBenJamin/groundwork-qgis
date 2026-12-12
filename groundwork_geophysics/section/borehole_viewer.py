@@ -1264,9 +1264,17 @@ class BoreholeViewer(QWidget):
             self.dock.provider.on_change.remove(self.refresh)
 
 
+#: the axis labels' size against the application's font: 10 px beside QGIS's default 12 px
+AXIS_FONT_RATIO = 10 / 12
+
+
 def _axis_font(painter) -> QFont:
+    """The axes' font: a little smaller than the application's, so it follows QGIS's font
+    size setting (10 px at the default size)."""
+    from qgis.PyQt.QtGui import QFontInfo
+    from qgis.PyQt.QtWidgets import QApplication
     font = QFont(painter.font())
-    font.setPixelSize(10)
+    font.setPixelSize(max(6, round(QFontInfo(QApplication.font()).pixelSize() * AXIS_FONT_RATIO)))
     return font
 
 
