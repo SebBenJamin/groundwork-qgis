@@ -25,6 +25,7 @@ from qgis.PyQt.QtCore import QLocale, Qt, pyqtSignal
 from qgis.PyQt.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QGridLayout, QGroupBox,
                                  QLabel, QRadioButton, QSizePolicy, QWidget)
 
+from ..core.dataset_info import radar_dielectric_text, radar_velocity_text
 from ..core.numbers import fmt_count
 from ..core.trace_section import (BAD_DIELECTRIC, BAD_RADAR_VELOCITY, BEYOND_RECORD,
                                   C_M_PER_NS, NOT_A_TIME_ZERO)
@@ -129,11 +130,11 @@ SAME = 0.005
 
 
 def _velocity_text(v_m_s: float) -> str:
-    return show(v_m_s / 1e9, 4)
+    return radar_velocity_text(v_m_s)           # as Dataset info says it too
 
 
 def _dielectric_text(eps: float) -> str:
-    return show(eps, 2)
+    return radar_dielectric_text(eps)
 
 
 def difference_text(file_zero, arrival, velocity=None) -> str:

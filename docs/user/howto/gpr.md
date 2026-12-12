@@ -91,7 +91,7 @@ the files' headers say ε 18, which is 0.071 m/ns. With the header's value every
 be drawn at less than half its depth.
 
 The plate's line under the section states the velocity used, for example *GPR · radargram ·
-depth from v = 0.15 m/ns (ε 4.0)*. You can change the velocity later in
+depth from v = 0.15 m/ns (ε 3.99)*. You can change the velocity later in
 [Dataset info](dataset-info.md): the picture moves, nothing is read again. Drawings stay at
 their heights; Groundwork asks before it moves a radargram on a profile with drawings.
 
