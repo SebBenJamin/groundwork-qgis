@@ -320,6 +320,28 @@ def _scattered(mesh, v, nodes, interp, log: bool = False,
     return out, fitted
 
 
+def meets_ground(mesh, topo) -> bool:
+    """Whether the ground line ``topo`` (s, z) meets the model: passes, somewhere over the
+    width of one of its top cells (``SectionMesh.top_cells``), within that cell's height of
+    its top. So does every depth model hung from the ground, and every elevation model whose
+    heights agree with it; an ERT model at heights 0 under a DEM at 65 m does not. True
+    without a usable line."""
+    if topo is None or len(topo[0]) < 2:
+        return True
+    ts, tz = np.asarray(topo[0], float), np.asarray(topo[1], float)
+    top = mesh.top_cells()
+    if not len(top):
+        return True
+    c = mesh.cells[top]
+    corners = mesh.vertices[np.where(c >= 0, c, c[:, :1])]          # (n, 4, 2)
+    sa, sb = corners[..., 0].min(1), corners[..., 0].max(1)
+    ztop, zbot = corners[..., 1].max(1), corners[..., 1].min(1)
+    height = ztop - zbot
+    ground = np.interp(np.column_stack([sa, (sa + sb) / 2, sb]), ts, tz)
+    near = (ground.min(1) <= ztop + height) & (ground.max(1) >= ztop - height)
+    return bool(near.any())
+
+
 def grid_model(mesh, topo, shape, log: bool, values=None,
                fill_to_ground: bool = False, interp=None) -> Grid:
     """The mesh's values (or ``values`` per cell) on a regular grid. Cell values are
@@ -330,15 +352,20 @@ def grid_model(mesh, topo, shape, log: bool, values=None,
     ``interp`` (``core.interpolators.Interpolation``, None = linear) chooses another method:
     the cell centres are interpolated onto the nodes that lie in a cell with a value; the
     masks stay the same. A method that fails falls back to linear and says why in
-    ``Grid.note``."""
+    ``Grid.note``.
+
+    ``fill_to_ground`` fills the steps of a flat-topped mesh top up to the ground, and only
+    when the ground meets the model (``meets_ground``): a model whose heights lie far below
+    the ground (an ERT model at 0 m under a DEM at 65 m) is never filled up to it."""
     nx, nz = shape
     smin, smax, zmin, zmax = mesh.bounds()
     s = np.linspace(smin, smax, nx)
     has_topo = topo is not None and len(topo[0]) >= 2
     if has_topo:
         ts, tz = np.asarray(topo[0], float), np.asarray(topo[1], float)
+    fill = fill_to_ground and has_topo and meets_ground(mesh, topo)
     top = zmax
-    if fill_to_ground and has_topo:     # room for the field between mesh top and ground
+    if fill:                            # room for the field between mesh top and ground
         top = max(zmax, float(np.interp(s, ts, tz).max()))
     dz = (zmax - zmin) / max(nz - 1, 1)
     if top > zmax and dz > 0:
@@ -390,7 +417,7 @@ def grid_model(mesh, topo, shape, log: bool, values=None,
             why = "not enough memory" if isinstance(exc, MemoryError) else str(exc)
             note = (f"{METHOD_NAMES.get(interp.method, interp.method)} could not be used "
                     f"here ({why}): the field is gridded linearly instead.")
-    if fill_to_ground and has_topo:
+    if fill:
         # flat-topped cells leave steps under the ground line: fill each column upward from
         # its top valid node to the ground (the surface layer reaches the surface)
         valid = np.isfinite(out) & (cell >= 0)

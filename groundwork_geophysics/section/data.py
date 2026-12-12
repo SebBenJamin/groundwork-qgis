@@ -278,6 +278,14 @@ SOUNDINGS_GROUND = ("Ground line from the elevations of {n} soundings (no elevat
                     "station heights).")
 SOUNDING_GROUND = ("Ground line from the elevation of 1 sounding (no elevation model or "
                    "station heights).")
+#: under the section while the ground is the DEM and the station heights disagree with it
+STATIONS_OFF_DEM = ("Station heights differ from the DEM by up to {x} m, more than the {tol} m "
+                    "set in Context Layers…")
+#: under the section for elevation models whose heights do not meet the ground line
+#: (``core.gridding.meets_ground``): drawn where their heights put them
+MODEL_OWN_HEIGHTS = "{name} is drawn at its own heights, which do not meet the ground line"
+MODELS_OWN_HEIGHTS = ("{n} models are drawn at their own heights, which do not meet the "
+                      "ground line")
 #: what the ties panel and the interpretation export say for a profile left out
 NO_HEIGHTS = ("Profile {name} has no heights yet: set a reference height to compare and "
               "export it.")
@@ -919,6 +927,20 @@ def _valued_cells(mesh: SectionMesh) -> SectionMesh:
         return mesh
     return replace(mesh, cells=mesh.cells[keep], values=mesh.values[keep],
                    coverage=None if mesh.coverage is None else mesh.coverage[keep])
+
+
+def _largest_difference(stations, dem) -> float | None:
+    """The largest |station height - DEM| over the stations (s, z), the DEM taken as the
+    section's station marks take it (``context_render.dem_at``: none off the DEM or next to
+    a gap); None without a station on the DEM."""
+    if dem is None:
+        return None
+    from .context_render import dem_at
+    s, z = (np.asarray(a, float) for a in stations)
+    with np.errstate(invalid="ignore"):
+        off = np.abs(z - dem_at(dem, s))
+    off = off[np.isfinite(off)]
+    return float(off.max()) if len(off) else None
 
 
 def _may_have_top(d: Dataset) -> bool:
@@ -2052,6 +2074,38 @@ class SectionDataProvider:
         n = len(self._ground_soundings(built.profile))
         from ..core.numbers import fmt_count
         return SOUNDING_GROUND if n == 1 else SOUNDINGS_GROUND.format(n=fmt_count(n))
+
+    def height_notes(self, profile_id: str) -> list[str]:
+        """What under the section says when heights disagree: the station heights and the
+        DEM, by more than the tolerance of Context Layers… (whichever the profile hangs
+        from: the station marks are drawn red at their heights in both cases); the
+        elevation models (read already) whose heights do not meet the ground line, which are
+        drawn where their heights put them. Empty when all agree."""
+        from ..core.gridding import meets_ground
+        from ..core.numbers import fmt_count, fmt_trim
+        built = self._build(profile_id)
+        surface = self._surface_of(built)
+        if surface is None or built.profile is None:
+            return []
+        notes = []
+        stations = station_line(built.sets)
+        if stations is not None:                # as the station marks turn red, either way
+            items = self._items(built.profile)
+            off = _largest_difference(stations, items.dem)
+            if off is not None and off > items.dem_tolerance:
+                notes.append(STATIONS_OFF_DEM.format(x=fmt_trim(off, 2),
+                                                     tol=fmt_trim(items.dem_tolerance, 2)))
+        placed = built.placed or {}
+        apart = [d for d in built.datasets
+                 if isinstance(placed.get(d.id), tuple) and placed[d.id][1] == "elevation"
+                 and isinstance(placed[d.id][0], SectionMesh)
+                 and placed[d.id][0].readings is None
+                 and not meets_ground(placed[d.id][0], surface.line)]
+        if len(apart) == 1:
+            notes.append(MODEL_OWN_HEIGHTS.format(name=layer_name(apart[0])))
+        elif apart:
+            notes.append(MODELS_OWN_HEIGHTS.format(n=fmt_count(len(apart))))
+        return notes
 
     @staticmethod
     def _local_kind_surface(profile: Profile, datasets: list[Dataset],

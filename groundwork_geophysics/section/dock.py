@@ -1033,7 +1033,8 @@ class SectionDock(QDockWidget):
 
     def _update_info(self) -> None:
         """Say which electrodes the section shows, that a local section is in depth, and
-        that the ground line comes from the soundings' elevations when it does."""
+        that the ground line comes from the soundings' elevations when it does, and where
+        station, DEM and model heights disagree (``height_notes``)."""
         parts = []
         change = None
         if self.provider is not None and self._profile is not None:
@@ -1049,6 +1050,10 @@ class SectionDock(QDockWidget):
                 parts.append(LOCAL_INFO)
             elif note := self.provider.ground_note(pid):
                 parts.append(note)
+            try:                                # heights that disagree, and what that does
+                parts += self.provider.height_notes(pid)
+            except Exception:                   # a note must never break the panel
+                pass
             try:                                # not while a frozen version is shown
                 if getattr(self, "interp", None) is None or self.interp.writable():
                     change = self.provider.ground_change(pid)

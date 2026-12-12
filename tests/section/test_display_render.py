@@ -145,6 +145,16 @@ def test_smooth_field_fills_up_to_a_higher_ground(qgis_app):
     assert (_rgb(img, _x(60.5), _y(0.8)) == 255).all()                          # above ground
 
 
+def test_no_field_above_a_model_far_below_the_ground(qgis_app):
+    """An ERT model stored with heights 0 .. -3 m under a DEM at 65 m: the field stays in
+    the model (it was drawn as stripes of the top cells' colours up to the DEM)."""
+    res = _results(_layer("smooth"), topo=(np.array([0.0, 200.0]), np.array([65.0, 66.0])))
+    img = _img(res)
+    assert np.abs(_rgb(img, _x(60.5), _y(-1.5)) - _expected(60.5)).max() <= 12
+    for z in (0.2, 0.5, 0.9):
+        assert (_rgb(img, _x(60.5), _y(z)) == 255).all(), z         # nothing above its top
+
+
 def test_cells_are_grouped_by_colour_once_per_look(qgis_app, monkeypatch):
     # every pan or zoom builds the drawing again: a 2-million-cell model took 1.3 s each time
     from groundwork_geophysics.section import data, display_render
