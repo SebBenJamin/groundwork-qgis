@@ -75,7 +75,7 @@ The **fit report** says how far the file's distances and the surveyed positions 
 
 > 5 known points, largest shift 1.6 m at station 16
 
-A shift larger than half the gap between known points is shown in the warning colour and followed by *Check the station spacing or the station numbers.*: the file and the survey probably do not belong together, or the spacing is wrong. Add Data shows the report in its result block, Profile Properties under the station spacing.
+A shift larger than half the gap between known points is shown as a warning, with QGIS's warning sign in front, and followed by *Check the station spacing or the station numbers.*: the file and the survey probably do not belong together, or the spacing is wrong. Add Data shows the report in its result block, Profile Properties under the station spacing.
 
 - A typed spacing is stored with the profile. A guessed one never is.
 - A guess that does not fit is not used. The profile then says *Known points not used: the station spacing guessed from the model does not fit them; type the station spacing in Profile Properties*.

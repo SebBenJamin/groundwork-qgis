@@ -55,7 +55,9 @@ from .columns_box import GUESSED_HINT, REMEMBERED_HINT, ModelColumnsBox
 from .lib_install import start_install
 from .radar_box import SOURCE_WORDS, RadarBox
 from .segy_box import FIELD_WORDS, SegyBox
-from .fit_line import WARNING_STYLE, fit_line, show_fit
+from .fit_line import fit_line, show_fit
+from .focus_order import set_reading_order
+from .notes import ERROR, WARNING, NoteLabel
 from ..core.dataset_types import METHODS, READINGS_KINDS, station_words
 from .placement_widget import PlacementWidget
 from .positions_source import xy_to_store
@@ -147,7 +149,6 @@ ERT_IP = "ert+ip"
 ERT_IP_TABLE = ("A table brings in one value column at a time: add it once as ERT and once "
                 "as IP.")
 READINGS_METHOD_TIP = "Measured ERT data: the method is ERT"
-ERROR_STYLE = "color: #b00020;"
 NO_RULE = "Enter how the name of each file's coordinate file is made from the file's name."
 NO_COORDINATE_FILE = "No coordinate file named {name} beside it"
 #: several files: from this many on, Add shows its progress and can be cancelled
@@ -437,8 +438,8 @@ def wait_cursor():
         QApplication.restoreOverrideCursor()
 
 
-def _label(name: str) -> QLabel:
-    label = QLabel()
+def _label(name: str, kind: str | None = None) -> NoteLabel:
+    label = NoteLabel(kind=kind)
     label.setObjectName(name)
     label.setWordWrap(True)
     return label
@@ -575,11 +576,9 @@ class AddDataDialog(QDialog):
         summary_row.addWidget(self.summary_label, 1)
         self.fit_label = _label("fit_label")
         self.electrode_label = _label("electrode_label")
-        self.warning_label = _label("warning_label")
-        self.warning_label.setStyleSheet(WARNING_STYLE)
+        self.warning_label = _label("warning_label", WARNING)
         #: what a SEG-Y section still needs ("Enter the velocity in m/s."), as a warning
-        self.missing_label = _label("missing_label")
-        self.missing_label.setStyleSheet(WARNING_STYLE)
+        self.missing_label = _label("missing_label", WARNING)
         self._build_coarse()
         QVBoxLayout(preview).addWidget(self.preview_table)
         # the verdict stays in view above the buttons; only the groups and the table scroll
@@ -1068,8 +1067,8 @@ class AddDataDialog(QDialog):
         for label in (self.summary_label, self.missing_label, self.fit_label,
                       self.electrode_label, self.warning_label):
             label.clear()
-        self.summary_label.setStyleSheet("")
-        self.fit_label.setStyleSheet("")
+        self.summary_label.set_kind(None)
+        self.fit_label.set_kind(None)
         self._confirm = []
         problems = []
         soundings = self._sounding_files if self._files else \
@@ -2288,7 +2287,7 @@ class AddDataDialog(QDialog):
         self.warning_label.setText("\n".join(warnings))
 
     def _show_error(self, message: str) -> None:
-        self.summary_label.setStyleSheet(ERROR_STYLE)
+        self.summary_label.set_kind(ERROR)
         self.summary_label.setText(message)
         self.summary_label.setVisible(True)
 

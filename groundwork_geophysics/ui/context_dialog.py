@@ -25,6 +25,7 @@ from .borehole_mapping import (MISSING, NONE, BoreholeEntries, field_of, fill_fi
                                fill_layer_combo, keep_missing)
 from .crossing_rows import CrossingLinesGroup
 from .project_actions import SCOPE
+from .notes import INFO, NoteLabel
 from .strip_rows import StripRows
 
 SIZE_KEY = f"{LEGACY_ID}/context_dialog/size"
@@ -171,8 +172,7 @@ class ContextDialog(QDialog):
         if isinstance(saved, QSize) and saved.isValid():
             size = saved.boundedTo(screen.availableGeometry().size())
         self.resize(size)
-        self.note = QLabel()
-        self.note.setStyleSheet("color: grey;")
+        self.note = NoteLabel(kind=INFO)        # saved layers not in this project
         layout.insertWidget(1, self.note)
         self.stale_points = []
         self._load(read_settings(self.project))

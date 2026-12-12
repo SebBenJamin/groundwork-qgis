@@ -8,6 +8,7 @@ from qgis.PyQt.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayo
 
 from ..core.interpretation import CONFIDENCE, InterpFeature
 
+from .notes import WARNING, NoteLabel
 
 class InterpForm(QDialog):
     def __init__(self, parent, feature: InterpFeature, suggestions: list[str],
@@ -28,8 +29,7 @@ class InterpForm(QDialog):
         self.name_edit = QLineEdit(feature.name)
         self.name_edit.setPlaceholderText("e.g. Clay A")
         self.name_edit.setToolTip("Any text; drawn as the label on the section")
-        self.name_warning = QLabel("This name is already used by another feature.")
-        self.name_warning.setStyleSheet("color: #b06000;")
+        self.name_warning = NoteLabel("This name is already used by another feature.", WARNING)
         self.name_edit.textChanged.connect(self._check_name)
         self.confidence = QComboBox()
         self.confidence.addItems(("",) + CONFIDENCE)

@@ -165,7 +165,7 @@ def test_map_file_waits_for_the_line(qgis_app, make_dialog, project_store):
     dlg.placement.select_source("line")                     # no line layer is active
     text = dlg.summary_label.text()
     assert "once the line is chosen" in text and "Select exactly one line" in text
-    assert dlg.summary_label.styleSheet() == ""             # not an error of the file
+    assert dlg.summary_label.kind() is None                 # not an error of the file
 
 
 def test_map_file_on_an_existing_profile_reports_the_distance_from_the_line(
@@ -570,7 +570,7 @@ def test_a_sample_without_a_section_waits_for_add(qgis_app, make_dialog, project
     _index(box.vertical_combo, 1)
     _index(box.vertical_kind_combo, "depth")
     assert "the whole file is read on Add" in dlg.summary_label.text()
-    assert dlg.summary_label.styleSheet() == ""
+    assert dlg.summary_label.kind() is None
     dlg.accept()
     assert dlg.result() == 1, warnings_shown
     [p] = st.profiles()
@@ -636,7 +636,8 @@ def test_the_verdict_stays_above_the_buttons(qgis_app, make_dialog, project_stor
 
 
 def test_a_fit_that_warns_is_shown_in_the_warning_style(qgis_app, make_dialog, project_store):
-    from groundwork_geophysics.ui.fit_line import FIT_WARNING, WARNING_STYLE
+    from groundwork_geophysics.ui.fit_line import FIT_WARNING
+    from groundwork_geophysics.ui.notes import WARNING
 
     st, prj = project_store
     dlg = make_dialog(st, project=prj)
@@ -644,11 +645,12 @@ def test_a_fit_that_warns_is_shown_in_the_warning_style(qgis_app, make_dialog, p
     dlg.placement.set_positions_file(WILD / "positions_sparse.csv")
     dlg.placement.spacing_edit.setText("12")             # stations 16 and 20 land far off
     qgis_app.processEvents()
-    assert dlg.fit_label.styleSheet() == WARNING_STYLE
+    assert dlg.fit_label.kind() == WARNING                     # QGIS's warning icon in front
     assert dlg.fit_label.text().endswith(". " + FIT_WARNING)
     dlg.placement.spacing_edit.setText("5")
     qgis_app.processEvents()
-    assert dlg.fit_label.styleSheet() == "" and FIT_WARNING not in dlg.fit_label.text()
+    assert dlg.fit_label.kind() is None and FIT_WARNING not in dlg.fit_label.text()
+    assert dlg.fit_label.styleSheet() == ""                    # never a fixed colour
 
 
 def test_a_missing_file_says_what_to_do_here(qgis_app, make_dialog, project_store, tmp_path):

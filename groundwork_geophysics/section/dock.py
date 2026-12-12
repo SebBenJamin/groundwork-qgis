@@ -309,8 +309,8 @@ class SectionDock(QDockWidget):
         self.readout.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.info = Readout(lines=1)           # which electrodes are shown, local section
         self.info.hide()
-        self.errors = QLabel()
-        self.errors.setStyleSheet("color: #c00000;")
+        from ..ui.notes import ERROR, NoteLabel
+        self.errors = NoteLabel(kind=ERROR)
         self.errors.setWordWrap(True)
         self.errors.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.errors.hide()

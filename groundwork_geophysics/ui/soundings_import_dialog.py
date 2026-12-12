@@ -6,7 +6,6 @@ their coordinate system and soundings far from every profile are said before Imp
 pressed; the import itself is ``soundings_import.run_import``."""
 from __future__ import annotations
 
-import html
 from pathlib import Path
 
 from qgis.core import (QgsCoordinateReferenceSystem, QgsFieldProxyModel,
@@ -27,6 +26,7 @@ from ..core.numbers import fmt, fmt_count
 from . import soundings_import as imp
 from .dialog_size import MAX_HEIGHT
 from .help import add_help_button
+from .notes import WARNING, NoteLabel
 
 NO_FILES_TIP = "Add the files with the soundings first"
 NO_METHOD_TIP = "Choose the method of the soundings: TEM or VES"
@@ -95,14 +95,6 @@ def _method_code(text: str) -> str:
     text = (text or "").strip()
     return {label.casefold(): code for label, code in sounding_core.METHODS}.get(
         text.casefold(), text)
-
-
-def _warning_html(text: str) -> str:
-    """``text`` behind QGIS's warning icon, as rich text for a word-wrapped label."""
-    size = 14
-    icon = ":/images/themes/default/mIconWarning.svg"
-    return (f'<img src="{icon}" width="{size}" height="{size}" style="vertical-align:middle">'
-            f"&nbsp;{html.escape(text)}")
 
 
 class SoundingColumnsDialog(QDialog):
@@ -426,10 +418,9 @@ class SoundingsImportDialog(QDialog):
         form.addRow("Name field", self.name_combo)
         form.addRow("Elevation field", self.height_combo)
         form.addRow(self.match_table)
-        self.where_label = QLabel()
+        self.where_label = NoteLabel(kind=WARNING)
         self.where_label.setObjectName("where_label")
         self.where_label.setWordWrap(True)
-        self.where_label.setTextFormat(Qt.TextFormat.RichText)
         self.where_text = ""
         lay = QVBoxLayout(box)
         lay.addWidget(self.from_files)
@@ -733,7 +724,7 @@ class SoundingsImportDialog(QDialog):
         problem = imp.position_problem(xy, crs) if crs is not None and not on_layer else None
         far = self._far_km(xy, crs) if crs is not None and xy and not problem else None
         self.where_text = problem or (imp.distance_words(far) if far else "")
-        self.where_label.setText(_warning_html(self.where_text) if self.where_text else "")
+        self.where_label.setText(self.where_text)
         self.where_label.setToolTip(self.where_text)
         self.where_label.setVisible(bool(self.where_text))
         if self.read is None:

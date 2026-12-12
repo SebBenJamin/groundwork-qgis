@@ -16,7 +16,7 @@ from dataclasses import replace
 
 from qgis.core import Qgis, QgsProject
 from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
-                                 QLabel, QLineEdit, QMessageBox, QPushButton, QRadioButton,
+                                 QLineEdit, QMessageBox, QPushButton, QRadioButton,
                                  QScrollArea, QVBoxLayout, QWidget)
 
 from .help import add_help_button
@@ -32,6 +32,7 @@ from . import profile_actions
 from .dialog_size import fit_to_content
 from .fit_line import fit_line, show_fit
 from .placement_widget import PlacementWidget
+from .notes import NoteLabel
 from .project_actions import NotRefreshed, after_save
 from .reference_height_dialog import ask_reference_height
 
@@ -70,7 +71,7 @@ class ProfilePropertiesDialog(QDialog):
             self.spacing_edit.setText(fmt_trim(float(stated), 3))
         #: how the profile's model would sit on the known points with the spacing and
         #: positions as edited (the same report as Add Data's)
-        self.fit_label = QLabel()
+        self.fit_label = NoteLabel(kind=None)
         self.fit_label.setObjectName("fit_label")
         self.fit_label.setWordWrap(True)
         self.reference_button = QPushButton(REFERENCE_TEXT)

@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from qgis.PyQt.QtCore import QByteArray, QEvent, QMimeData, QPoint, QSize, Qt, pyqtSignal
-from qgis.PyQt.QtGui import QDrag, QPalette
+from qgis.PyQt.QtGui import QDrag, QIcon, QPalette
 from qgis.PyQt.QtWidgets import (QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QMenu,
                                  QMessageBox, QScrollArea, QSizePolicy, QSlider, QSplitter,
                                  QToolButton, QVBoxLayout, QWidget)
@@ -399,6 +399,8 @@ class _ElidedCheck(QCheckBox):
 
     def _elide(self) -> None:
         indicator = self.style().pixelMetric(self.style().PixelMetric.PM_IndicatorWidth) + 8
+        if not self.icon().isNull():            # a failed layer's sign before the name
+            indicator += self.iconSize().width() + 4
         room = max(10, self.width() - indicator)
         super().setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideMiddle,
                                                       room))
@@ -579,7 +581,10 @@ class _LayerRow(QWidget):
         tip = f"{layer_name(d)} (version {d.version})\n{type_label(d.kind)}"
         tip += f"\n{d.source_path}" if d.source_path else ""
         self.check.setToolTip(tip if ok else f"{tip}\n\n{layer.error}")
-        self.check.setStyleSheet("" if ok else "color: #c00000;")
+        # a layer that cannot be drawn: QGIS's critical icon in the row, the reason in the tip
+        from ..ui.notes import ERROR, note_icon
+        self.check.setIcon(QIcon() if ok else note_icon(ERROR))
+        self.check._elide()
         self._share_room()
 
     def _others(self) -> int:
@@ -812,7 +817,8 @@ class LayerList(QWidget):
         self._group = None                      # the open profile's channels in one row
         title = QLabel("<b>Layers</b>")
         self._empty = QLabel(NO_DATASETS)
-        self._empty.setStyleSheet("color: gray;")
+        from ..ui.notes import mute
+        mute(self._empty)                       # the theme's muted text, not a fixed grey
         self._empty.setWordWrap(True)
         self._box = QWidget()
         self._box_layout = QVBoxLayout(self._box)
