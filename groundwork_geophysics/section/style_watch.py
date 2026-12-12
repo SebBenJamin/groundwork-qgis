@@ -6,12 +6,27 @@ style showed only after the profile was reopened.
 Store writes reload these layers (``dataChanged``): not watched, the writer redraws anyway."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Callable
 
 from qgis.PyQt.QtCore import QTimer
 
 DEBOUNCE_MS = 300
 _SIGNALS = ("rendererChanged", "styleChanged", "repaintRequested")
+#: how many ``own_change`` blocks are open: their signals are not the user's restyling
+_OWN = [0]
+
+
+@contextmanager
+def own_change():
+    """The plugin itself reloads and re-categorizes its layers after an edit and redraws
+    the section anyway: what the layers signal meanwhile is no restyle (it would draw the
+    section, and fill the 3D layers, a second time)."""
+    _OWN[0] += 1
+    try:
+        yield
+    finally:
+        _OWN[0] -= 1
 
 
 class StyleWatch:
@@ -30,7 +45,8 @@ class StyleWatch:
         self._on_change()
 
     def _changed(self, *_args) -> None:
-        self._timer.start()
+        if not _OWN[0]:
+            self._timer.start()
 
     def _disconnect(self) -> None:
         for layer in self._watched:

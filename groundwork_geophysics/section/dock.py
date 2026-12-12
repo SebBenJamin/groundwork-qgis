@@ -461,6 +461,9 @@ class SectionDock(QDockWidget):
         self._refresh_timer = QTimer(self)      # coalesces bursts of provider changes
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.timeout.connect(self._refresh_now)
+        self._interp_timer = QTimer(self)       # an interpretation edit: the section only
+        self._interp_timer.setSingleShot(True)
+        self._interp_timer.timeout.connect(self._redraw_interp)
         self._set_hint()
 
     # -- provider ----------------------------------------------------------------------------
@@ -476,8 +479,11 @@ class SectionDock(QDockWidget):
                 self.provider.on_channel.remove(self._on_channel)
             if self._reload_interp_layers in self.provider.on_interp_rebuilt:
                 self.provider.on_interp_rebuilt.remove(self._reload_interp_layers)
+            if self._on_interp_changed in self.provider.on_interp_change:
+                self.provider.on_interp_change.remove(self._on_interp_changed)
         clear_sources(self.canvas)
         self._refresh_timer.stop()
+        self._interp_timer.stop()
         self._channel_timer.stop()
         self._warmer.cancel()
         self.provider = provider
@@ -490,6 +496,7 @@ class SectionDock(QDockWidget):
             provider.on_change.append(self._on_provider_changed)
             provider.on_channel.append(self._on_channel)
             provider.on_interp_rebuilt.append(self._reload_interp_layers)
+            provider.on_interp_change.append(self._on_interp_changed)
             if self._source is not None:
                 self.canvas.setSources([self._source])
         self._fill_combo()
@@ -564,6 +571,23 @@ class SectionDock(QDockWidget):
     def _on_provider_changed(self) -> None:
         if not sip.isdeleted(self):
             self._refresh_timer.start(0)
+
+    def _on_interp_changed(self) -> None:
+        if not sip.isdeleted(self):
+            self._interp_timer.start(0)
+
+    @one_pass
+    def _redraw_interp(self) -> None:
+        """Only the interpretation changed (``SectionDataProvider.notify_interp``): the
+        section is drawn again and the line under it (whether the ground line changed under
+        the interpretation) said again; the profile list, the Layers list and the models
+        stay as they are, nothing is read or placed again."""
+        if self.provider is None or self._profile is None or self._wanted is not None:
+            return                              # nothing open, or another one opens soon
+        if self._refresh_timer.isActive():
+            return                              # a whole refresh is on its way: drawn there
+        self._update_info()
+        self.canvas.refresh()
 
     # -- the channels of an array radar ----------------------------------------------------------
     def shown_channel(self):
@@ -798,8 +822,9 @@ class SectionDock(QDockWidget):
         self._set_curve(profile)
         if self._source is not None and is_cleared(self.canvas):
             self.canvas.setSources([self._source])
-        self._sync_layers()
-        self._update_info()
+        with self.provider.store.reading():     # one open file for the Layers list and notes
+            self._sync_layers()
+            self._update_info()
         self.canvas.refresh()
         self.zoom_full()
         self.show_cursor(None)
@@ -1031,6 +1056,7 @@ class SectionDock(QDockWidget):
     def info_text(self) -> str:
         return self.info.text()
 
+    @one_pass
     def _update_info(self) -> None:
         """Say which electrodes the section shows, that a local section is in depth, and
         that the ground line comes from the soundings' elevations when it does, and where
