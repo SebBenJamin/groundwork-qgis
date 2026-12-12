@@ -2,7 +2,7 @@
 
 The changes in each release, newest first. Versions before 0.10.0 were called Geophysics Workbench.
 
-- [0.19.0](0.19.0.md): IP, more formats, and projects you can pass on
+- [0.19.0](0.19.0.md): array radar, IP, and projects you can pass on
 - [0.18.1](0.18.1.md): an interpolated field from soundings
 - [0.18.0](0.18.0.md): TEM and VES soundings
 - [0.17.0](0.17.0.md): seismic reflection sections and ground-penetrating radar

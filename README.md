@@ -10,7 +10,8 @@ standing in QGIS's 3D view.
 
 Today it works with **resistivity (ERT)**, **seismic refraction** (P-wave velocity
 models), processed **seismic reflection sections** from SEG-Y, **ground-penetrating radar
-(GPR)** from GSSI and pulseEKKO files and **TEM and VES soundings** as resistivity columns,
+(GPR)** from GSSI, pulseEKKO, ImpulseRadar and IDS GeoRadar files, array radars with time
+slices included, and **TEM and VES soundings** as resistivity columns,
 on the same profiles, next to the same context.
 
 [![Version 0.19.0](https://img.shields.io/badge/version-0.19.0-2b7bb9)](https://github.com/SebBenJamin/groundwork-qgis/releases/latest)
@@ -29,7 +30,7 @@ included as a demo.*
 | | |
 |---|---|
 | 🗺️ **Map and section, linked** | A section panel under the map. Move the mouse over the section and a cursor follows on the map, and the other way round. |
-| 📥 **Your files as they are** | ERT models from R2/ResIPy, RES2DINV, ZondRes2D, pyGIMLi/BERT and VTK, plus measured data and misfit; IP values (chargeability, phase) from the same files; seismic refraction velocity models from Refrapy and pyGIMLi, faded where no ray reached; processed seismic reflection sections from SEG-Y, in depth; radargrams from GSSI and pulseEKKO files, hung from the ground line. Any other text table works too: say which column is what, as in QGIS's own text import. Files are read where they lie and never changed. |
+| 📥 **Your files as they are** | ERT models from R2/ResIPy, RES2DINV, ZondRes2D, pyGIMLi/BERT and VTK, plus measured data and misfit; IP values (chargeability, phase) from the same files; seismic refraction velocity models from Refrapy and pyGIMLi, faded where no ray reached; processed seismic reflection sections from SEG-Y, in depth; radargrams from GSSI, pulseEKKO, ImpulseRadar and IDS GeoRadar files, hung from the ground line, and the channels of array radars one swath at a time, with time slices for the map. Any other text table works too: say which column is what, as in QGIS's own text import. Files are read where they lie and never changed. |
 | 📍 **On the real electrodes** | Models are placed on the surveyed electrode positions, even when only some were measured, with a report of how well they fit. Sections in local heights get a reference height. |
 | 📶 **TEM and VES soundings** | Imported once from Aarhus Workbench / SPIA, IPI2Win, IX1D or any table, then shown as resistivity columns on every profile nearby, in the borehole viewer and in 3D. Their elevations give a profile its ground line when nothing else does. Fill between them on a profile when you ask. |
 | 🪨 **Context on the section** | Boreholes as lithology columns with log curves, one or more geology (or soil, land use) maps as strips above the ground, a terrain line from a DEM, crossing lines and ties to crossing profiles. All styled through QGIS. |
@@ -87,7 +88,7 @@ with the same boreholes, geology and interpretation. Planned:
 
 Processed seismic reflection sections and ground-penetrating radar, planned here before, are
 now available: see [Reflection sections](docs/user/howto/reflection-sections.md) and
-[Ground-penetrating radar](docs/user/howto/gpr.md).
+[Ground-penetrating radar](docs/user/howto/gpr.md) with [Array radar](docs/user/howto/array-radar.md).
 
 Ideas and wishes are welcome as [GitHub issues](https://github.com/SebBenJamin/groundwork-qgis/issues).
 
@@ -104,6 +105,7 @@ The same pages, in the repository:
   [Seismic refraction](docs/user/howto/seismic-refraction.md) ·
   [Reflection sections](docs/user/howto/reflection-sections.md) ·
   [Ground-penetrating radar](docs/user/howto/gpr.md) ·
+  [Array radar](docs/user/howto/array-radar.md) ·
   [Placement on the electrodes](docs/user/howto/placement.md) ·
   [Reference height](docs/user/howto/reference-height.md) ·
   [Boreholes and logs](docs/user/howto/boreholes.md) ·
@@ -111,7 +113,8 @@ The same pages, in the repository:
   [Geology, crossing lines and ties](docs/user/howto/context.md) ·
   [Interpretation](docs/user/howto/interpretation.md) ·
   [Field notes](docs/user/howto/field-notes.md) · [Dataset info](docs/user/howto/dataset-info.md) ·
-  [Report plates](docs/user/howto/plates.md) · [The 3D view](docs/user/howto/3d-view.md)
+  [Report plates](docs/user/howto/plates.md) · [The 3D view](docs/user/howto/3d-view.md) ·
+  [Export for other programs](docs/user/howto/export.md)
 - Data formats: [Methods and formats](docs/user/formats/overview.md) ·
   [Borehole tables](docs/user/formats/borehole-tables.md) ·
   [Plate templates](docs/user/formats/plate-templates.md)
