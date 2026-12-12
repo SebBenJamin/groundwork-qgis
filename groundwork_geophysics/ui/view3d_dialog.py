@@ -108,8 +108,9 @@ def _size_box(value: float | None, auto: float, tip: str) -> QgsDoubleSpinBox:
 
 
 def _swath_text(group) -> str:
-    """A swath's row: the shown channel's name and its place, as its row in the section's
-    Layers list says them ("LA040034 · Channel 4 of 7 · 0.00 m")."""
+    """A swath's row: the shown channel's name, its place among the swath's channels and how
+    far it ran beside the line, in the words of the section's Layers list ("Channel 4
+    (LA040034) · 4 of 7 · 0.24 m left")."""
     from ..section.layer_list import beside_text, channel_title
     current = group.current
     return (f"{channel_title(group, current.dataset_id, current.name)} · "

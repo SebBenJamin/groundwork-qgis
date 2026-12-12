@@ -1,5 +1,5 @@
 """Which channel of which swath an array radar's file is: the readers' ``array_place`` (the
-swath from what the files of one pass have in common, the channel and the offset beside the
+swath from what the files of one swath have in common, the channel and the offset beside the
 line from the header where it states them), and the order of the files in a table."""
 import numpy as np
 import pytest

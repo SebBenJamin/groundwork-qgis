@@ -47,7 +47,7 @@ def add_dzt(store, folder, p, s, did: str, k: int, offset=None, name: str | None
 
 def add_ids(store, folder, p, s, did: str, k: int, offset: float, swath: str = "0030",
             name: str | None = None) -> Dataset:
-    """An IDS radargram on ``p`` whose file states channel ``k`` of the pass ``swath``."""
+    """An IDS radargram on ``p`` whose file states channel ``k`` of the swath ``swath``."""
     from groundwork_geophysics import readers
     a = np.random.default_rng(k).integers(-300, 300, (40, 512)).astype(np.int16)
     path = write_ids_dt(folder / f"LA{k:02d}{swath}.DT", a, channel=k, offset=offset)

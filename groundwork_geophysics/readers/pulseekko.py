@@ -87,7 +87,7 @@ _GPS = slice(32, 56)                       # bytes of the three GPS numbers
 _GPS_SHARE = 0.9
 #: the sampling interval in ps in the trace header's "time window" word matches within this
 _INTERVAL_TOLERANCE = 0.01
-#: the end of an array file's name before the pass's own name: "-ch3-sq1"
+#: the end of an array file's name before the swath's own name: "-ch3-sq1"
 _COMBINATION = re.compile(r"[-_. ]*(?:ch|sq)\d+", re.IGNORECASE)
 SIDE_NOTE = ("The antennas' places across the array in the trace headers are taken as positive "
              "to the right of the direction of travel: a file's offset beside the line is minus "
@@ -349,7 +349,7 @@ def array_place(path) -> ArrayPlace | None:
     together have in common: the number of traces and the time of day of the first trace
     (``ArrayPlace.key``), named after the file's name without its ``ch1``/``sq2`` parts and
     that time; where the traces hold no time of day, the name alone groups them (the place's
-    note says which). Several files of a pass can lie at the same offset (two combinations
+    note says which). Several files of a swath can lie at the same offset (two combinations
     with the same middle): they are told apart by ``variant`` (the file's name) and ``label``
     (the antennas' separation). None for a file that is no array file, and for one that
     cannot be read."""
@@ -371,7 +371,7 @@ def array_place(path) -> ArrayPlace | None:
         return ArrayPlace(swath, 0, round(-middle, 4), SIDE_NOTE + " " + GROUPED_BY_CONTENT,
                           variant=stem, label=label, key=f"{n} traces at {seconds:g} s")
     if base == stem:
-        return None                       # neither content nor name tells the pass
+        return None                       # neither content nor name tells the swath
     return ArrayPlace(base, 0, round(-middle, 4), SIDE_NOTE + " " + GROUPED_BY_NAME,
                       variant=stem, label=label)
 

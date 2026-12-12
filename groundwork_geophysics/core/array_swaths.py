@@ -30,7 +30,7 @@ def _natural(text: str) -> list:
 
 
 def _order_key(places: dict, path: str):
-    """Where a file stands among the files of its pass: by channel, then by name (several
+    """Where a file stands among the files of its swath: by channel, then by name (several
     files can be one channel or lie at one offset; the file name tells them apart)."""
     return (places[path].channel, _natural(str(path).replace("\\", "/").rsplit("/", 1)[-1]))
 
@@ -39,10 +39,10 @@ def arrange(places: dict) -> tuple[list[str], dict]:
     """``(paths in table order, the places that form a swath)`` for ``places`` (path -> an
     ``ArrayPlace`` or None, in the order the files were chosen).
 
-    A swath is the set of files whose place names the same pass (``ArrayPlace.group``), when
+    A swath is the set of files whose place names the same swath (``ArrayPlace.group``), when
     it holds two or more files. Within a swath no two files may be the same record: they
     differ in ``(channel, variant)`` (files of the same channel, with no ``variant`` to tell
-    them apart, are not made a swath). A channel is not a unique number: files of one pass can
+    them apart, are not made a swath). A channel is not a unique number: files of one swath can
     share it or lie at the same offset, and each stays a record of its own. Swaths come first,
     by name and then by channel and file name; every other file follows in the order it was
     chosen. Nothing is merged or left out."""
@@ -63,7 +63,7 @@ def arrange(places: dict) -> tuple[list[str], dict]:
 
 
 def swath_members(grouped: dict, group: str) -> list[str]:
-    """The files of the pass ``group`` (``ArrayPlace.group``) among the grouped ones, by
+    """The files of the swath ``group`` (``ArrayPlace.group``) among the grouped ones, by
     channel and file name."""
     return sorted((p for p, place in grouped.items() if place.group == group),
                   key=lambda p: _order_key(grouped, p))

@@ -168,7 +168,7 @@ def inspect(path) -> RadarInfo:
     return _scan(Path(path))[0]
 
 
-#: the end of an array file's name: "_A03" (the channel token), after the pass's name
+#: the end of an array file's name: "_A03" (the channel token), after the swath's name
 _CHANNEL_NAME = re.compile(r"^(.+?)[_\-. ][A-Za-z]{1,2}(\d{1,3})$")
 SIDE_NOTE = ("The ImpulseRadar files give each antenna's distance across the array but not "
              "which side is positive. Groundwork takes positive as left of the direction of "
@@ -177,7 +177,7 @@ SIDE_NOTE = ("The ImpulseRadar files give each antenna's distance across the arr
 
 def array_place(path) -> ArrayPlace | None:
     """Which channel of which swath the file is, when its header says it is one channel of an
-    array (CHANNELS above 1): the channel and the pass from the end of the file's name
+    array (CHANNELS above 1): the channel and the swath from the end of the file's name
     ("Line_001_A03": channel 3 of "Line_001"; the header holds no channel number), the offset
     from CH_X_OFFSET. None for a file that is no array channel or whose name has no such end.
 

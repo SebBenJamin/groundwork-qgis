@@ -69,7 +69,7 @@ def _lonlat(metres):
 
 
 def _files(folder, missing=()):
-    """The combination files of one pass: the GPS of each is the track of its antennas' middle
+    """The combination files of one swath: the GPS of each is the track of its antennas' middle
     (to the left of the direction of travel by minus the middle of receiver and transmitter),
     ``missing``: traces of the first file without a fix."""
     track = _track()

@@ -179,7 +179,7 @@ def test_a_plate_frame_follows_the_channel_it_shows(array):  # noqa: F811
     assert frame.pale_pieces() == {on3.id}
     frame = prov.snapshot(p.id, look=FrameLook([ModelLook("c5")]))
     assert frame.pale_pieces() == {on3.id, on2.id}
-    # a frame without any radargram of the pass has nothing to compare with
+    # a frame without any radargram of the swath has nothing to compare with
     assert prov.snapshot(p.id, look=FrameLook([])).pale_pieces() == set()
 
 

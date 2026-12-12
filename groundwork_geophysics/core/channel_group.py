@@ -1,7 +1,7 @@
 """The channels of an array radar on one profile (pure Python).
 
 An array records several antennas side by side in one pass; Groundwork keeps one radargram per
-channel on the pass's profile, each with how far its antenna ran beside the line (the reader
+channel on the swath's profile, each with how far its antenna ran beside the line (the reader
 option ``lateral_offset``, metres, positive to the left of the line's direction). The
 radargrams of a profile form a channel group when there are two or more of them and at least
 one runs beside the line; the section panel then shows one of them at a time and steps through
@@ -187,11 +187,11 @@ def _same_recording(a, b) -> bool:
 
 def _of_array(d, beside, swaths) -> bool:
     """Whether ``d``, a radargram on the line, is a channel of the array whose channels
-    ``beside`` run beside the line. ``swaths``: dataset id -> the pass its file says it is a
+    ``beside`` run beside the line. ``swaths``: dataset id -> the swath its file says it is a
     channel of ("": the file says it is no channel of an array; missing or None: not known).
 
-    It is one when its file names the same pass as one of them. It is none when its file
-    says otherwise (no array channel, or another pass) while theirs name a pass. Where the
+    It is one when its file names the same swath as one of them. It is none when its file
+    says otherwise (no array channel, or another swath) while theirs name a swath. Where the
     files say nothing to go by (a format without such a statement, as when the distances were
     typed in, or a file that cannot be read and nothing was kept): when it was recorded like
     one of them (``_same_recording``)."""
@@ -244,7 +244,7 @@ def group_of(datasets, shown_id: str | None = None, numbers=None,
              swaths=None) -> ChannelGroup | None:
     """The channel group of a profile's ``datasets`` with ``shown_id`` shown (not one of its
     channels, or None: ``default_index``), ordered as ``channels_of`` says (``numbers``: the
-    files' channel numbers by dataset id; ``swaths``: the pass each file names); None when
+    files' channel numbers by dataset id; ``swaths``: the swath each file names); None when
     they form no group."""
     channels = channels_of(datasets, numbers, swaths)
     if not channels:

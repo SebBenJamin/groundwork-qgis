@@ -578,7 +578,7 @@ class SectionDock(QDockWidget):
 
     def step_channel(self, step: int, *_args) -> bool:
         """Show the channel ``step`` places on in the open profile's row of channels
-        (negative: the previous ones); False at the end of the pass or without channels."""
+        (negative: the previous ones); False at the end of the swath or without channels."""
         if self.provider is None or self._profile is None:
             return False
         return self.layer_list.step_channel(step)

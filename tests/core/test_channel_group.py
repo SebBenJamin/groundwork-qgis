@@ -1,6 +1,6 @@
 """The channels of an array radar on one profile: when the radargrams form a group, the order
 of its channels (the files' channel numbers, else from left to right), the one shown first,
-and stepping that stops at the ends of the pass."""
+and stepping that stops at the ends of the swath."""
 from dataclasses import dataclass, field
 
 from groundwork_geophysics.core.channel_group import (channels_of, default_index, group_of,
@@ -160,7 +160,7 @@ def test_the_middle_channel_on_the_line_belongs_to_its_array():
 
 def test_another_radargram_on_the_line_is_no_channel():
     swaths = {"a": "LA0030", "m": "LA0030", "b": "LA0030"}
-    # a file that says it is no array channel, one of another pass, and one of another
+    # a file that says it is no array channel, one of another swath, and one of another
     # format whose files never say
     for other, said in ((R("x", "Single", reader="ids_dt"), ""),
                         (R("x", "LA02 other", reader="ids_dt"), "LA0031"),

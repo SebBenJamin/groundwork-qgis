@@ -54,18 +54,18 @@ class RadarInfo:
 
 @dataclass(frozen=True)
 class ArrayPlace:
-    """Which channel of which swath an array radar's file is: ``swath`` names the pass (what
-    the files of one pass have in common), ``channel`` the antenna (counted from 1; 0 when the
+    """Which channel of which swath an array radar's file is: ``swath`` is the swath's name (what
+    the files of one swath have in common), ``channel`` the antenna (counted from 1; 0 when the
     file has no number of it), ``offset`` how far that antenna sits beside the survey line in
     m, positive to the LEFT of the direction the traces run (None when the file does not
     say). ``note``: a sentence for the user when the file does not let the side be known, or
-    how the pass was found.
+    how the swath was found.
 
-    Several files of a pass can be one channel or lie at one offset (the transmitter and
+    Several files of a swath can be one channel or lie at one offset (the transmitter and
     receiver combinations of a pulseEKKO array): ``variant`` tells them apart (what the file
-    adds to the pass) and ``label`` is what the table shows beside the file's name where the
-    files of the pass differ in it. ``key``: what identifies the pass when the swath's name is
-    not all of it (the contents the files share); files are one pass when ``group`` is the
+    adds to the swath) and ``label`` is what the table shows beside the file's name where the
+    files of the swath differ in it. ``key``: what identifies the swath when the swath's name is
+    not all of it (the contents the files share); files are one swath when ``group`` is the
     same."""
     swath: str
     channel: int
@@ -77,7 +77,7 @@ class ArrayPlace:
 
     @property
     def group(self) -> str:
-        """What the files of one pass have in common."""
+        """What the files of one swath have in common."""
         return self.key + "\n" + self.swath if self.key else self.swath
 
 

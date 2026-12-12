@@ -198,7 +198,7 @@ def test_an_array_file_names_its_offset_and_pass_from_the_trace_headers(tmp_path
     assert "number of traces and the time of day" in place.note
     far = array_place("pulseekko", _combo(tmp_path, "Site-ch1-sq2", -1.8, 0.0))
     assert far.offset == pytest.approx(0.9) and far.label == "antennas 1.8 m apart"
-    assert far.group == place.group                  # one pass
+    assert far.group == place.group                  # one swath
 
 
 def test_files_of_ordinary_lines_are_no_array_files(tmp_path):

@@ -643,7 +643,8 @@ class _LayerRow(QWidget):
 
 class _ChannelRow(_LayerRow):
     """The row of an array radar's channels: the controls of the channel shown, as any row
-    has them, and under them where it stands in its pass ("4 of 7 · 0.00 m") between an arrow
+    has them, and under them where it stands in its swath ("Channel 4 of 7 · 0.24 m left",
+    ``channel_position_text``) between an arrow
     to the previous and one to the next channel. The mouse wheel over the row steps too. The
     row is as wide as an ordinary one: the position has a fixed place under the name."""
 
@@ -725,7 +726,7 @@ class _ChannelRow(_LayerRow):
         from dataclasses import replace as with_
         group = self._group
         metrics = self.position.fontMetrics()
-        # as wide as the widest position of this pass: the arrows stay where they are
+        # as wide as the widest position of this swath: the arrows stay where they are
         widest = max(metrics.horizontalAdvance(channel_position_text(with_(group, shown=i)))
                      for i in range(len(group.channels)))
         if self.position.minimumWidth() != widest + 4:
@@ -742,7 +743,7 @@ class _ChannelRow(_LayerRow):
             button.setToolTip(tip if on else end)
 
     def _name_hint(self) -> int:
-        """The name's width in full for the longest name of the pass: the list's width does
+        """The name's width in full for the longest name of the swath: the list's width does
         not change from channel to channel."""
         own = self.check.sizeHint().width() - \
             self.check.fontMetrics().horizontalAdvance(self.check.full_text())
@@ -765,7 +766,7 @@ class _ChannelRow(_LayerRow):
 
     def wheelEvent(self, event):
         """One notch of the wheel, one channel: away from the user the previous one, towards
-        the user the next. Taken also at the ends of the pass, so that the list does not
+        the user the next. Taken also at the ends of the swath, so that the list does not
         scroll instead."""
         self._wheel += event.angleDelta().y()
         steps = int(self._wheel / 120)          # whole notches; the rest is kept
@@ -1234,7 +1235,7 @@ class LayerList(QWidget):
 
     def step_channel(self, step: int) -> bool:
         """Show the channel ``step`` places on (negative: the previous ones) in the row of
-        channels; False at the end of the pass, and without such a row."""
+        channels; False at the end of the swath, and without such a row."""
         group = self._group
         if group is None or self.provider is None:
             return False

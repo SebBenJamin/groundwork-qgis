@@ -1096,7 +1096,7 @@ class SectionDataProvider:
         self._epoch = 0
         self._held: dict | None = None          # the notices held back inside ``held``
         self._groups: dict[str, tuple] = {}     # profile id -> (epoch, channels, datasets)
-        self._numbers: dict[str, tuple] = {}    # dataset id -> (file, its pass, its number)
+        self._numbers: dict[str, tuple] = {}    # dataset id -> (file, its swath, its number)
         #: dataset id -> what its file said about its place in an array, to keep with the
         #: dataset (``_keep_array_places``)
         self._unkept: dict[str, dict] = {}
@@ -1544,7 +1544,7 @@ class SectionDataProvider:
 
     def step_channel(self, profile_id: str, step: int) -> bool:
         """Show the channel ``step`` places from the shown one (negative: towards the left
-        of the line); stops at the first and the last channel of the pass (False)."""
+        of the line); stops at the first and the last channel of the swath (False)."""
         group = self.channel_group(profile_id)
         target = None if group is None else group.stepped(step)
         return target is not None and self.set_shown_channel(profile_id, target.dataset_id)

@@ -125,7 +125,7 @@ def test_stepping_changes_styles_only_and_stops_at_the_ends(array):
     prov.on_channel.append(lambda pid, did: channel.append((pid, did)))
     assert prov.step_channel(p.id, 1) and _visible(prov, p) == ["c2"]
     assert prov.step_channel(p.id, 1) and _visible(prov, p) == ["c1"]
-    assert not prov.step_channel(p.id, 1)               # the last channel of the pass
+    assert not prov.step_channel(p.id, 1)               # the last channel of the swath
     assert _visible(prov, p) == ["c1"] and prov.shown_channel(p.id).offset == -0.24
     assert channel == [(p.id, "c2"), (p.id, "c1")]
     assert not redrawn                                  # the panel draws it from its last drawing
@@ -548,7 +548,7 @@ def test_the_arrow_keys_step_while_the_section_has_the_keyboard(qgis_app, panel)
     _key(qgis_app, dock.canvas, Qt.Key.Key_Left)
     _key(qgis_app, dock.canvas, Qt.Key.Key_Left)
     assert dock.shown_channel().dataset_id == "c4"
-    for _ in range(5):                                      # stops at the end of the pass
+    for _ in range(5):                                      # stops at the end of the swath
         _key(qgis_app, dock.canvas, Qt.Key.Key_Left)
     assert dock.shown_channel().dataset_id == "c5"
     # Shift+Page Down is still there
