@@ -639,6 +639,7 @@ class AddDataDialog(QDialog):
         self._refresh()
         screen = self.screen().availableGeometry()
         self.resize(min(760, screen.width() - 40), min(580, screen.height() - 80))
+        set_reading_order(self)                     # the file field first, Add/Cancel last
 
     # -- what is chosen ----------------------------------------------------------------------
     def _path(self) -> str:
@@ -1052,6 +1053,7 @@ class AddDataDialog(QDialog):
                           self.electrode_label, self.warning_label):
                 label.setVisible(bool(label.text()))
             self._fit_width()
+            set_reading_order(self)                 # fields made for this file in their place
 
     def _update(self) -> None:
         table, segy_file, radar = self._is_table(), self._is_segy(), self._is_radar()
@@ -1175,6 +1177,7 @@ class AddDataDialog(QDialog):
             button.setToolTip(INSTALL_TIP)
             button.clicked.connect(self._install)
             self.summary_row.layout().addWidget(button, 0, Qt.AlignmentFlag.AlignTop)
+            set_reading_order(self)
         return self._install_button
 
     def _segy_headers(self) -> bool:

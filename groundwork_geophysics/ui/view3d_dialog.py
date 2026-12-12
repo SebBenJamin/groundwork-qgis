@@ -15,6 +15,7 @@ from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox
                                  QHBoxLayout, QHeaderView, QLabel, QMenu, QPushButton, QTreeWidget,
                                  QTreeWidgetItem, QVBoxLayout)
 
+from .focus_order import set_reading_order
 from ..core.dataset_types import type_label
 from .help import add_help_button
 from .view3d_layers import (Choice, auto_borehole_width, auto_station_size, in_3d,
@@ -276,6 +277,7 @@ class View3dDialog(QDialog):
         layout.addWidget(self.sizes)
         layout.addWidget(self.buttons)
         self._note_budget()
+        set_reading_order(self)
 
     def _ok(self) -> None:
         self.applied.emit()

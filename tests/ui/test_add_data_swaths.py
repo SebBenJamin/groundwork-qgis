@@ -621,3 +621,16 @@ def test_adding_many_files_can_be_cancelled_before_the_next_file(
 
 
 from pathlib import Path  # noqa: E402  (used by the tests above)
+
+
+def test_tab_reaches_each_rows_profile_and_offset_where_they_stand(
+        qgis_app, make_dialog, project_store, tmp_path, reading_order):
+    """The rows' Profile combo and Beside the line field came after Add/Cancel/Help."""
+    st, prj = project_store
+    dlg = make_dialog(st, prj)
+    dlg.set_files(_swath_files(tmp_path, 34, (1, 2, 3)))
+    chain = reading_order(dlg)
+    box = dlg.files_box
+    combo, beside = box._combo(0), box._beside(0)
+    add = chain.index(dlg.add_button)
+    assert chain.index(combo) < chain.index(beside) < add

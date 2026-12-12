@@ -19,6 +19,7 @@ from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox
                                  QLineEdit, QMessageBox, QPushButton, QRadioButton,
                                  QScrollArea, QVBoxLayout, QWidget)
 
+from .focus_order import set_reading_order
 from .help import add_help_button
 from ..core.dataset_types import is_fill_kind
 from ..core.model import Profile, attach_positions, profile_from_positions
@@ -31,8 +32,8 @@ from ..section.topography import LOCAL_KINDS
 from . import profile_actions
 from .dialog_size import fit_to_content
 from .fit_line import fit_line, show_fit
-from .placement_widget import PlacementWidget
 from .notes import NoteLabel
+from .placement_widget import PlacementWidget
 from .project_actions import NotRefreshed, after_save
 from .reference_height_dialog import ask_reference_height
 
@@ -146,6 +147,7 @@ class ProfilePropertiesDialog(QDialog):
         self.resize(1, 1)                   # the first fit sets the size; later ones only grow
         self._sync_reference()
         self._sync()
+        set_reading_order(self)                 # the first field has the focus
 
     # -- state -------------------------------------------------------------------------------
     def _is_local(self) -> bool:

@@ -20,6 +20,7 @@ from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QGroup
 from ..core.file_profiles import guess_profile
 from ..core.numbers import fmt, parse
 from ..readers.radar_info import ArrayPlace
+from .focus_order import set_reading_order
 
 FILES_HINT = ("Format, columns and method are read from the first file and used for every "
               "file. Each file goes to the profile in its row.")
@@ -147,6 +148,7 @@ class FilesBox(QGroupBox):
         self.set_summary("")
         self.set_note("")
         self._fit()
+        set_reading_order(self.window())            # each row's fields where they stand
 
     def _labels(self) -> dict[str, str]:
         """What the table adds to the name of each file whose swath holds files that differ in

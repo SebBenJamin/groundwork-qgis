@@ -6,6 +6,7 @@ from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import QDialog, QDialogButtonBox, QLabel, QVBoxLayout
 
 from ..ids import NAME, SUBTITLE
+from .focus_order import set_reading_order
 from .help import REPO, SITE, plugin_version, release_note_url
 
 
@@ -45,3 +46,4 @@ class AboutDialog(QDialog):
         layout.addSpacing(6)
         layout.addWidget(buttons)
         self.setMinimumWidth(320)
+        set_reading_order(self)

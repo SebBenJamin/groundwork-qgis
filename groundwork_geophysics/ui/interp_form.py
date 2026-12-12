@@ -6,9 +6,10 @@ import copy
 from qgis.PyQt.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel,
                                  QLineEdit)
 
+from .focus_order import set_reading_order
 from ..core.interpretation import CONFIDENCE, InterpFeature
-
 from .notes import WARNING, NoteLabel
+
 
 class InterpForm(QDialog):
     def __init__(self, parent, feature: InterpFeature, suggestions: list[str],
@@ -49,6 +50,7 @@ class InterpForm(QDialog):
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
         self._check_name(feature.name)
+        set_reading_order(self)
 
     def _check_name(self, text: str) -> None:
         own = self._feature.name.strip().lower()

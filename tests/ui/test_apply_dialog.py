@@ -80,3 +80,9 @@ def test_time_slices_uses_the_same_list(qgis_app):
     assert box.ticked() == ["a", "b"] and box.count_label.text() == "2 ticked"
     assert seen and seen[-1] == ["a", "b"]
     assert box.select_all.toolTip() and box.deselect_all.toolTip()
+
+
+def test_tab_follows_the_screen(qgis_app, reading_order):
+    dlg = ApplyDialog(_plan(5))
+    reading_order(dlg)
+    dlg.close()

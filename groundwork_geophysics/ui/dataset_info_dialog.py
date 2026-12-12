@@ -213,6 +213,7 @@ class DatasetInfoDialog(QDialog):
         if not trace:
             form.addRow(buttons)
             self.resize(520, 360)
+            set_reading_order(self)
             return
         form.addRow(self._section_group())
         scroll = QScrollArea()
@@ -227,6 +228,7 @@ class DatasetInfoDialog(QDialog):
         self.resize(min(max(560, hint.width() + 40), 1000),
                     min(hint.height() + 70, 580, screen.height() - 80))
         self._check()
+        set_reading_order(self)                 # the first field has the focus
 
     # -- a reflection section ------------------------------------------------------------------
     def _path(self, d=None) -> str:

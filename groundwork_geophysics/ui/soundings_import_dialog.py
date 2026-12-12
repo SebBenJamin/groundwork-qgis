@@ -25,6 +25,7 @@ from ..core import soundings as sounding_core
 from ..core.numbers import fmt, fmt_count
 from . import soundings_import as imp
 from .dialog_size import MAX_HEIGHT
+from .focus_order import set_reading_order
 from .help import add_help_button
 from .notes import WARNING, NoteLabel
 
@@ -155,6 +156,7 @@ class SoundingColumnsDialog(QDialog):
         layout.addWidget(buttons)
         self.per_layer.toggled.connect(lambda _on: self._sync())
         self._sync()
+        set_reading_order(self)
         self.setMinimumWidth(520)                   # the first rows readable beside the names
 
     def layout_name(self) -> str:
@@ -300,6 +302,7 @@ class SoundingsImportDialog(QDialog):
         screen = self.screen()
         if screen is not None:
             self.fit_screen(screen.availableGeometry())
+        set_reading_order(self)                 # the first field has the focus
 
     # -- building ----------------------------------------------------------------------------
     def _left(self) -> QVBoxLayout:

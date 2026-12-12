@@ -64,6 +64,7 @@ class MisfitSummary(QDialog):
         lay.addWidget(self.numbers)
         lay.addWidget(self.plot, 1)
         self.resize(460, 380)
+        set_reading_order(self)
 
     def show_layer(self, layer) -> None:
         if layer.mesh is None or layer.mesh.readings is None:
