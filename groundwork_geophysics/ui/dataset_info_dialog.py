@@ -26,6 +26,8 @@ from qgis.PyQt.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QGroupB
 from ..core.dataset_info import (INFO_FIELDS, dataset_info, fill_lines, rms_text, traces_text,
                                  with_info)
 from ..core.dataset_types import is_fill_kind, is_radar_kind, is_trace_kind
+from ..core.numbers import fmt, fmt_count
+from .focus_order import set_reading_order
 
 LABELS = {"method": "Method", "array": "Array", "spacing": "Electrode / geophone spacing",
           "date": "Acquisition date", "software": "Inversion software and settings",
@@ -64,10 +66,11 @@ def _detected(d) -> str:
         parts.append(rms_text(p))
     if isinstance(p.get("note"), str) and p["note"]:
         parts.append(p["note"])                     # what the reader worked out itself
-    for key, label in (("chi2", "χ² {:.2f}"), ("n_readings", "{} readings")):
+    for key, label in (("chi2", "χ² {}"), ("n_readings", "{} readings")):
         value = p.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
-            parts.append(label.format(value))
+            shown = fmt(value, 2) if key == "chi2" else fmt_count(value)
+            parts.append(label.format(shown))
     from ..core.dataset_info import averaged_from_text
     if averaged_from_text(d):
         parts.append(averaged_from_text(d))

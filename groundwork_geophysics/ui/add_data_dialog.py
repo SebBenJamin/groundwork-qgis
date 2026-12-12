@@ -269,7 +269,7 @@ def describe(result: readers.ReaderResult, z_kind: str | None, sample: int = 0,
     if r is not None:
         every = np.r_[r.a, r.b, r.m, r.n]
         x0, x1 = float(np.nanmin(every)), float(np.nanmax(every))
-        text = f"{len(r)} readings, electrodes x {fmt(x0)} – {fmt(x1)} m"
+        text = f"{fmt_count(len(r))} readings, electrodes x {fmt(x0)} – {fmt(x1)} m"
         if r.has_calculated:
             rms, chi2 = r.rms(), r.chi2()
             if rms is not None:

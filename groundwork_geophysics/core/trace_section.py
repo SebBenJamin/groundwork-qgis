@@ -203,8 +203,9 @@ class Velocity:
 
 
 def _number(v: float) -> str:
-    v = round(float(v), 1)
-    return f"{v:.0f}" if v == int(v) else f"{v:.1f}"
+    """A velocity in m/s as the user reads it: 1 decimal at most, in the QGIS locale."""
+    from .numbers import fmt_trim
+    return fmt_trim(float(v), 1)
 
 
 def _usable(v) -> bool:
