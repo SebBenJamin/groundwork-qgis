@@ -36,7 +36,7 @@ also hundreds at once. The **Files** table lists them swath by swath and channel
 and the line above it says what **Add** will do, such as *2 swaths, 14 radargrams: 2 new
 profiles from the coordinate files*.
 
-![Add Data with the 14 IDS GeoRadar files of two swaths: each row proposes New profile: LA0001 or LA0002, with Beside the line (m) from -0.36 to 0.36, its own Time Zero and the Status Ready; below, the velocity 0.112 m/ns, A coordinate file with the rule .gps.sav, and the columns proposed from the file's content](../../images/howto/array-add-data.png)
+![Add Data with the 14 IDS GeoRadar files of two swaths: each row proposes New profile: LA0001 or LA0002, with Beside the line (m, + left) from 0.36 m right to 0.36 m left, its own Time Zero and the Status Ready; below, the velocity 0.112 m/ns, A coordinate file with the rule .gps.sav, and the columns proposed from the file's content](../../images/howto/array-add-data.png)
 
 *Data: Santoro et al. 2026, Archaeological Prospection, <https://doi.org/10.1002/arp.70066>;
 Zenodo record 20817026, CC BY 4.0.*
@@ -223,7 +223,7 @@ instrument's or the survey software's value), **First arrival** (measured in the
 **Set by you**. Where the two differ by more than 1 ns, one line gives both and what the
 difference means in depth.
 
-![Dataset info of an IDS GeoRadar processed copy: time zero 6.5 ns with Source From the file, and the line "The file states 6.50 ns; the first arrival is at 3.87 ns. The difference is 15 cm at 0.11 m/ns."](../../images/howto/array-dataset-info.png)
+![Dataset info of an IDS GeoRadar processed copy: time zero 6.5 ns with Source From the file, and the line "The file states 6.50 ns; the first arrival is at 3.87 ns. The difference is 15 cm at 0.112 m/ns."](../../images/howto/array-dataset-info.png)
 
 *Data: Santoro et al. 2026, Archaeological Prospection, <https://doi.org/10.1002/arp.70066>;
 Zenodo record 20817026, CC BY 4.0.*
