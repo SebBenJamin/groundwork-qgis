@@ -6,7 +6,8 @@ import weakref
 
 from qgis.PyQt.QtWidgets import QComboBox, QLabel, QToolButton
 
-from .topography import LOCAL_KINDS, station_line
+from .apply_others import BUTTON_TEXT, TOPO_CHOICE_TIP, TOPO_NO_CHOICE_TIP
+from .topography import LOCAL_KINDS, reference_height, station_line
 
 #: "Local", "Model top" and "Soundings" are indicators, never chosen by hand: "Local" is shown
 #: (and the only entry enabled) while the profile has no heights of its own (a local model's
@@ -25,7 +26,13 @@ REFERENCE_OFF_TIP = ("Only for a profile without heights; this one has heights f
                      "stations, the DEM, a model or its soundings")
 NO_PROFILE_TIP = "Open a profile first"
 LOCAL_TIP = ("This profile has no heights yet: the section is drawn in depth below its "
-             "surface. Set a reference height, or add stations with heights or a DEM.")
+             "surface. Set a reference height, or add stations with heights, or choose an "
+             "elevation model in Context Layers…, which serves every profile at once.")
+#: under the section after a reference height was set while other profiles have none
+REFERENCE_SET = ("Reference height set. Reference Height… can give it to the other profiles "
+                 "without heights too: tick Also give it to the other profiles there.")
+#: the last entry of the Topography list: an action, not a choice
+APPLY = "apply"
 #: the "Stations" entry, disabled while the profile hangs from the DEM for want of them
 NO_STATIONS_TIP = "This profile has no stations with heights"
 MODEL_TOP_TIP = ("The ground is the top edge of the first model with elevations; add stations "
@@ -39,7 +46,9 @@ class TopoSwitch:
     """Combo (Stations/DEM/Local) bound to the open profile of ``dock``. The choice is saved
     in the profile by ``provider.set_topography_source``; DEM is disabled without DEM data.
     "Reference Height…" sets the reference of a profile without heights (on the dock's
-    undo stack)."""
+    undo stack); its dialog offers, unticked, to give it to the other profiles without
+    heights too (``apply_others``, one more undo step). "Apply to Other Profiles…" at the end
+    of the list gives the choice of Stations or DEM to the others that have both."""
 
     def __init__(self, dock):
         self.dock = weakref.proxy(dock)         # no reference cycle with the dock
@@ -47,16 +56,28 @@ class TopoSwitch:
         self.combo = QComboBox()
         for text, key in ENTRIES:
             self.combo.addItem(text, key)
+        # the last entry gives the choice of Stations or DEM to other profiles (not a choice
+        # of its own: picking it opens Apply to Other Profiles…)
+        self.combo.insertSeparator(self.combo.count())
+        self.combo.addItem(BUTTON_TEXT, APPLY)
+        self.apply_index = self.combo.count() - 1
         self.combo.setToolTip("Surface the depth models hang from")
         self.combo.currentIndexChanged.connect(self._changed)
         self.reference_button = QToolButton()
         self.reference_button.setText(REFERENCE_TEXT)
         self.reference_button.clicked.connect(self._ask_reference)
         #: (parent, electrodes, length, current) -> (s, z), None (cancel) or False (remove);
-        #: tests replace it
-        from ..ui.reference_height_dialog import ask_reference_height
-        self.ask_reference = ask_reference_height
+        #: (s, z, give it to the others too) when the dialog offered that; tests replace it
+        self.ask_reference = self._ask_dialog
+        #: the other profiles without heights the dialog offers to give the same (asked)
+        self._others = 0
+        #: what Apply to Other Profiles… of the list gives: "topography" or None
+        self.apply_what: str | None = None
         self.sync()
+
+    def _ask_dialog(self, parent, electrodes, length, current):
+        from ..ui.reference_height_dialog import ask_reference_height
+        return ask_reference_height(parent, electrodes, length, current, self._others)
 
     def _surface_kind(self, provider, profile) -> str | None:
         try:
@@ -80,11 +101,13 @@ class TopoSwitch:
             return
         have_dem = False
         choice = "stations"
-        local = no_stations = model_top = soundings = False
+        local = no_stations = model_top = soundings = referenced = False
         if provider is not None and profile is not None:
             have_dem = provider.has_dem(profile.id)
             try:                                # fresh: the dock's copy may predate a switch
-                choice = provider.store.profile(profile.id).metadata.get("topography", "stations")
+                metadata = provider.store.profile(profile.id).metadata
+                choice = metadata.get("topography", "stations")
+                referenced = reference_height(metadata) is not None
                 no_stations = station_line(provider.store.station_sets(profile.id)) is None
             except KeyError:
                 pass
@@ -127,6 +150,23 @@ class TopoSwitch:
         self.reference_button.setToolTip(REFERENCE_TIP if local else
                                          NO_PROFILE_TIP if profile is None else
                                          REFERENCE_OFF_TIP)
+        both = model.item(0).isEnabled() and model.item(1).isEnabled()
+        self.apply_what = "topography" if profile is not None and not local and both \
+            else None
+        apply = model.item(self.apply_index)
+        apply.setEnabled(self.apply_what is not None)
+        apply.setToolTip(NO_PROFILE_TIP if profile is None else
+                         TOPO_CHOICE_TIP if self.apply_what else TOPO_NO_CHOICE_TIP)
+        self.combo.view().setRowHidden(self.apply_index, local)
+        self.combo.view().setRowHidden(self.apply_index - 1, local)     # its separator
+
+    def _apply_to_others(self, *_args) -> None:
+        """Apply to Other Profiles… at the end of the list: the choice of Stations or DEM."""
+        try:
+            if self.apply_what is not None:
+                self.dock.apply_others.start(self.apply_what)
+        except ReferenceError:                  # the dock is gone
+            return
 
     def _changed(self, _index: int) -> None:
         try:
@@ -134,6 +174,10 @@ class TopoSwitch:
             if dock.provider is None or dock._profile is None:
                 return
             source = self.combo.currentData()
+            if source == APPLY:                 # an action, not a choice: the list goes back
+                self.sync()
+                self._apply_to_others()
+                return
             if source in INDICATORS:            # an indicator, not a choice
                 return
             dock.provider.set_topography_source(dock._profile.id, source)
@@ -157,6 +201,7 @@ class TopoSwitch:
         except STORE_ERRORS as exc:             # a slot never raises
             dock.readout.setText(REFERENCE_FAILED.format(error=exc))
             return
+        self._others = self._without_heights(provider, profile.id)
         answer = self.ask_reference(self.reference_button.window(), electrodes,
                                     fresh.chainage.length,
                                     fresh.metadata.get("reference_height"))
@@ -164,5 +209,26 @@ class TopoSwitch:
             return
         if answer is False:
             dock.set_reference_height(None, None)
-        else:
-            dock.set_reference_height(*answer)
+            return
+        also = len(answer) > 2 and bool(answer[2])
+        if dock.set_reference_height(*answer[:2]) is not None:
+            return                                  # not set: the readout says why
+        if also:                                    # the Apply machinery: one step, one line
+            from .apply_others import reference_plan
+            plan = reference_plan(provider, profile.id)
+            ticked = [t.profile_id for t in plan.targets if t.ticked]
+            if ticked:
+                dock.apply_others.apply(plan, ticked)
+        elif self._others:
+            dock.readout.setText(REFERENCE_SET)     # how the other profiles get it
+
+    @staticmethod
+    def _without_heights(provider, profile_id: str) -> int:
+        """The other profiles without heights and without a reference height of their own:
+        those the dialog offers to give the same."""
+        try:
+            return sum(1 for p in provider.store.profiles()
+                       if p.id != profile_id and provider.is_local(p.id)
+                       and reference_height(p.metadata) is None)
+        except Exception:                           # noqa: BLE001 - only an offer
+            return 0

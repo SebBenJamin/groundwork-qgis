@@ -58,7 +58,7 @@ class WorkbenchPlugin:
         self.gatherer: ContextGatherer | None = None
         #: reads models in the background for the section panel and the 3D view
         self.model_reader = None
-        self._prepared_3d: set = set()          # cloud / contour files a task has made
+        self._prepared_3d: set = set()          # 3D files a task tried and could not make
         self._prepare_tasks: list = []          # the running "Preparing 3D" tasks
         self._waiting_3d: list = []             # refills asked for while one prepares
         self.style_watch: StyleWatch | None = None
@@ -71,6 +71,10 @@ class WorkbenchPlugin:
         self.add_data_action = None
         self.context_action = None
         self.ties_action = None
+        self.slices_action = None
+        self._slices_dialog = None              # Time Slices…, non-modal, one at a time
+        self._slice_tasks: list = []            # the running "Making time slices" tasks
+        self._has_radar: bool | None = None     # the store holds radargrams; None: not asked
         self.help_action = None
         self.about_action = None
         self.ties_panel = None
@@ -89,6 +93,8 @@ class WorkbenchPlugin:
         self._view3d_boreholes = False          # the next refill also gathers boreholes
         self._view3d_stale = False              # a refill waits for a 3D view to open
         self.view3d_action = None
+        self.package_action = None
+        self.export_action = None
         self._view3d_dialog = None              # Show in 3D…, non-modal, one at a time
 
     @property
@@ -123,6 +129,12 @@ class WorkbenchPlugin:
         self.view3d_link.on_opened = self._view3d_opened
         self.add_action("New Groundwork Project…", self.new_workbench_project)
         self.add_action("Open Groundwork Project…", self.open_workbench_project)
+        from .ui.package_dialog import MENU_TEXT as PACKAGE_TEXT, MENU_TIP as PACKAGE_TIP
+        self.package_action = self.add_action(PACKAGE_TEXT, self.package_project)
+        self.package_action.setProperty("enabled_tip", PACKAGE_TIP)
+        from .ui.export_dialog import MENU_TEXT as EXPORT_TEXT, MENU_TIP as EXPORT_TIP
+        self.export_action = self.add_action(EXPORT_TEXT, self.export_for_programs)
+        self.export_action.setProperty("enabled_tip", EXPORT_TIP)
         self.menu.addSeparator()
         from .ui.profile_actions import RENAME_TEXT
         self.new_profile_action = self.add_action("New Profile…", self.new_profile)
@@ -131,6 +143,9 @@ class WorkbenchPlugin:
         self.delete_action = self.add_action("Delete Profile…", lambda: self.delete_profile())
         self.context_action = self.add_action("Context Layers…", self.edit_context)
         self.ties_action = self.add_action("Profile Ties…", self.show_ties_panel)
+        from .ui.time_slices_dialog import MENU_TEXT as SLICES_TEXT, MENU_TIP as SLICES_TIP
+        self.slices_action = self.add_action(SLICES_TEXT, self.time_slices)
+        self.slices_action.setProperty("enabled_tip", SLICES_TIP)
         self.plates_action = self.add_action("Plates…", self.show_plates)
         self.menu.addSeparator()
         self.add_action("Show Section Panel", self.show_section_panel)
@@ -145,7 +160,9 @@ class WorkbenchPlugin:
                                            checkable=True)
         self.map_link.tool.setAction(self.pick_action)   # unchecks when another tool takes over
         self.pick_action.setIcon(QgsApplication.getThemeIcon("/mActionSelect.svg"))
-        self.pick_action.setProperty("enabled_tip", "Pick a profile on the map")
+        self.pick_action.setProperty(
+            "enabled_tip", "Pick a profile on the map: click its line, or a channel of an array "
+                           "radar. Esc ends.")
         self.dock.set_pick_action(self.pick_action)
         self.menu.addSeparator()
         from .ui import help as help_links
@@ -198,8 +215,12 @@ class WorkbenchPlugin:
         self._close_data_dialog()
         self._close_context_dialog()
         self._close_plates_dialog()
+        self._close_slices_dialog()
         self._close_ties_panel()
         self._close_borehole_viewer()
+        for task in list(self._slice_tasks):    # no slice task calls back any more
+            task.cancel()
+        self._slice_tasks.clear()
         if self.map_link is not None:
             self.map_link.unload()
             self.map_link = None
@@ -230,6 +251,7 @@ class WorkbenchPlugin:
         self.pick_action = self.new_profile_action = self.add_data_action = None
         self.rename_action = self.delete_action = None
         self.context_action = self.ties_action = self.plates_action = None
+        self.slices_action = None
         self.viewer_action = None
         self.help_action = self.about_action = None
         from .patterns import unregister_svg_path
@@ -270,6 +292,9 @@ class WorkbenchPlugin:
         self._close_data_dialog()             # it adds to the old store
         self._close_context_dialog()
         self._close_plates_dialog()           # it edits the old store's plates
+        self._close_slices_dialog()           # it lists the old store's profiles
+        for task in list(self._slice_tasks):  # slices of the old store are not shown
+            task.cancel()
         self._close_ties_panel()
         if self.dock is not None:
             self.dock.set_provider(None)
@@ -280,14 +305,16 @@ class WorkbenchPlugin:
             self.model_reader.cancel()
             self.model_reader = None
         self.provider = None
+        self._has_radar = None
         self._view3d_stale = False
         if store is not None:
             project = QgsProject.instance()
             from .section.model_reading import ModelReader
-            from .section.style_store import (load_layer_orders, load_styles,
-                                              save_layer_orders, save_styles)
+            from .section.style_store import (load_channels, load_layer_orders, load_styles,
+                                              save_channels, save_layer_orders, save_styles)
             self.provider = SectionDataProvider(store, styles=load_styles(project),
-                                                orders=load_layer_orders(project))
+                                                orders=load_layer_orders(project),
+                                                channels=load_channels(project))
             self.model_reader = ModelReader(self.provider)
             reader, provider_ = self.model_reader, self.provider
             # ties to crossing profiles: drawn at once, their columns once those are read
@@ -297,6 +324,8 @@ class WorkbenchPlugin:
             self.provider.on_style.append(lambda: save_styles(project, provider.styles()))
             self.provider.on_style.append(
                 lambda: save_layer_orders(project, provider.layer_orders()))
+            self.provider.on_style.append(
+                lambda: save_channels(project, provider.channel_settings()))
             project_actions.reload_stale_layers(store, project)  # 0.8 stations, no inline
             migrate_letter_styles(store, project)       # 0.7 styles named "letter"
             ensure_3d_styles(store, project)            # before 0.14: no 3D style
@@ -326,9 +355,16 @@ class WorkbenchPlugin:
             self.provider.near_miss = read_settings(project).near_miss
             self.provider.on_context_error = self._log_context_error
             self.provider.on_data_change.append(self._schedule_derived)
+            self.provider.on_data_change.append(self._radar_may_differ)  # a first radargram
             self._sync_derived(create=True, keep=from_project)
             self.provider.on_change.append(self._schedule_3d)
+            self.provider.on_channel.append(self._channel_shown)
             self.provider.on_data_change.append(lambda: self._schedule_3d(boreholes=True))
+            try:        # pictures saved before they shared one budget: never loaded again
+                view3d_layers.release_heavy_pictures(store, project)
+            except Exception as exc:            # never raises out of opening
+                QgsMessageLog.logMessage(f"3D view layers: {exc}", MENU_TITLE,
+                                         Qgis.MessageLevel.Warning)
             self._sync_3d()
             self._context_logged.clear()
             self.source = register_source(self.provider)
@@ -484,13 +520,16 @@ class WorkbenchPlugin:
             return False
         if not jobs:
             return False
-        self._prepared_3d.update(j.path for j in jobs)     # once: an empty cloud is no file
         task = Prepare3DTask(jobs)
         self._prepare_tasks.append(task)
 
         def finished(ok: bool) -> None:
             if task in self._prepare_tasks:
                 self._prepare_tasks.remove(task)
+            # once: an empty cloud is no file, and is not asked for again. A file that was
+            # written may be asked for again once it is gone: pictures are written anew
+            # when another number of them is shown, and never on the main thread
+            self._prepared_3d.update(j.path for j in task.ran if not j.path.exists())
             for error in task.errors:
                 QgsMessageLog.logMessage(f"3D view: {error}", MENU_TITLE,
                                          Qgis.MessageLevel.Warning)
@@ -539,6 +578,71 @@ class WorkbenchPlugin:
         if self._view3d_stale:
             self._sync_3d()
 
+    def package_project(self):
+        """Package Project…: list what goes into a copy of the project in one folder, then
+        write it in the background and say what was written."""
+        from qgis.PyQt.QtWidgets import QDialog, QMessageBox
+
+        from .ui import package_dialog
+        from .ui.package_project import make_plan
+        if self.store is None:
+            return
+        parent = self.iface.mainWindow()
+        project = QgsProject.instance()
+        if project.fileName() and project.isDirty():
+            box = QMessageBox(QMessageBox.Icon.Question, package_dialog.TITLE,
+                              "The QGIS project has changes that are not saved. The package "
+                              "is made from the saved project file.\n\nSave the project now?",
+                              QMessageBox.StandardButton.Cancel, parent)
+            save = box.addButton("Save and Continue", QMessageBox.ButtonRole.AcceptRole)
+            box.exec()
+            if box.clickedButton() is not save:
+                return
+            if not project.write():
+                QMessageBox.warning(parent, package_dialog.TITLE,
+                                    "The QGIS project could not be saved.")
+                return
+        try:
+            plan = make_plan(project, self.store, self.provider)
+        except (ValueError, OSError, RuntimeError) as exc:
+            QMessageBox.warning(parent, package_dialog.TITLE, str(exc))
+            return
+        dialog = package_dialog.PackageDialog(plan, parent)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        task = package_dialog.start_package(plan, dialog.target(), dialog.left_out(),
+                                            dialog.as_zip())
+        task.done.connect(self._packaged)
+
+    def _packaged(self, result, message: str) -> None:
+        """The package is written (or not): said in a box, kept in the log."""
+        from qgis.PyQt.QtWidgets import QMessageBox
+
+        from .ui import package_dialog
+        package_dialog.log(message, result is not None)
+        show = QMessageBox.information if result is not None else QMessageBox.warning
+        show(self.iface.mainWindow(), package_dialog.TITLE, message)
+
+    def export_for_programs(self):
+        """Export for Other Programs…: ask for the folder and the formats, write the
+        project's 3D content there and say what was written."""
+        from qgis.PyQt.QtWidgets import QDialog, QMessageBox
+
+        from .ui import export_dialog
+        if self.store is None or self.provider is None:
+            return
+        parent = self.iface.mainWindow()
+        dialog = export_dialog.ExportDialog(
+            export_dialog.default_folder(QgsProject.instance(), self.store), parent,
+            export_dialog.before_notes(self.store, self.provider))
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        result, message = export_dialog.run_export(self.store, self.provider,
+                                                   dialog.target(), dialog.formats(), parent)
+        export_dialog.log(message, result is not None)
+        show = QMessageBox.information if result is not None else QMessageBox.warning
+        show(parent, export_dialog.TITLE, message)
+
     def show_in_3d(self):
         """Show in 3D…: pick the models and boreholes in a non-modal dialog (one at a time;
         asked again, it comes to the front); Apply and OK make the layers follow the
@@ -576,7 +680,8 @@ class WorkbenchPlugin:
                 dialog = View3dDialog(self.store, read_choice(project), local=local,
                                       parent=self.iface.mainWindow(),
                                       with_boreholes=with_boreholes,
-                                      with_soundings=with_soundings)
+                                      with_soundings=with_soundings,
+                                      channel_groups=self._channel_groups())
         finally:
             QGuiApplication.restoreOverrideCursor()
         dialog.applied.connect(lambda: self._apply_3d(dialog))
@@ -584,6 +689,30 @@ class WorkbenchPlugin:
         dialog.finished.connect(lambda _r: self._forget_view3d_dialog(dialog))
         self._view3d_dialog = dialog
         dialog.show()
+
+    def _channel_groups(self) -> dict:
+        """profile id -> the channels of its array radar that share one row in the section
+        (profiles without such a row are left out)."""
+        groups = {}
+        for profile in self.store.profiles():
+            try:
+                group = self.provider.channel_group(profile.id)
+            except Exception:                   # noqa: BLE001 - listed channel by channel
+                group = None
+            if group is not None:
+                groups[profile.id] = group
+        return groups
+
+    def _channel_shown(self, profile_id: str, _dataset_id) -> None:
+        """Another channel of an array radar is shown (or its channels became separate
+        layers, or one row again): the 3D picture of the swath follows once things settle,
+        so that a step stays as quick as it is, and Show in 3D… names the channel."""
+        self._schedule_3d()
+        dialog = self._view3d_dialog
+        if dialog is not None and self.provider is not None:
+            group = self.provider.channel_group(profile_id)
+            if group is not None:
+                dialog.sync_channels({profile_id: group})
 
     def _forget_view3d_dialog(self, dialog) -> None:
         if self._view3d_dialog is dialog:
@@ -782,12 +911,27 @@ class WorkbenchPlugin:
         no_project = "Open or create a Groundwork project first"
         has_store = self.store is not None
         has_profile = self.dock is not None and self.dock.current_profile_id() is not None
+        has_radar = False
+        if has_store and self.slices_action is not None:
+            from .section.time_slices import has_radargrams
+            from .ui.time_slices_dialog import NO_RADAR_TIP
+            if self._has_radar is None:         # asked once, until the data change
+                try:
+                    self._has_radar = has_radargrams(self.store)
+                except Exception:               # an unreadable store: nothing to slice
+                    self._has_radar = False
+            has_radar, no_radar = self._has_radar, NO_RADAR_TIP
+        else:
+            no_radar = no_project
         for action, ok, why in ((self.new_profile_action, has_store, no_project),
                                 (self.add_data_action, has_store, no_project),
                                 (self.context_action, has_store, no_project),
                                 (self.ties_action, has_store, no_project),
+                                (self.slices_action, has_radar, no_radar),
                                 (self.plates_action, has_store, no_project),
                                 (self.view3d_action, has_store, no_project),
+                                (self.package_action, has_store, no_project),
+                                (self.export_action, has_store, no_project),
                                 (self.pick_action, has_store, no_project),
                                 (self.rename_action, has_profile,
                                  "Open a profile in the section panel first"),
@@ -961,7 +1105,14 @@ class WorkbenchPlugin:
         if self.store is None or not pid:
             return
         name = self.store.profile(pid).name
+        from .ui.time_slice_layers import slices_outdated
         counts = self.store.profile_contents(pid)
+        counts["slices"] = slices_outdated(self.store, QgsProject.instance(), pid)
+        try:                                    # the radargrams of a swath, named as channels
+            group = self.provider.channels(pid) if self.provider is not None else None
+        except Exception:                       # noqa: BLE001 - only the words depend on it
+            group = None
+        counts["channels"] = len(group.channels) if group is not None else 0
         if not profile_actions.confirm_delete(self.iface.mainWindow(), name, counts):
             return
         if self.dock is not None and self.dock.current_profile_id() == pid:
@@ -973,6 +1124,7 @@ class WorkbenchPlugin:
             self.dock.interp.changed()               # rebuild the 3D and map layers
         if self.store.has_field_notes():
             after_change(self.store, self.provider, project)
+        self.provider.forget_profile(pid)            # its channel shown, its layer order
         self.provider.notify_changed()
         if self.dock is not None:
             self.dock._fill_combo()
@@ -1013,6 +1165,82 @@ class WorkbenchPlugin:
         if dialog is not None:
             dialog.reject()
             dialog.deleteLater()
+
+    # -- time slices ---------------------------------------------------------------------------
+    def _radar_may_differ(self) -> None:
+        """The data changed: Time Slices… is offered when there are radargrams now."""
+        self._has_radar = None
+        self._update_actions()
+
+    def time_slices(self):
+        """Time Slices…: choose the profiles, the time window and the picture in a non-modal
+        dialog (one at a time; asked again, it comes to the front); OK makes the slices in a
+        QGIS task and adds them as layers."""
+        from qgis.PyQt.QtCore import Qt as QtNs
+        from qgis.PyQt.QtGui import QGuiApplication
+
+        from .ui.time_slices_dialog import TimeSlicesDialog
+        if self.store is None or self.provider is None:
+            return
+        if self._slices_dialog is not None:
+            self._slices_dialog.show()
+            self._slices_dialog.raise_()
+            self._slices_dialog.activateWindow()
+            return
+        QGuiApplication.setOverrideCursor(QtNs.CursorShape.WaitCursor)   # a file may be read
+        try:
+            dialog = TimeSlicesDialog(self.store, self.provider, QgsProject.instance(),
+                                      self.iface.mainWindow())
+        finally:
+            QGuiApplication.restoreOverrideCursor()
+        dialog.accepted.connect(lambda: self._make_slices(dialog))
+        dialog.finished.connect(lambda _r, d=dialog: self._slices_finished(d))
+        self._slices_dialog = dialog
+        dialog.show()
+
+    def _make_slices(self, dialog) -> None:
+        """OK in Time Slices…: make the slices in the background, then say what was made."""
+        from .ui import time_slice_layers
+        if self.store is None or self.provider is None:
+            return
+        store, tasks = self.store, self._slice_tasks
+        made = []
+
+        def done(outcome) -> None:
+            if made and made[0] in tasks:
+                tasks.remove(made[0])
+            if self.store is not store:         # another project meanwhile: nothing to say
+                return
+            if outcome.message():
+                bar = getattr(self.iface, "messageBar", None)
+                if bar is not None:
+                    bar().pushSuccess(MENU_TITLE, outcome.message())
+            elif outcome.cancelled:
+                self._info("No time slice was made: the task was cancelled.")
+            if outcome.warning():
+                self._warn(outcome.warning())
+                for name, why in outcome.left_out:
+                    QgsMessageLog.logMessage(f"Time slices: {name} was left out: {why}",
+                                             MENU_TITLE, Qgis.MessageLevel.Warning)
+        try:
+            task = time_slice_layers.start(store, self.provider, QgsProject.instance(),
+                                           dialog.profile_ids(), dialog.windows(),
+                                           dialog.options(), done)
+        except Exception as exc:                # noqa: BLE001 - e.g. the store cannot be read
+            self._warn(f"The time slices could not be made: {exc}")
+            return
+        made.append(task)
+        tasks.append(task)
+
+    def _slices_finished(self, dialog):
+        if self._slices_dialog is dialog:
+            self._slices_dialog = None
+        dialog.deleteLater()
+
+    def _close_slices_dialog(self):
+        dialog = self._slices_dialog
+        if dialog is not None:
+            dialog.reject()                     # finished: forgotten and deleted
 
     def _close_context_dialog(self):
         dialog, self._context_dialog = self._context_dialog, None

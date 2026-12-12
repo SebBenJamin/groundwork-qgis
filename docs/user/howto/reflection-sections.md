@@ -201,7 +201,8 @@ If you change the velocity later, the picture moves and the drawings do not (see
 
 - **[Dataset info](dataset-info.md)** shows the number of traces and samples and the sample
   step, holds the vertical settings (time or depth, velocity, time zero, height, replacement
-  velocity) and the **Text Header…** button.
+  velocity) and the **Text Header…** button. One line names the display steps the picture is
+  shown with (band-pass, AGC, clip and so on); the traces in the file are unchanged.
 - **[Report plates](plates.md)** draw the section in its frame. Instead of a numbered colour
   bar, a small *Amplitude* key shows which colour is positive (+) and which negative (−).
   When AGC, gain with time or trace balance is on, the key says *(display gain)*.

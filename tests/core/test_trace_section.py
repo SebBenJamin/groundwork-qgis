@@ -4,8 +4,8 @@ import pytest
 
 from groundwork_geophysics.core.trace_section import (
     DisplayGain, TraceSection, Velocity, agc, color_limits, depth_at, dielectric_from_velocity,
-    display_values, first_arrival, ground_time, muted_mask, place, reduce_image, sample_depths,
-    velocity_from_dielectric)
+    display_values, first_arrival, ground_time, measured_arrival, muted_mask, place, reduce_image,
+    sample_depths, velocity_from_dielectric)
 
 
 def _section(a, **kw):
@@ -714,3 +714,128 @@ def test_the_readout_gives_nothing_above_the_ground_line():
     assert placed.hit(1.0, 100.0 - 2.0) is None          # sample 2 of trace 1: above the ground
     assert placed.hit(1.0, 100.0 - 3.0)["sample"] == 3
     assert placed.hit(0.0, 100.0 - 2.0)["sample"] == 2
+
+
+def test_first_arrival_is_not_taken_from_a_disturbance_in_the_first_samples():
+    """A recorder's first samples can jump before the trace lies quiet and the direct wave
+    arrives; time zero is where the strongest arrival begins."""
+    a = np.zeros((50, 200), np.float32)
+    a[:, :4] = [120, -90, 60, 40]                    # above 5 % of the wave, but not the wave
+    a[:, 40:44] = [300, -500, 400, -100]
+    s = _section(a, step=1e-9)
+    assert first_arrival(s) == pytest.approx(40e-9, abs=1e-9)
+    a[:, 36:40] = [40, -60, 0, 80]                   # a precursor right before it belongs to it
+    assert first_arrival(_section(a, step=1e-9)) == pytest.approx(36e-9, abs=1e-9)
+
+
+def test_first_arrival_is_not_taken_from_a_drift_that_is_strongest_late_in_the_trace():
+    """A raw trace can carry a slow drift that grows down the trace and holds its strongest
+    sample near the end; a quiet zero crossing of the drift is not where the arrival begins.
+    The direct wave is a short wavelet: it holds the steepest change."""
+    t = np.arange(400)
+    drift = np.where(t >= 44, np.sin((t - 44) * 2 * np.pi / 60) * (t - 44) * 4.0, 0.0)
+    a = np.tile(drift.astype(np.float32), (50, 1))
+    a[:, 40:44] += np.array([300, -500, 400, -100], np.float32)
+    assert np.abs(a[0]).argmax() > 300                   # the drift holds the strongest sample
+    assert measured_arrival(_section(a, step=1e-9)) == (pytest.approx(40e-9), True)
+
+
+# -- the values several sections share their colour limits from ---------------------------------
+def _channel(k: int, strength: float, n=30, ns=40):
+    rng = np.random.default_rng(k)
+    return _section((rng.standard_normal((n, ns)) * strength).astype(np.float32))
+
+
+def test_a_pooled_sample_holds_every_sections_values_as_shown():
+    from groundwork_geophysics.core.trace_section import (DisplayGain, color_limits,
+                                                          display_values, pooled_sample)
+    weak, strong = _channel(1, 1.0), _channel(2, 50.0)
+    plain = DisplayGain()
+    pooled = pooled_sample([(weak, plain, 0.0, 0), (strong, plain, 0.0, 0)])
+    assert pooled.dtype == np.float32 and pooled.ndim == 1
+    both = np.concatenate([weak.amplitudes.ravel(), strong.amplitudes.ravel()])
+    assert np.array_equal(pooled, both)                # small sections: every value
+    lo, hi = color_limits(pooled, 98.0)
+    assert color_limits(weak, 98.0)[1] < hi < color_limits(strong, 98.0)[1]
+    # with a display option: the values shown, not the file's
+    swapped = DisplayGain(reverse_polarity=True)
+    shown = pooled_sample([(weak, swapped, 0.0, 0), (strong, swapped, 0.0, 0)])
+    assert np.array_equal(shown, -both)
+    assert np.array_equal(shown[:weak.amplitudes.size],
+                          display_values(weak, swapped).ravel())
+
+
+def test_a_pooled_sample_leaves_out_the_samples_that_are_not_data():
+    from groundwork_geophysics.core.trace_section import DisplayGain, pooled_sample
+    a = _channel(3, 2.0)
+    a.amplitudes[:, :5] = 9999.0                        # a counter in the first samples
+    pooled = pooled_sample([(a, DisplayGain(), 0.0, 5), (a, DisplayGain(balance_traces=True),
+                                                         0.0, 5)])
+    assert pooled.size == 2 * 30 * 35 and np.isfinite(pooled).all()
+    assert np.abs(pooled).max() < 100
+
+
+def test_a_pooled_sample_costs_about_the_same_however_many_sections(monkeypatch):
+    """Of each section only a part of the traces is gained, so that a swath of many channels
+    does not take longer than one of few; never less than ``POOL_LEAST`` values of one."""
+    from groundwork_geophysics.core import trace_section as ts
+    gained = []
+    real = ts.display_values
+
+    def counted(section, gain, **kw):
+        gained.append(section.amplitudes.size)
+        return real(section, gain, **kw)
+    monkeypatch.setattr(ts, "display_values", counted)
+    gain = ts.DisplayGain(reverse_polarity=True)
+    big = _section(np.ones((4000, 100), np.float32))
+    for n in (2, 8):
+        del gained[:]
+        pooled = ts.pooled_sample([(big, gain, 0.0, 0)] * n, limit=400_000)
+        assert len(gained) == n and sum(gained) <= 400_000
+        assert pooled.size <= ts.SAMPLE_LIMIT
+    del gained[:]
+    ts.pooled_sample([(big, gain, 0.0, 0)] * 40, limit=400_000)
+    assert all(ts.POOL_LEAST - 100 <= g <= ts.POOL_LEAST for g in gained)
+    assert ts.pooled_sample([]).size == 0
+
+
+def _clipped(lead: int, level: float = 3285.0) -> np.ndarray:
+    """A processed trace whose samples before its start time are clipped: the recorder's
+    rest level from ``lead`` on, the first half of the direct wave from ``lead`` + 16, then
+    quiet traces with a weak reflection."""
+    a = np.zeros(200, np.float32)
+    a[:lead] = np.linspace(250.0, 100.0, lead)
+    a[lead:lead + 15] = -level + np.linspace(0.0, -40.0, 15)       # not quite constant
+    a[lead + 15] = 120.0
+    a[lead + 16:lead + 29] = level - np.linspace(40.0, 0.0, 13)
+    a[lead + 40:lead + 44] = [-60, 150, -90, 30]
+    return np.tile(a, (30, 1))
+
+
+def test_a_first_arrival_is_a_measurement_only_after_a_quiet_stretch():
+    a = np.zeros((50, 200), np.float32)
+    a[:, 40:44] = [300, -500, 400, -100]
+    assert measured_arrival(_section(a, step=1e-9)) == (pytest.approx(40e-9), True)
+    ringing = a.copy()
+    ringing[:, :40] = np.tile([40.0, -40.0], 20)     # never quiet before the wave
+    t, clear = measured_arrival(_section(ringing, step=1e-9))
+    assert (t, clear) == (first_arrival(_section(ringing, step=1e-9)), False)
+    assert measured_arrival(_section(np.zeros((3, 10)), first=0.002)) == (0.002, False)
+
+
+def test_the_first_arrival_of_clipped_samples_is_where_they_leave_the_rest_level():
+    """A processed array file holds its samples before the start time clipped: the level the
+    recorder rests at and the first half of the direct wave are two flat stretches. The
+    arrival is where the traces leave the first of them, as in the raw file."""
+    assert measured_arrival(_section(_clipped(7), step=1e-9)) == (pytest.approx(22e-9), True)
+    late = _clipped(58)                              # a channel whose wave comes later
+    late[:, 22:50] = 0.0                             # quiet, then a ramp down to the level
+    late[:, 50:58] = np.linspace(-9.0, -261.0, 8)
+    assert measured_arrival(_section(late, step=1e-9)) == (pytest.approx(73e-9), True)
+
+
+def test_the_flat_top_of_a_densely_sampled_wavelet_is_not_taken_for_clipped():
+    t = np.arange(600)
+    wave = np.where((t >= 100) & (t < 500), np.sin((t - 100) * 2 * np.pi / 400), 0.0) * 1000
+    s = _section(np.tile(wave.astype(np.float32), (20, 1)), step=1e-9)
+    assert first_arrival(s) == pytest.approx(104e-9, abs=1e-9)     # 5 % of the top

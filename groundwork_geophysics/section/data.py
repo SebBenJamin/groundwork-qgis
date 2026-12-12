@@ -13,6 +13,9 @@ import copy
 import hashlib
 import json
 import os
+import threading
+from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
@@ -20,7 +23,11 @@ from typing import Callable
 import numpy as np
 
 from .. import readers
+from ..readers.base import FILE_OPTIONS
 from ..readers.errors import plain_error
+from ..readers.radar_info import ARRAY_PLACE, GPS_CRS, array_place, has_array_place
+from ..core.channel_group import Channel, ChannelGroup, group_of, lateral_offset
+from ..core.channel_place import ChannelLine, ChannelTrack
 from ..core.colors import ColorScale
 from ..core.context import ContextItems, borehole_key, is_column
 from ..core.coverage import station_coverage
@@ -42,7 +49,8 @@ from ..core.trace_section import (BAD_RADAR_VELOCITY, BEYOND_RECORD, C_M_PER_NS,
                                   smoothed_ground)
 from ..store.gpkg_store import ProjectStore
 from .context_cache import GatheredContext
-from .placement_resolve import NO_STATIONS_NOTE, ProfileLayout, Resolution, resolve
+from .placement_resolve import (NO_STATIONS_NOTE, ProfileLayout, Resolution, by_stations,
+                                resolve)
 from .topography import (FROZEN_GROUNDS, GROUND_CHANGE_M, INTERP_GROUND, KEPT_LOCAL,
                          LEGACY_LOCAL, LOCAL_PIECE_IDS, REAL_KINDS, TOPOGRAPHY_SOURCES,
                          Surface, agreed_ground, dem_line, flat_line, ground_record,
@@ -54,13 +62,19 @@ from .topography import (FROZEN_GROUNDS, GROUND_CHANGE_M, INTERP_GROUND, KEPT_LO
 #: placement, and how a trace section is hung (velocity, the height of time zero)
 WORKBENCH_KEYS = ("z_kind", "chainage_offset", "placement", "velocity", "velocity_table",
                   "velocity_kind", "zero", "datum", "replacement_velocity", "time_zero",
-                  "ground_smoothing")
+                  "time_zero_from", "ground_smoothing", "lateral_offset")
 #: those only used to hang a trace section once read: not in the read key, so trying another
 #: velocity or time zero never reads the file again; ``time_zero`` (s) is the time that lies
-#: on the ground (a radargram's first arrival); ``ground_smoothing`` (m) the length the ground
-#: is averaged over for hanging a section on it (0 or missing: as sampled)
+#: on the ground, and ``time_zero_from`` where a radargram's comes from ("file": the value its
+#: file states, "first_arrival": measured in its traces, "user": typed; missing in datasets
+#: added before the choice was kept); ``ground_smoothing`` (m) the length the ground
+#: is averaged over for hanging a section on it (0 or missing: as sampled); ``lateral_offset``
+#: (m) how far a radargram's antenna ran beside the profile line, positive to the left of the
+#: line's direction (the channels of an array): the section draws the same with any value,
+#: only a time slice (``time_slices``) puts the traces there
 HANG_KEYS = ("velocity", "velocity_table", "velocity_kind", "zero", "datum",
-             "replacement_velocity", "time_zero", "ground_smoothing")
+             "replacement_velocity", "time_zero", "time_zero_from", "ground_smoothing",
+             "lateral_offset")
 #: z kind of a placed trace section in ``SectionDataProvider._placed`` (never a model's)
 TRACES = "traces"
 #: the next step a hanging error ends with
@@ -101,14 +115,17 @@ def is_map_options(options: dict) -> bool:
     columns = options.get("columns")
     if isinstance(columns, dict) and columns.get("position") == "map":
         return True
-    return options.get("position") in ("map", "table")
+    return options.get("position") in ("map", "table", "gps")
 
 
 def map_crs_of(options: dict) -> str:
-    """The CRS of map-positioned reader options' coordinates ("" = the store's)."""
+    """The CRS of map-positioned reader options' coordinates ("" = the store's): the GPS
+    positions a radar file holds are always WGS84 longitude and latitude."""
     columns = options.get("columns")
     if isinstance(columns, dict) and columns.get("position") == "map":
         return str(columns.get("crs") or "")
+    if options.get("position") == "gps":
+        return GPS_CRS
     return str(options.get("crs") or "")
 
 
@@ -122,38 +139,99 @@ def _map_crs(d: Dataset) -> str:
     return map_crs_of(d.reader_options)
 
 
-def _past_ends(xy: np.ndarray, line: np.ndarray, tol: float = 1e-6) -> np.ndarray:
-    """True for points lying past the line's first or last vertex along the end segment's
-    direction."""
-    out = np.zeros(len(xy), dtype=bool)
-    for end, inner in ((line[0], line[1]), (line[-1], line[-2])):
-        u = (end - inner) / np.hypot(*(end - inner))
-        out |= (xy - end) @ u > tol
-    return out
+def _own_placed(d: Dataset) -> bool:
+    """Whether the radargram ``d`` is placed by positions of its own (a coordinate file or
+    the file's GPS)."""
+    return (d.reader_options or {}).get("position") in ("table", "gps")
 
 
-def _extend_past_ends(xy: np.ndarray, line: np.ndarray, length: float, beyond: np.ndarray,
-                      s: np.ndarray, offset: np.ndarray) -> None:
-    """For the points ``beyond`` the line's ends: chainage and offset along the first/last
-    segment extended (negative before the start, beyond ``length`` after the end), in place."""
-    for end, inner, start in ((line[0], line[1], 0.0), (line[-1], line[-2], length)):
+def own_positions(options: dict, path: str, reader: str | None, store_crs: str):
+    """``positions(n_traces) -> (n, 2) or None`` for a radargram placed by coordinates
+    (``position`` "table" or "gps"): the map position of each of its traces, in the store's CRS,
+    as the coordinate file or the file's own GPS gives it; the function is made here (on the
+    main thread) and may be called from any. None for a radargram placed otherwise. It returns
+    None, not an error, when the positions cannot be read: the slice then uses the profile's
+    line and the sideways offset."""
+    position = options.get("position")
+    if position not in ("table", "gps"):
+        return None
+    transform = None
+    file_crs = map_crs_of(options)
+    if file_crs and file_crs != store_crs:
+        from qgis.core import QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsProject
+        source = QgsCoordinateReferenceSystem(file_crs)
+        if not source.isValid():
+            return None
+        transform = QgsCoordinateTransform(source, QgsCoordinateReferenceSystem(store_crs),
+                                           QgsProject.instance())
+
+    def positions(n_traces: int):
+        try:
+            if position == "gps":
+                from ..readers.radar_info import module_of
+                xy = module_of(reader or "pulseekko").gps_positions(path)[0]
+            else:
+                from ..readers.segy import table_positions
+                table = Path(str(options.get("positions_file") or ""))
+                if not table.is_absolute():
+                    table = Path(path).parent / table
+                xy = table_positions(table, options.get("positions_table") or {},
+                                     options.get("positions_columns") or {},
+                                     np.arange(1, n_traces + 1))
+        except (OSError, ValueError, AttributeError):
+            return None
+        if len(xy) != n_traces:
+            return None
+        if transform is not None:
+            from qgis.core import QgsPointXY
+            xy = np.array([[q.x(), q.y()] for q in
+                           (transform.transform(QgsPointXY(e, n)) for e, n in xy)],
+                          dtype=float).reshape(-1, 2)
+        return xy
+
+    return positions
+
+
+#: m: a point is at an end of the line when its place on the line is this near to the end,
+#: and past it when it lies further than ``_PAST`` out along the end's stretch
+_AT_END = 1e-9
+_PAST = 1e-6
+
+
+def _extend_past_ends(xy: np.ndarray, line: np.ndarray, length: float, s: np.ndarray,
+                      offset: np.ndarray) -> np.ndarray:
+    """For the points lying past the line's ends: chainage and offset along the first/last
+    segment extended (negative before the start, beyond ``length`` after the end), in place;
+    returns which points those are. An end is asked only about the points whose place on the
+    line (``s``) is that end: a line whose last stretch points back (a hook, a loop, a pass
+    that turns back) has its start lying ahead of its end, and a point put at the start is
+    never one past the end, nor the other way round."""
+    beyond = np.zeros(len(xy), dtype=bool)
+    ends = ((line[0], line[1], 0.0, s <= _AT_END),
+            (line[-1], line[-2], length, s >= length - _AT_END))
+    for end, inner, start, here in ends:
         u = (end - inner) / np.hypot(*(end - inner))     # pointing out of the line
         rel = xy - end
         along = rel @ u
-        take = beyond & (along > 0)
+        take = here & (along > _PAST)
         if not take.any():
             continue
         forward = -u if start == 0.0 else u              # the line's own direction there
         cross = forward[0] * rel[take, 1] - forward[1] * rel[take, 0]
         s[take] = start - along[take] if start == 0.0 else start + along[take]
         offset[take] = cross
+        beyond |= take
+    return beyond
 
 
 def xy_to_distance_on(profile: Profile, file_crs: str, store_crs: str) -> Callable:
     """``xy_to_distance(easting, northing) -> (chainage, offset, beyond)`` for the free-text
     reader: map coordinates in ``file_crs`` ("" = the store's) projected onto ``profile``'s
     line in ``store_crs``; points past the line's ends are placed along its first/last
-    segment extended (``beyond`` marks them). Never stored."""
+    segment extended (``beyond`` marks them). Never stored. The function's ``in_order`` is the
+    same for the traces of a radargram or section, which are in the order they were recorded:
+    each is placed on the line next to the one before (``Chainage.project_in_order``), so a
+    line that comes back beside itself does not take a trace for one of the other stretch."""
     chainage = profile.chainage
     line = chainage.xy
     transform = None
@@ -176,18 +254,21 @@ def xy_to_distance_on(profile: Profile, file_crs: str, store_crs: str) -> Callab
             return s[inverse], offset[inverse], beyond[inverse]
         return _place(np.column_stack([e, n]))
 
-    def _place(xy):
+    def in_order(easting, northing):
+        e, n = np.asarray(easting, float).ravel(), np.asarray(northing, float).ravel()
+        return _place(np.column_stack([e, n]), True)
+
+    def _place(xy, ordered=False):
         if transform is not None:
             from qgis.core import QgsPointXY
             xy = np.array([[q.x(), q.y()] for q in
                            (transform.transform(QgsPointXY(e, n)) for e, n in xy)],
                           dtype=float).reshape(-1, 2)
-        s, offset = chainage.project(xy)
-        at_end = (s <= 1e-9) | (s >= chainage.length - 1e-9)
-        beyond = at_end & _past_ends(xy, line)
-        _extend_past_ends(xy, line, chainage.length, beyond, s, offset)
+        s, offset = chainage.project_in_order(xy) if ordered else chainage.project(xy)
+        beyond = _extend_past_ends(xy, line, chainage.length, s, offset)
         return s, offset, beyond
 
+    xy_to_distance.in_order = in_order
     return xy_to_distance
 
 
@@ -198,6 +279,14 @@ SOUNDINGS_GROUND = ("Ground line from the elevations of {n} soundings (no elevat
                     "station heights).")
 SOUNDING_GROUND = ("Ground line from the elevation of 1 sounding (no elevation model or "
                    "station heights).")
+#: under the section while the ground is the DEM and the station heights disagree with it
+STATIONS_OFF_DEM = ("Station heights differ from the DEM by up to {x} m, more than the {tol} m "
+                    "set in Context Layers…")
+#: under the section for elevation models whose heights do not meet the ground line
+#: (``core.gridding.meets_ground``): drawn where their heights put them
+MODEL_OWN_HEIGHTS = "{name} is drawn at its own heights, which do not meet the ground line"
+MODELS_OWN_HEIGHTS = ("{n} models are drawn at their own heights, which do not meet the "
+                      "ground line")
 #: what the ties panel and the interpretation export say for a profile left out
 NO_HEIGHTS = ("Profile {name} has no heights yet: set a reference height to compare and "
               "export it.")
@@ -278,6 +367,41 @@ class SectionLayer:
     #: a trace section shown down to a depth (``LayerStyle.max_depth``): the whole hung
     #: section, of which ``traces`` is the part shown; None when ``traces`` is the whole
     whole_traces: PlacedTraces | None = None
+    #: a channel of an array radar shown in its group: the swath whose clip it shares
+    #: (``Swath``); None for any other layer, which is clipped by its own values
+    swath: "Swath | None" = None
+
+
+@dataclass(frozen=True, eq=False)
+class SwathChannel:
+    """One channel of a ``Swath``: its dataset id, its section as shown (hung, cut to the
+    depth shown), the display options it is drawn with, the key of its read (None: not
+    known, its samples say which it is) and its antenna's frequency over that of the channel
+    the look belongs to (None: the same, or not known)."""
+    dataset_id: str
+    traces: PlacedTraces
+    gain: DisplayGain
+    read: str | None = None
+    ratio: float | None = None
+
+
+@dataclass(frozen=True, eq=False)
+class Swath:
+    """The channels of an array radar on one profile that are shown as one group, as they
+    are drawn: their clip in percent is worked out once, from the values shown of all of
+    them (``display_render.swath_limits``), so that the same amplitude has the same colour
+    on every channel and stepping through them shows their true differences. A channel that
+    could not be read is not among them.
+
+    On a profile not open in the section only the channel shown is kept: its swath is
+    "settled", without channels, known by ``key`` and holding the colour limits worked out
+    from all its channels at the clip percents in ``limits``
+    (``SectionDataProvider._settle_clip``)."""
+    channels: tuple
+    #: a settled swath: what it is known by (``display_render._swath_key``); None otherwise
+    key: tuple | None = None
+    #: a settled swath: clip percent -> (lo, hi); None for a swath that holds its channels
+    limits: dict | None = None
 
 
 def shown_layer(layer: SectionLayer) -> SectionLayer:
@@ -288,6 +412,27 @@ def shown_layer(layer: SectionLayer) -> SectionLayer:
         return layer
     shown = shown_down_to(base, layer.style.max_depth)
     return replace(layer, traces=shown, whole_traces=None if shown is base else base)
+
+
+#: a colour limit not worked out yet (``_settle_clip``; None: the swath has none)
+_NOT_KNOWN = object()
+
+
+def _swath_of_layers(group, datasets: dict, made: dict) -> tuple:
+    """(the ``Swath`` of ``group``'s channels among ``made`` (layers by dataset id) that were
+    read, in the group's order, each as it is drawn, or None when fewer than two were; those
+    layers)."""
+    from .style_store import antenna_ratio
+    shown = datasets[group.current.dataset_id]
+    members = [made[c.dataset_id] for c in group.channels if c.dataset_id in made]
+    members = [la for la in members if la.error is None and la.traces is not None]
+    if len(members) < 2:
+        return None, members
+    swath = Swath(tuple(
+        SwathChannel(la.dataset.id, la.traces, la.style.gain,
+                     None if la.level_cache is None else la.level_cache[1],
+                     antenna_ratio(shown, la.dataset)) for la in members))
+    return swath, members
 
 
 def _missing_library(exc: BaseException) -> str | None:
@@ -417,6 +562,12 @@ class SectionSnapshot:
     interp_crossings: list = field(default_factory=list)
     #: pieces of a frozen version drawn faintly behind, for comparison (mirrored too)
     interp_compare: list = field(default_factory=list)
+    #: piece id -> the dataset id of the channel of this profile's array radar the piece was
+    #: drawn on (only pieces that belong to one of its channels); ``pale_pieces`` says which
+    #: of them are drawn paler
+    interp_channels: dict = field(default_factory=dict)
+    #: the channel the profile's group shows (None: no group, or separate layers)
+    channel_shown: str | None = None
     #: where ``stations`` come from: "imported" (a station set), "readings", "spacing",
     #: "guessed" (derived, never stored) or "none"
     electrode_kind: str = "imported"
@@ -429,11 +580,24 @@ class SectionSnapshot:
     #: says where the ground line comes from when it is the soundings' (``ground_note``)
     ground_note: str = ""
 
+    def pale_pieces(self) -> set:
+        """The ids of the pieces drawn paler: those drawn on a channel of the profile's
+        array radar that is not the one shown (channels as separate layers: whose layer is
+        not drawn). A piece without a channel is never among them."""
+        if not self.interp_channels:
+            return set()
+        if self.channel_shown is not None:
+            full = {self.channel_shown}
+        else:
+            full = {la.dataset.id for la in self.layers if la.style.visible}
+        return {pid for pid, channel in self.interp_channels.items() if channel not in full}
+
 
 def starts_hidden(d, datasets) -> bool:
     """Measured data start hidden when the profile has a model: the readings' dots would
     cover the model (a misfit layer is added on purpose and shows)."""
-    return d.kind == "ert_measured" and any(o.kind == "ert_model" for o in datasets)
+    return any(d.kind == f"{m}_measured" and any(o.kind == f"{m}_model" for o in datasets)
+               for m in ("ert", "ip"))
 
 
 def _copy_style(style: LayerStyle) -> LayerStyle:
@@ -519,7 +683,7 @@ def _companion_mtime(path: str, options: dict):
     response, and the misfit must follow; -1.0 for a missing one, None without any, a tuple
     when there are several."""
     times = []
-    for key in ("response", "positions_file", "header_file"):
+    for key in FILE_OPTIONS:
         companion = (options or {}).get(key)
         if not companion:
             continue
@@ -541,6 +705,8 @@ def _auto_scale(mesh: SectionMesh, d: Dataset) -> ColorScale:
             m = float(np.percentile(np.abs(v), 98)) if v.size else 1.0
             m = m if m > 0 else 1.0
             return ColorScale(MISFIT_CMAP, -m, m, False)
+        if not mesh.readings.relative:              # IP values: linear, zero and below too
+            return ColorScale.auto(v if v.size else np.array([0.0, 1.0]), log=False)
         return ColorScale.auto(v[v > 0] if v.size else np.array([1.0, 10.0]), log=True)
     return ColorScale.auto(mesh.values, log=(d.quantity == "resistivity"))
 
@@ -561,13 +727,13 @@ def _reading_hit(layer: SectionLayer, s: float, z: float) -> dict | None:
     value = float(mesh.point_values[i])
     if not np.isfinite(value):
         return None
-    mis = r.misfit_percent()
+    mis = r.misfit()
     d = layer.dataset
     return {"name": layer_name(d), "value": value, "unit": mesh.unit, "version": d.version,
             "quantity": mesh.quantity, "dataset_id": d.id, "s": float(s), "z": float(z),
             "reading": {k: float(np.asarray(getattr(r, k))[i]) for k in
                         ("a", "b", "m", "n", "measured", "calculated")}
-            | {"misfit": float(mis[i]),
+            | {"misfit": float(mis[i]), "unit": r.unit,
                "error": None if r.error is None else float(r.error[i])}}
 
 
@@ -764,6 +930,26 @@ def _valued_cells(mesh: SectionMesh) -> SectionMesh:
                    coverage=None if mesh.coverage is None else mesh.coverage[keep])
 
 
+def _largest_difference(stations, dem) -> float | None:
+    """The largest |station height - DEM| over the stations (s, z), the DEM taken as the
+    section's station marks take it (``context_render.dem_at``: none off the DEM or next to
+    a gap); None without a station on the DEM."""
+    if dem is None:
+        return None
+    from .context_render import dem_at
+    s, z = (np.asarray(a, float) for a in stations)
+    with np.errstate(invalid="ignore"):
+        off = np.abs(z - dem_at(dem, s))
+    off = off[np.isfinite(off)]
+    return float(off.max()) if len(off) else None
+
+
+def _may_have_top(d: Dataset) -> bool:
+    """Whether ``d`` can be a model with a top edge (``_first_top``): a trace section and a
+    fill between soundings never are."""
+    return not (is_trace_kind(d.kind) or is_fill_kind(d.kind))
+
+
 def _first_top(datasets: list[Dataset], placed: dict, z_kind: str
                ) -> tuple[np.ndarray, np.ndarray] | None:
     """Top edge ``(s, z)`` of the first model of ``z_kind`` placed in ``placed``
@@ -833,10 +1019,54 @@ class ReadJob:
     options: dict
     key: tuple
     cache_file: Path
+    #: the profile of the dataset ("" when not known): the reads of the profile open in the
+    #: section are never let go (``READS_BUDGET``)
+    profile_id: str = ""
+
+
+#: the reads kept in memory beyond those of the profile open in the section take together no
+#: more than this many bytes; those used longest ago are let go first (read again from the
+#: remembered read when needed). Sized for a laptop of 8 to 16 GB: half a gigabyte holds a
+#: few hundred radargrams, dozens of models or a large seismic section, so moving between
+#: profiles and through dialogs over the whole project rarely reads a file twice, while a
+#: project of a thousand radargrams no longer stays in memory as a whole
+READS_BUDGET = 512 * 1024 * 1024
+
+
+def _result_bytes(result) -> int:
+    """About what a read result holds in memory: its samples, or its mesh's arrays."""
+    total = 0
+    traces = getattr(result, "traces", None)
+    if traces is not None:
+        total += int(traces.amplitudes.nbytes) + int(np.asarray(traces.x).nbytes)
+    mesh = getattr(result, "mesh", None)
+    if mesh is not None:
+        for name in ("vertices", "cells", "values", "coverage"):
+            a = getattr(mesh, name, None)
+            if isinstance(a, np.ndarray):
+                total += int(a.nbytes)
+    return total
+
+
+@dataclass
+class RadarRead:
+    """A radargram prepared for reading off the main thread (``radar_reads``): ``job`` reads
+    it (``run_job``) unless ``result`` already holds the current read; ``dmap`` maps the
+    file's distances to distances along the profile (None: they are already those).
+    ``error``: why it cannot be read (then ``job`` is None)."""
+    dataset: Dataset
+    job: ReadJob | None
+    result: object = None
+    dmap: object = None
+    error: str = ""
+    #: ``positions(n_traces)``: where each trace was recorded, (n, 2) in the store's CRS, for a
+    #: radargram placed by coordinates (None otherwise): the slices use them in place of the
+    #: profile's line and the sideways offset
+    positions: object = None
 
 
 #: changes when what a remembered read holds changes
-CACHE_FORMAT = 2
+CACHE_FORMAT = 4
 
 
 def _cache_version() -> str:
@@ -861,12 +1091,46 @@ class SectionDataProvider:
     """Assembles the section layers of each profile from a ``ProjectStore``."""
 
     def __init__(self, store: ProjectStore, styles: dict | None = None,
-                 orders: dict | None = None):
+                 orders: dict | None = None, channels: dict | None = None):
         """``styles``: dataset id -> ``LayerStyle`` kept from before (the project's);
         ``orders``: profile id -> its dataset ids in drawing order, bottom first (the
-        project's; see ``ordered``)."""
+        project's; see ``ordered``); ``channels``: profile id -> what is kept for its
+        array channels (the project's; see ``channel_settings``)."""
         self.store = store
         self._orders: dict[str, list[str]] = {k: list(v) for k, v in (orders or {}).items()}
+        #: profile id -> the dataset id of the channel shown (``set_shown_channel``)
+        self._channels: dict[str, str] = {}
+        #: the profiles whose channels are shown as separate layers
+        self._separate: set[str] = set()
+        for pid, kept in (channels or {}).items():
+            if kept.get("shown"):
+                self._channels[pid] = kept["shown"]
+            if kept.get("separate"):
+                self._separate.add(pid)
+        #: called as (profile id, dataset id) after another channel of a profile is shown
+        #: (``set_shown_channel``); the dataset id is None when the profile's channels are
+        #: shown as separate layers or form a group again (``set_channels_separate``)
+        self.on_channel: list[Callable[[str, str | None], None]] = []
+        #: called after the interpretation's map and 3D shapes were written anew because a
+        #: channel was removed or moved beside the line (the map's layers read them again)
+        self.on_interp_rebuilt: list[Callable[[], None]] = []
+        #: counts the change notices (``notify_changed``, ``notify_redraw``): what is
+        #: remembered for stepping through channels holds only while it stands
+        self._epoch = 0
+        self._held: dict | None = None          # the notices held back inside ``held``
+        self._groups: dict[str, tuple] = {}     # profile id -> (epoch, channels, datasets)
+        self._numbers: dict[str, tuple] = {}    # dataset id -> (file, its swath, its number)
+        #: dataset id -> what its file said about its place in an array, to keep with the
+        #: dataset (``_keep_array_places``)
+        self._unkept: dict[str, dict] = {}
+        self._drawn: tuple | None = None        # the panel's last snapshot (``snapshot_for``)
+        self._tracks: dict[str, tuple] = {}     # dataset id -> (read key, ``ChannelTrack``)
+        #: dataset id -> (what it was made of, (xmin, ymin, xmax, ymax)): where the traces of
+        #: a radargram with coordinates of its own lie on the map, kept in the cache folder
+        #: so that a click on the map need not read every file (``channel_at``)
+        self._extents: dict[str, tuple] | None = None
+        self._extents_new = False
+        self._stepped: set[str] = set()         # profiles whose channel changed since it
         self.on_change: list[Callable[[], None]] = []
         #: called after the user changed a style (to keep the styles in the project)
         self.on_style: list[Callable[[], None]] = []
@@ -899,7 +1163,13 @@ class SectionDataProvider:
         self._failed: set[tuple] = set()        # (dataset id, key) of failed background reads
         self._shown_meshes: dict = {}      # (dataset, read, shown) -> (read mesh, shown mesh)
         self._readings_seen: set[str] = set()
-        self._cache: dict[str, tuple[tuple, readers.ReaderResult]] = {}
+        #: dataset id -> (read key, read result), the one used last at the end; those of
+        #: profiles not open in the section within ``READS_BUDGET`` (``_trim_reads``)
+        self._cache: OrderedDict[str, tuple[tuple, readers.ReaderResult]] = OrderedDict()
+        self._read_of: dict[str, str] = {}      # dataset id -> its profile id, of those read
+        #: the colour limits of the swaths of profiles not open in the section (their
+        #: channels are not kept), by what they are worked out from (``_settle_clip``)
+        self._swath_clips: OrderedDict = OrderedDict()
         self._guesses: dict[str, tuple] = {}   # dataset -> (read result, z_kind, guess)
         self._gathered = GatheredContext()
         self._ties: dict[str, tuple[float, list[Tie]]] = {}     # id -> (near_miss, ties)
@@ -941,14 +1211,41 @@ class SectionDataProvider:
         self._builds.clear()                    # a surface may come from the DEM or soundings
         self._elevated.clear()
 
+    @contextmanager
+    def held(self):
+        """Many changes as one: the change notices asked for inside (``notify_changed``,
+        ``notify_redraw``) are told once when the block ends, and the interpretation's map
+        and 3D shapes are written anew once (``rebuild_interpretation``). What is remembered
+        is still dropped at each change, so everything read inside is fresh. Nested blocks
+        are one block. Main thread only."""
+        if self._held is not None:
+            yield
+            return
+        held = self._held = {"changed": False, "redraw": False, "ties": False,
+                             "rebuild": []}
+        try:
+            yield
+        finally:
+            self._held = None
+            for version in dict.fromkeys(held["rebuild"]):
+                self.rebuild_interpretation(version)
+            if held["changed"]:
+                self.notify_changed()
+            elif held["redraw"]:
+                self.notify_redraw(held["ties"])
+
     def notify_changed(self) -> None:
         """Store, styles or context layers changed: drop the cached context, ties, placements
         and surfaces (they depend on all three, and on the topography choice), then tell
         the listeners."""
+        self._epoch += 1
         self._gathered.clear()
         self._ties.clear()
         self._builds.clear()
         self._elevated.clear()
+        if self._held is not None:
+            self._held["changed"] = True
+            return
         for callback in list(self.on_change):
             callback()
         for callback in list(self.on_data_change):
@@ -971,8 +1268,13 @@ class SectionDataProvider:
         """Only what is drawn changed (a style, the interpretation): keep the gathered
         context (DEM, boreholes, crossings), drop the ties only when ``ties`` (they depend
         on visible layers), then tell the listeners."""
+        self._epoch += 1
         if ties:
             self._ties.clear()
+        if self._held is not None:
+            self._held["redraw"] = True
+            self._held["ties"] = self._held["ties"] or ties
+            return
         for callback in list(self.on_change):
             callback()
 
@@ -1038,13 +1340,670 @@ class SectionDataProvider:
         seen = {d.id for d in listed}
         return listed + [d for d in datasets if d.id not in seen]
 
+    # -- the channels of an array radar on a profile ---------------------------------------------
+    def _channel_info(self, profile_id: str, datasets: list[Dataset] | None = None,
+                      keep: bool = True) -> tuple:
+        """(the profile's channels as a ``ChannelGroup`` or None, its datasets by id), whether
+        they are shown as one row or as separate layers. Read from the store (or taken from
+        ``datasets``, the store's) once per change notice. What the files said about their
+        place in the array for the first time is kept with their datasets (``keep``; a
+        caller that asks about many profiles keeps them once at its end)."""
+        kept = self._groups.get(profile_id)
+        if datasets is None and kept is not None and kept[0] == self._epoch:
+            return kept[1], kept[2]
+        if datasets is None:
+            datasets = self.store.datasets(profile_id)
+        shown = self._channels.get(profile_id)
+        radar = [d for d in datasets if is_radar_kind(d.kind)]
+        group = None
+        # only the files of a profile with radargrams beside its line are asked
+        if len(radar) > 1 and any(lateral_offset(d.reader_options) for d in radar):
+            places = {d.id: self._array_place(d) for d in radar}
+            group = group_of(datasets, shown, {i: p[1] for i, p in places.items()},
+                             {i: p[0] for i, p in places.items()})
+        by_id = {d.id: d for d in datasets}
+        self._groups[profile_id] = (self._epoch, group, by_id)
+        if keep:
+            self._keep_array_places()
+        return group, by_id
+
+    def _array_place(self, d: Dataset) -> tuple:
+        """(the pass ``d``'s file says it is a channel of, its channel number there): what
+        ``radar_info.array_place`` reads from the file (an IDS file's header, the end of an
+        ImpulseRadar file's name, a pulseEKKO array's trace headers). The pass is "" for a
+        file that is no channel of an array and None when that is not known (the file is
+        not there or cannot be read, and nothing was kept); the number is 0 when the file
+        states none or it is not known.
+
+        What a file says is kept with its dataset the first time it is read (provenance
+        ``array_place``, written by ``_keep_array_places``), so the order of a swath's
+        channels does not depend on whether a file can be read just now; a dataset from
+        before this was kept is asked once, when its file is there."""
+        said = (d.provenance or {}).get(ARRAY_PLACE)
+        if isinstance(said, dict):
+            try:
+                return str(said.get("swath") or ""), max(int(said.get("channel") or 0), 0)
+            except (TypeError, ValueError):
+                pass
+        if not has_array_place(d.reader):
+            return "", 0                        # a format that never states one
+        path = self.source_path(d) if d.source_path else ""
+        kept = self._numbers.get(d.id)
+        if kept is not None and kept[0] == path:
+            return kept[1], kept[2]
+        if not path or not os.path.exists(path):
+            return None, 0
+        try:
+            place = array_place(d.reader, path, strict=True)
+        except Exception:                       # the file cannot be read: not known
+            return None, 0
+        swath = "" if place is None else place.group
+        number = 0 if place is None else max(int(place.channel), 0)
+        self._numbers[d.id] = (path, swath, number)
+        self._unkept[d.id] = {ARRAY_PLACE: {"swath": swath, "channel": number}}
+        return swath, number
+
+    def _keep_array_places(self) -> None:
+        """Write what files said about their place in an array for the first time into
+        their datasets' provenance (one write for all; main thread only). A store that
+        cannot be written keeps them for this session."""
+        if not self._unkept or threading.current_thread() is not threading.main_thread():
+            return
+        facts, self._unkept = self._unkept, {}
+        try:
+            self.store.remember_facts(facts)
+        except Exception:                       # noqa: BLE001 - a read-only project file
+            pass
+
+    def _unread_channels(self, profile_id: str, group: ChannelGroup | None = None) -> set[str]:
+        """The dataset ids of the channels of ``profile_id``'s array radar that are neither
+        read nor placed for it: all but the one shown while they are one row and the profile
+        is not open in the section (``active_profile_id``). Their samples are not needed:
+        the section, a plate or the 3D view draws the shown channel alone, and the clip the
+        channels share is worked out once and remembered (``_settle_clip``). Opening the
+        profile reads them all, so that stepping through them is quick."""
+        if profile_id == self.active_profile_id or profile_id in self._separate:
+            return set()
+        if group is None:
+            group = self._channel_info(profile_id)[0]
+        if group is None:
+            return set()
+        shown = group.current.dataset_id
+        return {c.dataset_id for c in group.channels if c.dataset_id != shown}
+
+    def channels(self, profile_id: str) -> ChannelGroup | None:
+        """The channels of an array radar on ``profile_id`` (``core.channel_group``), in the
+        order of the channel numbers their files state (from the left of the line to the
+        right where they state none), with the one shown; also while they are shown as
+        separate layers. None when the profile's radargrams form no group."""
+        return self._channel_info(profile_id)[0]
+
+    def channel_group(self, profile_id: str) -> ChannelGroup | None:
+        """``channels`` while they are shown as one layer, one channel at a time; None while
+        they are separate layers (and when there is no group)."""
+        return None if profile_id in self._separate else self.channels(profile_id)
+
+    def shown_channel(self, profile_id: str) -> Channel | None:
+        """The channel of ``profile_id`` the section shows (its ``dataset_id`` and its
+        ``offset`` beside the line in m, positive to the left of the line's direction); None
+        for a profile without a channel group, and while its channels are separate layers.
+        ``on_channel`` tells when it changes."""
+        group = self.channel_group(profile_id)
+        return None if group is None else group.current
+
+    def channels_separate(self, profile_id: str) -> bool:
+        """Whether ``profile_id``'s channels are shown as separate layers."""
+        return profile_id in self._separate
+
+    def channel_settings(self) -> dict[str, dict]:
+        """profile id -> {"shown": the dataset id of the channel shown, "separate": True when
+        the channels are separate layers}, each only when set: what the project keeps."""
+        out: dict[str, dict] = {pid: {"shown": did} for pid, did in self._channels.items()}
+        for pid in self._separate:
+            out.setdefault(pid, {})["separate"] = True
+        return out
+
+    def _member_style(self, group: ChannelGroup, datasets: dict, d: Dataset,
+                      look: LayerStyle | None = None, shown_id: str | None = None) -> LayerStyle:
+        """How ``d``, a channel of ``group``, is drawn: the group has one look, that of the
+        channel shown (``look``: another one), and only the channel shown (``shown_id``:
+        another one) is drawn. A channel of another known antenna frequency gets the
+        frequency-bound options scaled to its antenna, as Apply Style to All does."""
+        from .style_store import antenna_ratio, applied
+        current = group.current.dataset_id
+        own = self.style(current)
+        look = own if look is None else look
+        shown_id = current if shown_id is None else shown_id
+        if d.id == current and look is own and shown_id == current:
+            return own                          # the object kept: its first look is set in it
+        style = applied(look, look, antenna_ratio(datasets[current], d))
+        return replace(style, visible=bool(look.visible) and d.id == shown_id)
+
+    def drawn_style(self, d: Dataset) -> LayerStyle:
+        """The style ``d`` is drawn with in the section: its own, or for a channel of a
+        group the group's look (hidden unless it is the channel shown)."""
+        group, datasets = self._channel_info(d.profile_id)
+        if group is None or d.profile_id in self._separate or d.id not in datasets \
+                or group.index_of(d.id) is None:
+            return self.style(d.id)
+        return self._member_style(group, datasets, d)
+
+    def set_group_style(self, profile_id: str, style: LayerStyle) -> None:
+        """Give the channel group of ``profile_id`` this look (the style of the channel
+        shown, with whether the group is shown and its opacity): every channel takes it, the
+        others hidden. One redraw."""
+        group, datasets = self._channel_info(profile_id)
+        if group is None:
+            return
+        self.set_styles({c.dataset_id: self._member_style(group, datasets,
+                                                          datasets[c.dataset_id], style)
+                         for c in group.channels})
+
+    def set_shown_channel(self, profile_id: str, dataset_id: str) -> bool:
+        """Show another channel of ``profile_id``'s group: it takes the group's look and is
+        the only one drawn. Only styles change (and which channel is remembered), nothing in
+        the store. The listeners of ``on_channel`` are told, not those of ``on_change``: the
+        section panel draws the channel from what it last drew (``snapshot_for``). False
+        when there is nothing to do (no group, not one of its channels, shown already)."""
+        group, datasets = self._channel_info(profile_id)
+        if group is None or profile_id in self._separate or \
+                group.index_of(dataset_id) is None or group.current.dataset_id == dataset_id:
+            return False
+        look = self.style(group.current.dataset_id)
+        styles = {c.dataset_id: self._member_style(group, datasets, datasets[c.dataset_id],
+                                                   look, dataset_id)
+                  for c in group.channels}
+        self._styles.update(styles)
+        self._channels[profile_id] = dataset_id
+        self._groups[profile_id] = (self._epoch, group.showing(dataset_id), datasets)
+        self._stepped.add(profile_id)
+        self._told_style()
+        for callback in list(self.on_channel):
+            callback(profile_id, dataset_id)
+        return True
+
+    def set_shown_channels(self, wanted: dict[str, str]) -> list[str]:
+        """``set_shown_channel`` for many profiles at once (profile id -> the dataset id of
+        the channel to show): what the project keeps is written once at the end. The ids of
+        the profiles that show another channel now."""
+        done = []
+        for profile_id, dataset_id in wanted.items():
+            group, datasets = self._channel_info(profile_id, keep=False)
+            if group is None or profile_id in self._separate or \
+                    group.index_of(dataset_id) is None or \
+                    group.current.dataset_id == dataset_id:
+                continue
+            look = self.style(group.current.dataset_id)
+            self._styles.update({
+                c.dataset_id: self._member_style(group, datasets, datasets[c.dataset_id],
+                                                 look, dataset_id) for c in group.channels})
+            self._channels[profile_id] = dataset_id
+            self._groups[profile_id] = (self._epoch, group.showing(dataset_id), datasets)
+            self._stepped.add(profile_id)
+            done.append(profile_id)
+        self._keep_array_places()
+        if done:
+            self._told_style()
+            for profile_id in done:
+                for callback in list(self.on_channel):
+                    callback(profile_id, wanted[profile_id])
+        return done
+
+    def set_options(self, changes: dict[str, dict]) -> int:
+        """Set reader options of many datasets at once (dataset id -> {key: value}, None
+        taking a key away; ``ProjectStore.set_options``): one write, one change notice. How
+        many datasets changed."""
+        done = self.store.set_options(changes)
+        if done:
+            self.notify_changed()
+        return done
+
+    def set_profile_metadata(self, changes: dict[str, dict]) -> int:
+        """The same for the metadata of many profiles (profile id -> {key: value})."""
+        done = self.store.set_profile_metadata(changes)
+        if done:
+            self.notify_changed()
+        return done
+
+    def step_channel(self, profile_id: str, step: int) -> bool:
+        """Show the channel ``step`` places from the shown one (negative: towards the left
+        of the line); stops at the first and the last channel of the swath (False)."""
+        group = self.channel_group(profile_id)
+        target = None if group is None else group.stepped(step)
+        return target is not None and self.set_shown_channel(profile_id, target.dataset_id)
+
+    def set_channels_separate(self, profile_id: str, separate: bool) -> None:
+        """Show ``profile_id``'s channels as separate layers, each with its own style as it
+        is kept (``separate``), or as one layer again, one channel at a time."""
+        if (profile_id in self._separate) == bool(separate):
+            return
+        if separate:
+            self._separate.add(profile_id)
+        else:
+            self._separate.discard(profile_id)
+        self.notify_redraw()
+        self._told_style()
+        for callback in list(self.on_channel):
+            callback(profile_id, None)
+
+    def restyle_channels(self, profile_id: str, layers: list) -> None:
+        """Give the channels among ``layers`` (the profile's, as ``layers`` made them) the
+        styles they are drawn with now, after another channel was shown."""
+        group, datasets = self._channel_info(profile_id)
+        if group is None or profile_id in self._separate:
+            return
+        for la in layers:
+            if group.index_of(la.dataset.id) is not None and la.dataset.id in datasets:
+                la.style = self._member_style(group, datasets, datasets[la.dataset.id])
+
+    # -- the interpretation on the channels of an array radar ------------------------------------
+    def drawing_channel(self, profile_id: str) -> str:
+        """The dataset id of the channel a piece drawn on ``profile_id`` now belongs to: the
+        channel its group shows; with the channels as separate layers the one drawn, when
+        exactly one is. "" otherwise (no channels, none or several drawn): the piece then
+        belongs to no channel."""
+        group = self.channels(profile_id)
+        if group is None:
+            return ""
+        if profile_id not in self._separate:
+            return group.current.dataset_id
+        drawn = [c.dataset_id for c in group.channels if self.style(c.dataset_id).visible]
+        return drawn[0] if len(drawn) == 1 else ""
+
+    def piece_channels(self, profile_id: str, pieces) -> dict[str, str]:
+        """piece id -> the dataset id of its channel, for those of ``pieces`` drawn on a
+        channel the array radar of ``profile_id`` still has. A piece whose channel was
+        removed, or whose profile has no channels any more, is not among them: it counts as
+        one without a channel (its record keeps what it says)."""
+        if not any(p.channel_dataset for p in pieces):
+            return {}
+        group = self.channels(profile_id)
+        if group is None:
+            return {}
+        return {p.id: p.channel_dataset for p in pieces
+                if p.channel_dataset and group.index_of(p.channel_dataset) is not None}
+
+    def _channel_place(self, d: Dataset, profile: Profile):
+        """Where the channel ``d`` ran on the map, by distance along ``profile``
+        (``core.channel_place``): the positions of its own traces when the radargram is
+        placed by coordinates (kept until its file, options or line change), else the line
+        moved sideways by the channel's distance beside it; that also when the positions
+        cannot be read."""
+        try:
+            job = self._job(d, profile)
+            own = own_positions(d.reader_options or {}, job.path, d.reader,
+                                self.store.crs_authid) if is_map_dataset(d) else None
+            if own is not None:
+                kept = self._tracks.get(d.id)
+                if kept is not None and kept[0] == job.key:
+                    return kept[1]
+                section = self._read(d, profile).traces
+                xy = None if section is None else own(section.n_traces)
+                if xy is not None:
+                    track = ChannelTrack(section.x, xy)
+                    self._tracks[d.id] = (job.key, track)
+                    self._keep_extent(d, track.xy)
+                    return track
+        except Exception:                       # noqa: BLE001 - the file is gone or unreadable
+            pass
+        return ChannelLine(profile.chainage, lateral_offset(d.reader_options))
+
+    def channel_place(self, profile: Profile, dataset_id: str | None = None):
+        """Where the channel ``dataset_id`` of ``profile`` ran on the map
+        (``core.channel_place``: its own track, or the line moved sideways); without
+        ``dataset_id`` the channel the section shows. None when the profile has no channels,
+        ``dataset_id`` is none of them, or no channel is named while they are separate
+        layers. Nothing is read from the store for a profile whose channels are known."""
+        group, datasets = self._channel_info(profile.id)
+        if group is None:
+            return None
+        if dataset_id is None:
+            if profile.id in self._separate:
+                return None
+            dataset_id = group.current.dataset_id
+        if group.index_of(dataset_id) is None or dataset_id not in datasets:
+            return None
+        return self._channel_place(datasets[dataset_id], profile)
+
+    # -- where the radargrams with coordinates of their own lie ----------------------------------
+    @staticmethod
+    def _extent_key(d: Dataset) -> str:
+        """What the map extent of ``d``'s own trace positions depends on: its file and how
+        it is read (not its profile's line, nor its distance beside it)."""
+        read_part = {k: v for k, v in (d.reader_options or {}).items() if k not in HANG_KEYS}
+        text = repr((d.source_path, d.source_sha1, round(float(d.source_mtime or 0.0), 3),
+                     d.reader, json.dumps(read_part, sort_keys=True, default=str)))
+        return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:16]
+
+    def _extents_file(self) -> Path:
+        return cache_folder(self.store) / "track_extents.json"
+
+    def _known_extents(self) -> dict:
+        if self._extents is None:
+            self._extents = {}
+            try:
+                kept = json.loads(self._extents_file().read_text(encoding="utf-8"))
+                for dataset_id, (key, box) in kept.items():
+                    if len(box) == 4 and all(np.isfinite(float(v)) for v in box):
+                        self._extents[str(dataset_id)] = (str(key), tuple(map(float, box)))
+            except (OSError, ValueError, TypeError, AttributeError):
+                self._extents = {}              # none kept, or not readable: found again
+        return self._extents
+
+    def _keep_extent(self, d: Dataset, xy) -> tuple | None:
+        """Remember where the positions ``xy`` of ``d``'s traces lie (their box on the map);
+        None when they are no positions."""
+        xy = np.asarray(xy, dtype=float).reshape(-1, 2)
+        xy = xy[np.isfinite(xy).all(axis=1)]
+        if not len(xy):
+            return None
+        box = (float(xy[:, 0].min()), float(xy[:, 1].min()),
+               float(xy[:, 0].max()), float(xy[:, 1].max()))
+        key = self._extent_key(d)
+        if self._known_extents().get(d.id) != (key, box):
+            self._known_extents()[d.id] = (key, box)
+            self._extents_new = True
+        return box
+
+    def _save_extents(self) -> None:
+        """Write the extents learnt since the last time into the cache folder (a folder
+        that cannot be written: they are found again next session)."""
+        if not self._extents_new or self._extents is None:
+            return
+        self._extents_new = False
+        try:
+            target = self._extents_file()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            part = target.with_name(target.name + ".part")
+            part.write_text(json.dumps({k: [key, list(box)]
+                                        for k, (key, box) in self._extents.items()}),
+                            encoding="utf-8")
+            part.replace(target)
+        except OSError:
+            pass
+
+    def _track_extent(self, d: Dataset, read: bool = False) -> tuple | None:
+        """The box on the map of ``d``'s own trace positions when it is known (from this
+        session or the cache folder); with ``read`` it is found from the positions alone
+        (the coordinate file or the file's GPS, no samples) when it is not. None for a
+        radargram not placed by positions of its own, and when they cannot be read."""
+        kept = self._known_extents().get(d.id)
+        if kept is not None and kept[0] == self._extent_key(d):
+            return kept[1]
+        if not read:
+            return None
+        xy = self._own_xy(d)
+        return None if xy is None else self._keep_extent(d, xy)
+
+    def _own_xy(self, d: Dataset):
+        """The map positions of ``d``'s traces (the store's CRS) when the radargram is placed
+        by positions of its own and they can be read; else None. No samples are read when
+        the dataset says how many traces it has."""
+        if not _own_placed(d):
+            return None
+        try:
+            path = self.source_path(d)
+            own = own_positions(d.reader_options or {}, path, d.reader, self.store.crs_authid)
+            if own is None:
+                return None
+            n = int((d.provenance or {}).get("n_traces") or 0)
+            xy = own(n) if n > 0 else None
+            if xy is None:                      # the count is not kept, or another one now
+                profile = self._profile(d.profile_id)
+                section = None if profile is None else self._read(d, profile).traces
+                xy = None if section is None else own(section.n_traces)
+            return xy
+        except Exception:                       # noqa: BLE001 - the file is gone or unreadable
+            return None
+
+    def remeasure_channels(self, profile_id: str) -> int:
+        """Measure again how far each radargram of ``profile_id`` that has positions of its
+        own runs beside the profile's line, as Add Data measured it (the middle of its
+        traces' distances, to 1 cm), and keep it where it differs: after the line was moved
+        the distances said in the row and in Dataset info are true again. Nothing else of
+        the datasets changes, and their tracks stay where they were recorded. Returns how
+        many distances changed."""
+        from ..core.array_swaths import measured_offset
+        profile = self._profile(profile_id)
+        if profile is None:
+            return 0
+        changed = 0
+        for d in self.store.datasets(profile_id):
+            if not is_radar_kind(d.kind):
+                continue
+            xy = self._own_xy(d)
+            if xy is None:
+                continue
+            try:
+                offset = float(measured_offset(profile.chainage.xy, xy))
+            except ValueError:                  # no trace has a position beside the line
+                continue
+            if abs(offset - lateral_offset(d.reader_options)) < 0.005:
+                continue
+            options = {k: v for k, v in (d.reader_options or {}).items()
+                       if k != "lateral_offset"}
+            if offset:
+                options["lateral_offset"] = offset
+            self.store.save_dataset(replace(d, reader_options=options))
+            changed += 1
+        if changed:
+            self._groups.clear()
+        return changed
+
+    def channel_at(self, xy, tolerance: float) -> tuple[str, str, float] | None:
+        """(profile id, dataset id, distance in m) of the channel of an array radar that ran
+        nearest to the map position ``xy`` (the store's CRS), no farther from it than
+        ``tolerance`` (m); None when no channel ran that near. Swaths whose channels are
+        shown as separate layers are left out (none of their channels is the one shown).
+
+        Only the swaths the position can lie in are asked for their channels' ways: a
+        channel with positions of its own by where those lie on the map (its track need not
+        keep to the line, least of all after the line was moved), kept from one session to
+        the next; a channel placed by the line by its distance beside it. Where a track's
+        extent is not known yet, the swath is looked at when the position lies within its
+        channels' distances from the line, and, only if nothing is found at all, the
+        extents still missing are read once (the positions alone) and those swaths asked."""
+        xy = np.asarray(xy, dtype=float).reshape(2)
+        best, later = None, []
+        of_profile: dict[str, list[Dataset]] = {}
+        for d in self.store.datasets():
+            of_profile.setdefault(d.profile_id, []).append(d)
+
+        def inside(box) -> bool:
+            return box[0] - tolerance <= xy[0] <= box[2] + tolerance \
+                and box[1] - tolerance <= xy[1] <= box[3] + tolerance
+
+        def ask(profile, datasets) -> None:
+            nonlocal best
+            group, by_id = self._channel_info(profile.id, datasets, keep=False)
+            for channel in (group.channels if group is not None else ()):
+                dist = self._channel_place(by_id[channel.dataset_id], profile).distance(xy)
+                if dist <= tolerance and (best is None or dist < best[2]):
+                    best = (profile.id, channel.dataset_id, dist)
+
+        for profile in self.store.profiles():
+            datasets = of_profile.get(profile.id) or []
+            radar = [d for d in datasets if is_radar_kind(d.kind)]
+            if len(radar) < 2 or profile.id in self._separate:
+                continue
+            reach = max(abs(lateral_offset(d.reader_options)) for d in radar)
+            if not reach:
+                continue                        # no radargram beside the line: no swath
+            own = [d for d in radar if _own_placed(d)]
+            boxes = {d.id: self._track_extent(d) for d in own}
+            unknown = [d for d in own if boxes[d.id] is None]
+            near = any(box is not None and inside(box) for box in boxes.values())
+            if not near and (unknown or len(own) < len(radar)):
+                try:
+                    away = abs(float(profile.chainage.project(xy)[1][0]))
+                except ValueError:              # a line without length
+                    away = np.inf
+                near = away <= 2.0 * reach + tolerance
+            if near:
+                ask(profile, datasets)
+            elif unknown:
+                later.append((profile, datasets, unknown))
+        if best is None:
+            for profile, datasets, unknown in later:
+                found = [self._track_extent(d, read=True) for d in unknown]
+                if any(box is not None and inside(box) for box in found):
+                    ask(profile, datasets)
+        self._save_extents()
+        self._keep_array_places()
+        return best
+
+    def channel_places(self, version_id: str | None = None, profile_ids=None) -> dict:
+        """channel dataset id -> where that channel ran on the map, for the channels the
+        pieces of ``version_id`` (None: the current version) were drawn on (``profile_ids``:
+        only those on these profiles). A channel is one while its radargram is on the
+        piece's profile and the profile has channels; a piece of any other dataset lies on
+        its profile's line as before. Each place carries the channel's ``label`` ("Channel
+        4, LA040034") for tables and attribute columns."""
+        from ..core.channel_group import channel_label
+        if version_id is None:
+            version_id = self._current_version()
+        if version_id is None:
+            return {}
+        wanted: dict[str, set] = {}
+        for piece in self.store.pieces(version_id):
+            if piece.channel_dataset and (profile_ids is None
+                                          or piece.profile_id in profile_ids):
+                wanted.setdefault(piece.profile_id, set()).add(piece.channel_dataset)
+        places = {}
+        for pid, ids in wanted.items():
+            group, datasets = self._channel_info(pid)
+            profile = self._profile(pid)
+            if group is None or profile is None:
+                continue
+            for dataset_id in ids:
+                if group.index_of(dataset_id) is not None and dataset_id in datasets:
+                    place = self._channel_place(datasets[dataset_id], profile)
+                    place.label = channel_label(group, dataset_id)
+                    places[dataset_id] = place
+        return places
+
+    def rebuild_interpretation(self, version_id: str | None = None) -> None:
+        """Write the map and 3D layers of the interpretation anew from the pieces of
+        ``version_id`` (None: the current version), each piece of a channel beside the line
+        where its channel ran."""
+        if version_id is None:
+            version_id = self._current_version()
+        if version_id is not None and self._held is not None:
+            self._held["rebuild"].append(version_id)    # once, when the block ends
+            return
+        if version_id is not None:
+            self.store.rebuild_derived(version_id, self._chainages(),
+                                       self.channel_places(version_id))
+
+    def _rebuild_and_tell(self) -> None:
+        self.rebuild_interpretation()
+        for callback in list(self.on_interp_rebuilt):
+            callback()
+
+    def channel_moved(self, dataset_id: str) -> None:
+        """The channel ``dataset_id`` runs elsewhere beside the line now (its sideways
+        distance was changed): what was drawn on it follows on the map and in 3D."""
+        self._tracks.pop(dataset_id, None)
+        self._groups.clear()
+        if self.channel_pieces(dataset_id):
+            self._rebuild_and_tell()
+
+    def channel_pieces(self, dataset_id: str) -> int:
+        """How many pieces of the current interpretation were drawn on the channel
+        ``dataset_id``."""
+        version = self._current_version()
+        if version is None:
+            return 0
+        return sum(1 for p in self.store.pieces(version) if p.channel_dataset == dataset_id)
+
+    def snapshot_for(self, xy: np.ndarray, tol: float = 1.0) -> SectionSnapshot | None:
+        """The snapshot for the curve ``xy`` (the store's CRS) as the section panel draws it;
+        None when no profile matches the curve. After another channel was shown
+        (``set_shown_channel``) and nothing else changed, it is the last snapshot of that
+        curve with the channels' styles as they are now: stepping through channels reads
+        nothing from the store again."""
+        key = np.ascontiguousarray(xy, float).tobytes()
+        drawn = self._drawn
+        if drawn is not None and drawn[0] == (self._epoch, key, tol) \
+                and drawn[1] in self._stepped:
+            self._stepped.discard(drawn[1])
+            snap = drawn[2]
+            group, datasets = self._channel_info(drawn[1])
+            if group is not None and drawn[1] not in self._separate:
+                layers = [la if group.index_of(la.dataset.id) is None
+                          or la.dataset.id not in datasets else
+                          replace(la, style=_copy_style(self._member_style(
+                              group, datasets, datasets[la.dataset.id])))
+                          for la in snap.layers]
+                snap = replace(snap, layers=layers, channel_shown=group.current.dataset_id)
+                self._drawn = (drawn[0], drawn[1], snap)
+            return snap
+        with self.store.reading():              # one open file for all its questions
+            match = self.match_curve(xy, tol)
+            if match is None:
+                return None
+            profile, reverse = match
+            self._stepped.discard(profile.id)
+            snap = self.snapshot(profile.id, reverse=reverse)
+        self._drawn = ((self._epoch, key, tol), profile.id, snap)
+        return snap
+
+    def forget_profile(self, profile_id: str) -> None:
+        """``profile_id`` was deleted: what the project keeps for it (the channel shown,
+        channels as separate layers, the drawing order of its layers) goes with it."""
+        dropped = self._channels.pop(profile_id, None) is not None
+        dropped = (profile_id in self._separate) or dropped
+        self._separate.discard(profile_id)
+        dropped = self._orders.pop(profile_id, None) is not None or dropped
+        self._groups.pop(profile_id, None)
+        if dropped:
+            self._told_style()
+
+    def set_source(self, dataset_id: str, source_path: str, mtime: float, sha1: str) -> None:
+        """Point ``dataset_id`` at its file where it lies now (Locate File…): the link and
+        the file's fingerprint change, everything else of the dataset stays; its cached
+        read is dropped and the listeners are told."""
+        if not self.set_sources({dataset_id: (source_path, mtime, sha1)}):
+            raise KeyError(dataset_id)
+
+    def set_sources(self, sources: dict[str, tuple[str, float, str]]) -> int:
+        """``set_source`` for several datasets at once (dataset id -> (path as saved, mtime,
+        sha1)); the listeners are told once. How many datasets were found and changed."""
+        done = 0
+        for profile in self.store.profiles() if sources else []:
+            for d in self.store.datasets(profile.id):
+                if d.id in sources:
+                    path, mtime, sha1 = sources[d.id]
+                    self.store.save_dataset(replace(d, source_path=path, source_mtime=mtime,
+                                                    source_sha1=sha1))
+                    self._cache.pop(d.id, None)
+                    done += 1
+        if done:
+            self.notify_changed()
+        return done
+
+    def missing_files(self) -> list[Dataset]:
+        """The datasets of the project whose file is not found now (fills between soundings
+        have no file of their own)."""
+        return [d for profile in self.store.profiles() for d in self.store.datasets(profile.id)
+                if d.source_path and not is_fill_kind(d.kind)
+                and not os.path.isfile(self.source_path(d))]
+
     def remove_dataset(self, dataset_id: str) -> None:
         """Delete ``dataset_id`` from the store (the model file stays), forget its style,
         its cached read and what is remembered for it in the cache folder (reads, picture
         levels), and tell the listeners."""
+        on_channel = self.channel_pieces(dataset_id)
         self.store.delete_dataset(dataset_id)
         _forget_files(self.store, dataset_id)
+        self._tracks.pop(dataset_id, None)
+        self._groups.clear()
+        if on_channel:      # its pieces stay, as pieces without a channel: back on the line
+            self._rebuild_and_tell()
         dropped = self._styles.pop(dataset_id, None) is not None
+        for pid in [p for p, shown in self._channels.items() if shown == dataset_id]:
+            del self._channels[pid]             # the group shows its middle channel again
+            dropped = True
         for ids in self._orders.values():
             if dataset_id in ids:
                 ids.remove(dataset_id)
@@ -1086,7 +2045,9 @@ class SectionDataProvider:
         line, is_dem = self._chosen_topography(profile, sets)
         if line is not None:
             return Surface(line, "dem" if is_dem else "stations")
-        placed = place()
+        # only a model has a top edge: a profile of radargrams or reflection sections alone
+        # is not read to learn that it has none (a survey of many swaths is asked at once)
+        placed = place() if any(_may_have_top(d) for d in datasets) else {}
         top = _first_top(datasets, placed, "elevation")
         if top is not None:
             return Surface(top, "model")
@@ -1114,6 +2075,38 @@ class SectionDataProvider:
         n = len(self._ground_soundings(built.profile))
         from ..core.numbers import fmt_count
         return SOUNDING_GROUND if n == 1 else SOUNDINGS_GROUND.format(n=fmt_count(n))
+
+    def height_notes(self, profile_id: str) -> list[str]:
+        """What under the section says when heights disagree: the station heights and the
+        DEM, by more than the tolerance of Context Layers… (whichever the profile hangs
+        from: the station marks are drawn red at their heights in both cases); the
+        elevation models (read already) whose heights do not meet the ground line, which are
+        drawn where their heights put them. Empty when all agree."""
+        from ..core.gridding import meets_ground
+        from ..core.numbers import fmt_count, fmt_trim
+        built = self._build(profile_id)
+        surface = self._surface_of(built)
+        if surface is None or built.profile is None:
+            return []
+        notes = []
+        stations = station_line(built.sets)
+        if stations is not None:                # as the station marks turn red, either way
+            items = self._items(built.profile)
+            off = _largest_difference(stations, items.dem)
+            if off is not None and off > items.dem_tolerance:
+                notes.append(STATIONS_OFF_DEM.format(x=fmt_trim(off, 2),
+                                                     tol=fmt_trim(items.dem_tolerance, 2)))
+        placed = built.placed or {}
+        apart = [d for d in built.datasets
+                 if isinstance(placed.get(d.id), tuple) and placed[d.id][1] == "elevation"
+                 and isinstance(placed[d.id][0], SectionMesh)
+                 and placed[d.id][0].readings is None
+                 and not meets_ground(placed[d.id][0], surface.line)]
+        if len(apart) == 1:
+            notes.append(MODEL_OWN_HEIGHTS.format(name=layer_name(apart[0])))
+        elif apart:
+            notes.append(MODELS_OWN_HEIGHTS.format(n=fmt_count(len(apart))))
+        return notes
 
     @staticmethod
     def _local_kind_surface(profile: Profile, datasets: list[Dataset],
@@ -1179,8 +2172,18 @@ class SectionDataProvider:
         return built
 
     def _placed_of(self, built: _Built) -> dict:
+        """The profile's datasets placed (``_placed``), each once: all of them but the
+        channels of an array radar that are not read for it (``_unread_channels``). Holds
+        more when they were placed before (the profile was open); a dataset whose read was
+        let go (``_let_go_read``) is placed again."""
         if built.placed is None:
-            built.placed = self._placed(built.profile, built.sets, built.datasets)
+            built.placed = {}
+        left = set() if built.profile is None else self._unread_channels(built.profile.id)
+        missing = [d for d in built.datasets if not is_fill_kind(d.kind)
+                   and d.id not in left and d.id not in built.placed]
+        if missing:
+            built.placed.update(self._placed(built.profile, built.sets, built.datasets,
+                                             missing))
         return built.placed
 
     def _fills_of(self, built: _Built) -> dict:
@@ -1286,7 +2289,7 @@ class SectionDataProvider:
         ids = marked_ids(state)
         if dz != 0.0 and version is not None and ids:
             if self.store.shift_pieces(version, profile_id, dz, profile=profile, ids=ids):
-                self.store.rebuild_derived(version, self._chainages())
+                self.rebuild_interpretation(version)
         else:
             self.store.save_profile(profile)
         self.notify_changed()
@@ -1306,7 +2309,7 @@ class SectionDataProvider:
         self.store.save_pieces(copy.deepcopy(pieces), profile)
         version = self._current_version()
         if pieces and version is not None:
-            self.store.rebuild_derived(version, self._chainages())
+            self.rebuild_interpretation(version)
         self.notify_changed()
 
     def settle_local_interpretation(self, profile_id: str) -> int:
@@ -1347,7 +2350,7 @@ class SectionDataProvider:
             moved = self.store.rehang_pieces(version, profile_id, old.line, onto,
                                              profile=profile, ids=ids)
             if moved:
-                self.store.rebuild_derived(version, self._chainages())
+                self.rebuild_interpretation(version)
         self.notify_redraw()
         return moved
 
@@ -1875,6 +2878,7 @@ class SectionDataProvider:
         job = self._job(d, profile)
         hit = self._cache.get(d.id)
         if hit is not None and hit[0] == job.key:
+            self._cache.move_to_end(d.id)
             return hit[1]
         result = run_job(job)
         self.take(job, result)
@@ -1904,17 +2908,50 @@ class SectionDataProvider:
                                                           self.store.crs_authid)
         return ReadJob(d.id, d.name or d.id, "" if profile is None else (profile.name or ""),
                        path, d.reader or None, options, key,
-                       _cache_file(self.store, d.id, key))
+                       _cache_file(self.store, d.id, key), d.profile_id or "")
 
-    def unread(self, profile_ids) -> list["ReadJob"]:
+    def radar_reads(self, profile_id: str) -> tuple[Profile | None, list["RadarRead"]]:
+        """The profile and what reading each of its radargrams needs (``RadarRead``), worked
+        out on the main thread for a time slice, which reads them off it one by one and
+        keeps none: the read as the section makes it (the same remembered read), the read
+        held in memory when it is current, and the map from the file's distances to
+        distances along the profile. One that cannot be prepared carries the reason."""
+        profile = self._profile(profile_id)
+        sets = self.store.station_sets(profile_id)
+        datasets = self.store.datasets(profile_id)
+        layout = None
+        out = []
+        for d in datasets:
+            if not is_radar_kind(d.kind):
+                continue
+            try:
+                job = self._job(d, profile)
+                dmap = None
+                if profile is not None and not is_map_dataset(d):
+                    if layout is None:          # only models are read for it, and kept
+                        layout = self._layout_sources(profile, datasets).layout \
+                            if by_stations(d) else ProfileLayout()
+                    dmap = resolve(profile, sets, d, layout).map
+                hit = self._cache.get(d.id)
+                held = hit[1] if hit is not None and hit[0] == job.key else None
+                out.append(RadarRead(d, job, held, dmap, positions=own_positions(
+                    d.reader_options or {}, job.path, d.reader, self.store.crs_authid)))
+            except Exception as exc:            # named in the slice's report
+                out.append(RadarRead(d, None, None, None, self._error_text(d, exc)))
+        return profile, out
+
+    def unread(self, profile_ids, every_channel: bool = False) -> list["ReadJob"]:
         """The reads ``profile_ids``' datasets still need (their current file, options and
         line are not in memory). A dataset that cannot be read is left out: drawing the
-        section reports it."""
+        section reports it. Of an array radar on a profile not open in the section only the
+        channel shown is read (``_unread_channels``), unless ``every_channel`` (a profile
+        about to be opened)."""
         out = []
         for pid in profile_ids:
             profile = self._profile(pid)
+            left = set() if every_channel else self._unread_channels(pid)
             for d in self.store.datasets(pid):
-                if is_fill_kind(d.kind):        # built from the soundings, never read
+                if is_fill_kind(d.kind) or d.id in left:    # a fill: from the soundings
                     continue
                 try:
                     job = self._job(d, profile)
@@ -1932,8 +2969,48 @@ class SectionDataProvider:
         self._failed.add((job.dataset_id, job.key))
 
     def take(self, job: "ReadJob", result: readers.ReaderResult) -> None:
-        """Keep a read made elsewhere (a reading task) as ``job``'s result."""
+        """Keep a read made elsewhere (a reading task) as ``job``'s result; reads used
+        longest ago are let go beyond ``READS_BUDGET`` (``_trim_reads``)."""
         self._cache[job.dataset_id] = (job.key, result)
+        self._cache.move_to_end(job.dataset_id)
+        if job.profile_id:
+            self._read_of[job.dataset_id] = job.profile_id
+        self._trim_reads(keep=job.dataset_id)
+
+    def _trim_reads(self, keep: str | None = None) -> None:
+        """Let go of the reads used longest ago while those of profiles not open in the
+        section take more than ``READS_BUDGET`` together: the read, its placement in its
+        profile and what was worked out from it. The reads of the open profile (and
+        ``keep``, the one just taken) stay. A read let go is read again (from the remembered
+        read) when it is needed."""
+        sizes = {did: _result_bytes(hit[1]) for did, hit in self._cache.items()
+                 if not self._is_open_read(did)}
+        total = sum(sizes.values())
+        if total <= READS_BUDGET:
+            return
+        for did in list(sizes):                 # oldest first
+            if total <= READS_BUDGET:
+                break
+            if did == keep:
+                continue
+            total -= sizes[did]
+            self._let_go_read(did)
+
+    def _is_open_read(self, dataset_id: str) -> bool:
+        open_id = self.active_profile_id
+        return open_id is not None and self._read_of.get(dataset_id) == open_id
+
+    def _let_go_read(self, dataset_id: str) -> None:
+        """Forget ``dataset_id``'s read and what holds its samples: its placement in its
+        profile (placed again when needed), its pseudosection and model guess."""
+        self._cache.pop(dataset_id, None)
+        self._read_of.pop(dataset_id, None)
+        self._guesses.pop(dataset_id, None)
+        for k in [k for k in self._shown_meshes if k[0] == dataset_id]:
+            del self._shown_meshes[k]
+        for built in self._builds.values():
+            if built.placed is not None:
+                built.placed.pop(dataset_id, None)
 
     def _place(self, d: Dataset, dmap: DistanceMap | None,
                profile: Profile | None = None) -> tuple:
@@ -1952,15 +3029,18 @@ class SectionDataProvider:
         return mesh, d.reader_options.get("z_kind") or result.z_kind
 
     def _placed(self, profile: Profile | None, sets: list[StationSet],
-                datasets: list[Dataset]) -> dict:
-        """Every dataset placed in chainage by id: ``_place``'s (mesh, z kind), or a
-        ``_Failed`` with the message of what reading or placing it raised (that layer's
-        error). Resolved once. A soundings fill is not among them (``_fills_of``)."""
-        layout = None if profile is None else self._layout_sources(profile, datasets).layout
+                datasets: list[Dataset], only: list[Dataset] | None = None) -> dict:
+        """Every dataset (of ``only`` when given) placed in chainage by id: ``_place``'s
+        (mesh, z kind), or a ``_Failed`` with the message of what reading or placing it
+        raised (that layer's error). The layout comes from all ``datasets``. A soundings fill
+        is not among them (``_fills_of``)."""
+        layout = None
         out = {}
-        for d in datasets:
+        for d in datasets if only is None else only:
             if is_fill_kind(d.kind):
                 continue
+            if layout is None and profile is not None and not is_map_dataset(d):
+                layout = self._layout_sources(profile, datasets).layout
             try:
                 dmap = None
                 if profile is not None and not is_map_dataset(d):
@@ -2007,9 +3087,11 @@ class SectionDataProvider:
             hit = self._shown_meshes[key] = (base, readings_mesh(base.readings, shown))
         return hit[1]
 
-    def _layer(self, d: Dataset, placed, surface: Surface | None) -> SectionLayer:
-        """``d``'s layer from its ``_placed`` entry (a placed mesh, or ``_Failed``)."""
-        style = self.style(d.id)
+    def _layer(self, d: Dataset, placed, surface: Surface | None,
+               style: LayerStyle | None = None) -> SectionLayer:
+        """``d``'s layer from its ``_placed`` entry (a placed mesh, or ``_Failed``), drawn
+        with its own style, or with ``style`` (a channel of a group: the group's look)."""
+        style = self.style(d.id) if style is None else style
         if isinstance(placed, _Failed):
             return SectionLayer(d, None, style, placed.message, missing_library=placed.missing)
         if placed[1] == TRACES:
@@ -2173,9 +3255,145 @@ class SectionDataProvider:
         built = self._build(profile_id)
         placed = {**self._placed_of(built), **self._fills_of(built)}
         surface = self._surface_of(built)
-        layers = [self._layer(d, placed[d.id], surface)
-                  for d in self.ordered(profile_id, built.datasets)]
+        group, by_id = self._channel_info(profile_id, built.datasets)
+        if group is None or profile_id in self._separate:
+            layers = [self._layer(d, placed[d.id], surface)
+                      for d in self.ordered(profile_id, built.datasets)]
+            return layers, built.sets, surface
+        # the channels of an array: one look, the shown channel's, and only that one drawn.
+        # Its layer is made first, so that a first look (the automatic scale and gain) is
+        # set in its style before the others take it
+        shown = by_id[group.current.dataset_id]
+        made = {shown.id: self._layer(shown, placed[shown.id], surface)}
+        layers = []
+        unread = False
+        for d in self.ordered(profile_id, built.datasets):
+            if d.id not in made and group.index_of(d.id) is not None:
+                style = self._member_style(group, by_id, d)
+                if d.id in placed:
+                    made[d.id] = self._layer(d, placed[d.id], surface, style)
+                else:                           # not read for a profile that is not open
+                    made[d.id] = SectionLayer(d, None, style, None)
+                    unread = True
+            layers.append(made[d.id] if d.id in made
+                          else self._layer(d, placed[d.id], surface))
+        if unread:
+            self._settle_clip(built, group, by_id, made, surface)
+        else:
+            self._share_clip(group, by_id, made)
         return layers, built.sets, surface
+
+    @staticmethod
+    def _share_clip(group: ChannelGroup, datasets: dict, made: dict) -> None:
+        """Give the layers of ``group``'s channels (``made``, by dataset id) their ``Swath``:
+        those that were read, in the group's order, each as it is drawn."""
+        swath, members = _swath_of_layers(group, datasets, made)
+        for la in members if swath is not None else ():
+            la.swath = swath
+
+    def _settle_clip(self, built: _Built, group: ChannelGroup, datasets: dict, made: dict,
+                     surface: Surface | None) -> None:
+        """Give the shown channel's layer (in ``made``) of a profile whose other channels are
+        not read (``_unread_channels``) a settled ``Swath``: the colour limits at its clip
+        percent that the swath of all its channels has (``_share_clip``), worked out once
+        and remembered by what they depend on (``_clip_key``), so that the channels' samples
+        need not be kept."""
+        from .display_render import _values_key
+        la = made[group.current.dataset_id]
+        percent = la.style.clip_percent
+        if percent is None or la.error is not None or la.traces is None:
+            return                              # no clip: the swath is not asked
+        key = self._clip_key(built, group, datasets, surface)
+        hit = self._swath_clips.get((key, percent), _NOT_KNOWN)
+        if hit is _NOT_KNOWN:
+            hit = self._work_out_clip(built, group, datasets, made, surface, percent)
+            self._swath_clips[(key, percent)] = hit
+            while len(self._swath_clips) > 4096:
+                self._swath_clips.popitem(last=False)
+        else:
+            self._swath_clips.move_to_end((key, percent))
+        if hit:
+            la.swath = Swath((), key=(("settled", key), _values_key(la)),
+                             limits={percent: hit})
+
+    def _clipped_at(self, profile_id: str, la: SectionLayer) -> SectionLayer:
+        """``la`` (a plate frame's layer, styled by its look) with a settled swath that also
+        holds the colour limits at the look's clip percent, as the swath of all channels
+        gives them at any percent; any other layer as it is."""
+        swath, percent = la.swath, la.style.clip_percent
+        if swath is None or swath.limits is None or percent is None or \
+                percent in swath.limits or la.traces is None:
+            return la
+        built = self._build(profile_id)
+        group, by_id = self._channel_info(profile_id, built.datasets)
+        if group is None or group.current.dataset_id != la.dataset.id:
+            return la
+        surface = self._surface_of(built)
+        key = self._clip_key(built, group, by_id, surface)
+        hit = self._swath_clips.get((key, percent), _NOT_KNOWN)
+        if hit is _NOT_KNOWN:
+            hit = self._work_out_clip(built, group, by_id, {la.dataset.id: la}, surface,
+                                      percent)
+            self._swath_clips[(key, percent)] = hit
+        if not hit:
+            return la
+        return replace(la, swath=Swath((), key=swath.key, limits={**swath.limits,
+                                                                    percent: hit}))
+
+    def _clip_key(self, built: _Built, group: ChannelGroup, datasets: dict,
+                  surface: Surface | None) -> str:
+        """What the colour limits of a swath depend on besides the clip percent, without
+        reading its channels: the profile's line, station sets and datasets with their files
+        and options (``_inputs_key``), the channels in order with the display options each
+        is drawn with, the surface the channels hang from and the plugin's read format."""
+        looks = []
+        for c in group.channels:
+            if c.dataset_id in datasets:
+                style = self._member_style(group, datasets, datasets[c.dataset_id])
+                looks.append((c.dataset_id, repr(style.gain), repr(style.max_depth)))
+        ground = None if surface is None else (
+            surface.kind, bool(surface.local), _array_key(np.asarray(surface.line[0], float)),
+            _array_key(np.asarray(surface.line[1], float)))
+        text = repr((built.key, group.current.dataset_id, looks, ground, _cache_version()))
+        return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()
+
+    def _work_out_clip(self, built: _Built, group: ChannelGroup, datasets: dict, made: dict,
+                       surface: Surface | None, percent: float) -> tuple | None:
+        """The colour limits at ``percent`` of the swath of ``group``'s channels as
+        ``_share_clip`` makes it: the channels not read are read and placed (held only while
+        the limits are worked out: their reads are let go and their placements never kept),
+        drawn as the section would draw them, and their values sampled as for any swath (``display_render.
+        swath_limits``: of each a bounded selection of its traces). None when fewer than two
+        channels could be read."""
+        from .display_render import swath_limits
+        profile = built.profile
+        held = set(self._cache)
+        layers = dict(made)
+        layout = None
+        try:
+            for c in group.channels:
+                d = datasets.get(c.dataset_id)
+                had = layers.get(c.dataset_id)
+                if d is None or (had is not None and (had.traces is not None
+                                                      or had.error is not None)):
+                    continue                    # drawn already, or failed as drawn
+                try:
+                    dmap = None
+                    if profile is not None and not is_map_dataset(d):
+                        if layout is None:
+                            layout = self._layout_sources(profile, built.datasets).layout
+                        dmap = resolve(profile, built.sets, d, layout).map
+                    placed = self._place(d, dmap, profile)
+                except Exception as exc:        # left out of the swath, as when drawn
+                    placed = _Failed(self._error_text(d, exc))
+                layers[d.id] = self._layer(d, placed, surface,
+                                           self._member_style(group, datasets, d))
+            swath, _members = _swath_of_layers(group, datasets, layers)
+            return None if swath is None else swath_limits(swath, percent)
+        finally:
+            for did in [i for i in self._cache if i not in held]:
+                self._cache.pop(did, None)
+                self._read_of.pop(did, None)
 
     def layers(self, profile_id: str) -> list[SectionLayer]:
         return self._assemble(profile_id)[0]
@@ -2217,17 +3435,19 @@ class SectionDataProvider:
         return profile is not None and self._items(profile).dem is not None
 
     def context(self, profile_id: str, include_hidden: bool = False,
-                defer: bool | None = None) -> ContextItems | None:
+                defer: bool | None = None, ties: bool = True) -> ContextItems | None:
         """Gathered context with the ties, in forward chainage; None for an unknown
         profile. Boreholes hidden in this profile are left out unless ``include_hidden``
-        (the borehole viewer shows them faded). Shares the cached data: read-only."""
+        (the borehole viewer shows them faded). Without ``ties`` the ties are not built
+        (they read the models of every crossing profile). Shares the cached data:
+        read-only."""
         profile = self._profile(profile_id)
         if profile is None:
             return None
         # the part on the profile: a note kept beyond its ends is not drawn
         notes = on_profile([n for n in self.store.field_notes(profile_id) if n.shown],
                            profile.chainage.length) if self.show_field_notes else []
-        items = replace(self._items(profile), ties=self.ties(profile_id, defer),
+        items = replace(self._items(profile), ties=self.ties(profile_id, defer) if ties else [],
                         field_notes=notes)
         if self.note_looks is not None and notes:
             try:
@@ -2291,13 +3511,14 @@ class SectionDataProvider:
                     out.add(profile.id)
         return out
 
-    def drawn_context(self, profile_id: str, include_hidden: bool = False
-                      ) -> ContextItems | None:
+    def drawn_context(self, profile_id: str, include_hidden: bool = False,
+                      ties: bool = True) -> ContextItems | None:
         """``context`` as the section draws it: a local section (``is_local``) leaves out
         the DEM line and the boreholes (``without_heights``), and soundings whose shown fill
         is drawn without their columns are left out (``without_fill_columns``); otherwise
-        unchanged. Used wherever the context is hovered, snapped to, picked or listed."""
-        items = self.context(profile_id, include_hidden)
+        unchanged. Used wherever the context is hovered, snapped to, picked or listed;
+        without ``ties`` by the export, which has no use for them."""
+        items = self.context(profile_id, include_hidden, ties=ties)
         if items is not None and any(p.kind == "sounding" for p in items.points):
             try:
                 items = without_fill_columns(items, self.layers(profile_id))
@@ -2321,7 +3542,12 @@ class SectionDataProvider:
         """Detached plain-data copy for a generator thread. ``reverse`` mirrors chainage
         (s -> length - s) for a profile curve drawn end-to-start. ``look`` (a plate frame's
         ``core.plates.FrameLook``) replaces the panel's look: only its models, with its scale,
-        mode and opacity; its interpretation version; boreholes, notes, context as it says."""
+        mode and opacity; its interpretation version; boreholes, notes, context as it says.
+        The store is asked in one pass (``ProjectStore.reading``)."""
+        with self.store.reading():
+            return self._snapshot(profile_id, reverse, look)
+
+    def _snapshot(self, profile_id: str, reverse: bool, look) -> SectionSnapshot:
         layers, sets, surface = self._assemble(profile_id)
         if look is not None and self.finish_context_fetches is not None:
             profile = self._profile(profile_id)
@@ -2332,7 +3558,8 @@ class SectionDataProvider:
         topo = None if surface is None else surface.line
         local = surface is not None and surface.local
         if look is not None:
-            layers = _layers_for_look(layers, look)
+            layers = [self._clipped_at(profile_id, la)
+                      for la in _layers_for_look(layers, look)]
         electrodes = self.electrodes(profile_id)
         # heights: plain z, unchanged by mirroring; NaN for derived electrodes
         stations, heights = station_marks(sets, electrodes)
@@ -2398,6 +3625,9 @@ class SectionDataProvider:
 
     def _add_interpretation(self, snap: SectionSnapshot, profile_id: str, reverse: bool,
                             version: str | None = None, compare: bool = True) -> None:
+        """``compare``: the panel's snapshot (with its compared version); False for a plate
+        frame's, which draws the models its look names."""
+        panel = compare
         version = version or self.shown_interp_version()
         if version is None:
             return
@@ -2440,6 +3670,13 @@ class SectionDataProvider:
             crossings = [(length - s, marks) for s, marks in crossings]
         snap.interpretation, snap.interp_features = pieces, features
         snap.interp_crossings, snap.interp_compare = crossings, compare
+        snap.interp_channels = self.piece_channels(profile_id, pieces)
+        if snap.interp_channels:
+            shown = self.shown_channel(profile_id)
+            snap.channel_shown = None if shown is None or not panel else shown.dataset_id
+            if not panel and not set(self.channels(profile_id).ids) & {
+                    la.dataset.id for la in snap.layers if la.style.visible}:
+                snap.interp_channels = {}       # a plate without any channel: none is paler
 
     def identify(self, profile_id: str, s: float, z: float) -> list[dict]:
         """Values at forward profile chainage ``s`` (0 at the profile's first vertex) and

@@ -137,6 +137,34 @@ def test_field_reaches_up_to_the_ground_over_a_stepped_mesh_top():
     assert plain.z.max() == pytest.approx(0.0)                      # off by default: mesh only
 
 
+def test_a_model_far_below_the_ground_is_not_filled_up_to_it():
+    """An elevation model whose heights lie far below the ground line (an ERT model at
+    0 .. -3 m, the DEM at 65 m) is drawn as it is: its top cells' values were drawn as
+    stripes up to the DEM."""
+    from groundwork_geophysics.core.gridding import meets_ground
+    mesh = regular_mesh(10, 3, fn=lambda s, z: s, z0=-3.0)          # top at z = 0
+    topo = (np.array([0.0, 10.0]), np.array([65.0, 66.0]))
+    assert not meets_ground(mesh, topo)
+    g = grid_model(mesh, topo, (21, 11), log=False, fill_to_ground=True)
+    assert g.z.max() == pytest.approx(0.0)                          # not raised to the ground
+    assert np.isfinite(g.values).sum() == np.isfinite(
+        grid_model(mesh, None, (21, 11), log=False).values).sum()
+
+
+def test_the_ground_meets_a_model_within_one_top_cell():
+    """The ground meets the model where it passes within the height of a top cell of that
+    cell's top (cells 1 m tall here)."""
+    from groundwork_geophysics.core.gridding import meets_ground
+    mesh = regular_mesh(10, 3, fn=lambda s, z: s, z0=-3.0)          # top at z = 0
+    line = np.array([0.0, 10.0])
+    assert meets_ground(mesh, (line, np.array([0.0, 2.0])))         # rises from the top
+    assert meets_ground(mesh, (line, np.array([0.9, 0.9])))
+    assert meets_ground(mesh, (line, np.array([-0.5, -0.5])))       # just under the top
+    assert meets_ground(mesh, (line, np.array([5.0, -5.0])))        # crosses the top
+    assert not meets_ground(mesh, (line, np.array([1.2, 1.2])))
+    assert not meets_ground(mesh, (line, np.array([-1.5, -1.5])))   # model 1.5 m above it
+
+
 def test_default_threshold_prefers_the_files_cut():
     from groundwork_geophysics.core.gridding import default_threshold
     assert default_threshold([0, 1, 2, 3], cut=1.5) == 1.5

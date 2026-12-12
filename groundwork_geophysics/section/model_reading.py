@@ -60,11 +60,13 @@ class ModelReader(QObject):
     def busy(self) -> bool:
         return bool(self._batches)
 
-    def request(self, profile_ids, done: Callable[[bool], None]) -> bool:
+    def request(self, profile_ids, done: Callable[[bool], None],
+                every_channel: bool = False) -> bool:
         """Read what ``profile_ids`` still need, then call ``done(True)`` (``False``: the
         reading was cancelled). False when there is nothing to read: ``done`` is not
-        called."""
-        wanted = self.provider.unread(profile_ids)
+        called. ``every_channel``: every channel of an array radar too, not only the one
+        shown (a profile about to be opened in the section; ``SectionDataProvider.unread``)."""
+        wanted = self.provider.unread(profile_ids, every_channel=every_channel)
         if not wanted:
             return False
         queued = set().union(*(b.ids for b in self._batches)) if self._batches else set()

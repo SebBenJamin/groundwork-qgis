@@ -30,9 +30,8 @@ def test_delete_message_lists_what_goes():
     from groundwork_geophysics.ui.profile_actions import delete_message
     text = delete_message("P1", {"stations": 24, "datasets": 2, "pieces": 3, "notes": 1})
     assert text.startswith("Delete profile “P1”?")
-    assert "24 station(s)" in text and "2 model link(s)" in text
-    assert "3 interpretation piece(s)" in text
-    assert "1 field note(s)" in text and "data files and layers are not touched" in text
+    assert "24 stations, 2 datasets, 3 interpretation pieces, 1 field note." in text
+    assert "data files and layers are not touched" in text
 
 
 def test_context_menu_on_profile_combo(plugin):
@@ -115,12 +114,41 @@ def test_move_message_says_what_lies_beyond_the_new_line():
                     "3 interpretation pieces, 4 field notes.\n\n"
                     "2 interpretation pieces do not lie along the new line and will be "
                     "deleted; 1 piece reaches past the new line and will be cut to it.\n\n"
-                    "2 field notes lie beyond the new line; they are kept and not shown on "
-                    "this profile.\n\nDelivered interpretation versions keep their old "
+                    "2 field notes lie beyond the new line; they stay in the field notes list "
+                    "and are not drawn on this profile.\n\nDelivered interpretation versions keep their old "
                     "positions.")
     one = move_message("P1", {"pieces": 1, "notes": 1, "notes_beyond": 1})
     assert one == ("Move the line of profile “P1” to the surveyed points? Moved with it: "
                    "1 interpretation piece, 1 field note.\n\n1 field note lies beyond the "
-                   "new line; it is kept and not shown on this profile.\n\nDelivered "
+                   "new line; it stays in the field notes list and is not drawn on this "
+                   "profile.\n\nDelivered "
                    "interpretation versions keep their old positions.")
     assert "placed at" not in text + one and "shortened" not in text + one
+
+
+def test_moved_message_says_what_the_move_did():
+    from groundwork_geophysics.ui.profile_actions import moved_message
+    plain = moved_message("P1", {"stations": 5, "pieces": 3, "notes": 1})
+    assert plain == ("The line of profile “P1” was moved to the surveyed points.\n\n"
+                     "Moved with it: 3 interpretation pieces, 1 field note, 5 stations.")
+    full = moved_message("P1", {"stations": 1, "pieces": 3, "notes": 4, "removed": 2, "cut": 1,
+                                "notes_beyond": 2})
+    assert full.endswith("2 interpretation pieces were deleted; 1 piece was cut to the new "
+                         "line.\n\n2 field notes lie beyond the new line; they stay in the "
+                         "field notes list and are not drawn on this profile.")
+
+
+def test_report_move_shows_a_box_and_keeps_it_in_the_log(qgis_app, monkeypatch):
+    from qgis.core import QgsMessageLog
+    from qgis.PyQt.QtWidgets import QMessageBox
+
+    from groundwork_geophysics.ui import profile_actions
+    shown, logged = [], []
+    monkeypatch.setattr(QMessageBox, "information",
+                        staticmethod(lambda parent, title, text: shown.append(text)))
+    monkeypatch.setattr(QgsMessageLog, "logMessage", staticmethod(
+        lambda message, tag, level: logged.append((tag, message))))
+    profile_actions.report_move(None, "P1", {"stations": 5, "pieces": 3, "notes": 1})
+    assert shown and shown[0].startswith("The line of profile “P1” was moved")
+    assert any(tag == "Groundwork" and "was moved" in text for tag, text in logged)
+

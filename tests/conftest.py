@@ -88,8 +88,8 @@ def models_read_at_once(request, monkeypatch):
     from groundwork_geophysics.section.data import run_job
     from groundwork_geophysics.section.model_reading import ModelReader
 
-    def at_once(self, profile_ids, done):
-        jobs = self.provider.unread(profile_ids)
+    def at_once(self, profile_ids, done, every_channel=False):
+        jobs = self.provider.unread(profile_ids, every_channel=every_channel)
         if not jobs:
             return False
         for job in jobs:
@@ -108,6 +108,16 @@ def models_read_at_once(request, monkeypatch):
             view3d_prepare.run_job3d(job)
         return []
     monkeypatch.setattr(view3d_prepare, "pending_3d", prepared_at_once)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def channels_hint_said(monkeypatch):
+    """The hint how to step through a swath's channels is said once a session: as if it had
+    been said already, so that no test depends on which one opens a swath first (the test of
+    the hint sets it back)."""
+    from groundwork_geophysics.section import dock
+    monkeypatch.setattr(dock, "_CHANNELS_HINT_SHOWN", True)
     yield
 
 

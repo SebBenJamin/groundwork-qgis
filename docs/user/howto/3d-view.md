@@ -34,13 +34,23 @@ to compare looks.
 
 - **Models**: each one's **Show As** sets how it stands (see [How a model stands in
   3D](#how-a-model-stands-in-3d)).
+- **An array radar** whose channels share one row in the section is one row here too, named
+  after the channel shown, then its file and its place (*Channel 4 (LA040001) · 4 of 7 · on
+  the line*). Its section
+  picture is the channel the section shows, and it stands where that channel ran: along the
+  channel's own positions, or beside the profile line by its distance, as the pieces drawn
+  on that channel do. Step to another channel in the section and the picture follows a
+  moment later. With **Show Channels as Separate Layers** ticked in the section, every
+  channel has a row of its own here.
 - **Boreholes**: the boreholes the profile's section shows (not the ones hidden there), as
   round columns from the collar down, each interval in its colour from the section, with the
   name above.
 - With anything of a profile ticked, its **ground line** (the section's ground surface, in
   black) and its **name** show too.
-- A profile without real heights (a local section) is greyed out: give it a
-  [reference height](reference-height.md) first.
+- A profile without real heights (a local section) is greyed out, and a line under the
+  list counts them: *14 profiles have no heights, so they cannot stand in 3D: choose an
+  elevation model in Groundwork › Context Layers…, or set Reference Height… in the section
+  panel.*
 - **Sizes**: **Borehole column width** and **Station sphere size**, diameters in metres.
   **Auto** sizes them from the distance between the stations.
 
@@ -104,6 +114,13 @@ picture, stacked as the section stacks them, in the group **Section pictures in 
 **Section pictures show the interpretation** ticked, the picture shows the interpretation too,
 as the panel draws it. A picture is opaque, on the panel's background colour, and is drawn
 again when you change the model's display or the interpretation.
+
+All section pictures of a 3D view share one amount of memory: up to 8 are drawn in full
+detail, and the more profiles you tick beyond that, the coarser each picture is drawn; a line
+under the list in **Show in 3D…** says when that is so. A radargram's picture is never finer
+than its traces and samples, so nothing of it is lost. The swaths of an
+[array radar](array-radar.md) lie side by side, about a swath's width apart: shown all at
+once they are drawn coarser and hide each other, so tick a few to look at.
 
 Two models of one profile shown as cells stand a little apart, in the section's order, so they
 never flicker in one plane.

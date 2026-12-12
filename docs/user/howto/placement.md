@@ -32,8 +32,9 @@ When the line moves:
 - frozen interpretation versions keep their stored positions;
 - the models keep their place on the map;
 - interpretation past an end of the old line (drawn over a model's padding) keeps its distance beyond that end of the new one;
-- where the new line is shorter or runs elsewhere, the confirmation says first what happens, e.g. "1 interpretation piece does not lie along the new line and will be deleted; 2 pieces reach past the new line and will be cut to it." and "1 field note lies beyond the new line; it is kept and not shown on this profile." **Cancel** changes nothing; frozen versions are not cut;
-- a reference height beyond the new line moves to its end, and the interpretation stays where it is.
+- where the new line is shorter or runs elsewhere, the confirmation says first what happens, e.g. "1 interpretation piece does not lie along the new line and will be deleted; 2 pieces reach past the new line and will be cut to it." and "1 field note lies beyond the new line; it stays in the field notes list and is not drawn on this profile." **Cancel** changes nothing; frozen versions are not cut;
+- a reference height beyond the new line moves to its end, and the interpretation stays where it is;
+- after the move a box says what it did: what moved with the line, which pieces were cut or deleted, and which notes now lie beyond it. The same text is kept in the QGIS log (**View › Panels › Log Messages**, tab Groundwork).
 
 On a line moved along the same direction (shortened, extended, reversed), a note comes back to its place when the line reaches it again; on a turned or bent line it goes with the line like everything else and may not return exactly.
 

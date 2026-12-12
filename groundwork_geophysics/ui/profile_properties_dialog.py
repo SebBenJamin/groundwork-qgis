@@ -308,17 +308,20 @@ class ProfilePropertiesDialog(QDialog):
         old = self.store.profile(self.profile_id)
         positions = self.placement.placement().positions if self.set_positions.isChecked() else None
         move = positions is not None and self.move_line.isChecked()
-        made, line = None, old.xy
+        made, line, beyond, done = None, old.xy, 0, None
         if positions is not None:
             if move:
                 line = profile_from_positions(name, self.store.crs_authid, positions)[0].xy
             target = Profile(old.id, name, line, old.crs_authid, dict(old.metadata))
             made = self._new_set(target, positions)
             if move:
+                from .time_slice_layers import slices_outdated
                 counts = self.store.profile_contents(old.id)
                 counts.update(self.store.line_cut_counts(old.id, line))
+                counts["slices"] = slices_outdated(self.store, self.project, old.id)
                 if not profile_actions.confirm_move(self, old.name, counts):
                     return False
+                beyond = counts.get("notes_beyond", 0)
             elif made.warnings and not profile_actions.confirm_off_line(self, made.warnings):
                 return False
         metadata = dict(old.metadata)
@@ -327,8 +330,8 @@ class ProfilePropertiesDialog(QDialog):
         else:
             metadata["electrode_spacing"] = float(spacing)
         if move:
-            self.store.move_profile_line(self.profile_id, line, made, metadata, name,
-                                         local_line=self.provider.unshifted_local_line)
+            done = self.store.move_profile_line(self.profile_id, line, made, metadata, name,
+                                                local_line=self.provider.unshifted_local_line)
         elif made is not None or metadata != old.metadata or name != old.name:
             kept = self.store.profile(self.profile_id)
             kept.name, kept.metadata = name, metadata
@@ -340,6 +343,13 @@ class ProfilePropertiesDialog(QDialog):
             after_save(None, *steps)
         except NotRefreshed as exc:
             self._warn(str(exc))
+        if done is not None:                    # a change of the line is always reported
+            placed = done.get("stations", 0) + len(made.numbers)    # the new set's too
+            from .time_slice_layers import slices_outdated
+            profile_actions.report_move(self, name, {
+                **done, "stations": placed, "notes_beyond": beyond,
+                "channels": getattr(self, "remeasured", 0),
+                "slices": slices_outdated(self.store, self.project, self.profile_id)})
         return True
 
     def _after_move(self) -> None:
@@ -347,13 +357,15 @@ class ProfilePropertiesDialog(QDialog):
         steps (they predate the move) follow."""
         from .field_notes_dialog import after_change
         store = self.store
+        # a radar channel with positions of its own stays where it was recorded: how far
+        # it runs beside the new line is measured again, so that its row says the truth
+        self.remeasured = self.provider.remeasure_channels(self.profile_id)
         if self.dock is not None:
             self.dock.interp.undo.clear()
         if self.dock is not None and store.has_interpretation():
             self.dock.interp.changed()                # rebuilds the current version's layers
         elif store.has_interpretation():
-            store.rebuild_derived(store.current_version().id,
-                                  {p.id: p.chainage for p in store.profiles()})
+            self.provider.rebuild_interpretation()
         if store.has_field_notes():
             after_change(store, None, self.project)   # rebuilds the notes' map geometry
 

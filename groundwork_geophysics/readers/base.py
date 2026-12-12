@@ -10,6 +10,10 @@ from ..core.section_mesh import SectionMesh
 from ..core.trace_section import TraceSection
 
 Z_KINDS = ("elevation", "depth", "local", "unknown")
+#: reader options that name a file read along with the data file (by its name when it lies
+#: beside it, else by its path): a model response, a coordinate file, a header file, R2's
+#: electrode positions. Package Project packs them and the remembered reads follow them.
+FILE_OPTIONS = ("response", "positions_file", "header_file", "electrodes")
 
 
 @dataclass
@@ -42,6 +46,13 @@ class Reader:
     def read(self, path: Path, **options) -> ReaderResult:
         """Read the file. Raises ValueError with a readable message for unusable content."""
         raise NotImplementedError
+
+    def companions(self, path: Path, options: dict) -> list[Path]:
+        """The files beside ``path`` that reading it with ``options`` reads by a rule of
+        its own (not named in an option, see ``FILE_OPTIONS``), those that are there.
+        Package Project puts them beside the data file under the names the rule looks for:
+        a reader that reads such a file must name it here."""
+        return []
 
     def default_name(self, path: Path) -> str:
         """The name a dataset read from ``path`` gets unless the user types one: the file's

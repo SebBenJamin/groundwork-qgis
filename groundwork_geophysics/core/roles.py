@@ -37,7 +37,9 @@ _ELEVATION = _HEADER_NAMES["z"] - {"z"}     # a bare z says nothing about its me
 VERTICAL_KINDS = (("Elevation", "elevation"), ("Depth below surface", "depth"),
                   ("Local height", "local"))
 QUANTITIES = (("Resistivity (ohm.m)", "resistivity", "ohm.m"),
-              ("P-wave velocity (m/s)", "p_velocity", "m/s"), ("Other", "", ""))
+              ("P-wave velocity (m/s)", "p_velocity", "m/s"),
+              ("Chargeability (mV/V)", "chargeability", "mV/V"),
+              ("Phase (mrad)", "phase", "mrad"), ("Other", "", ""))
 POSITIONS = ("distance", "map")
 WGS84 = "EPSG:4326"
 

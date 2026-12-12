@@ -145,6 +145,16 @@ def test_smooth_field_fills_up_to_a_higher_ground(qgis_app):
     assert (_rgb(img, _x(60.5), _y(0.8)) == 255).all()                          # above ground
 
 
+def test_no_field_above_a_model_far_below_the_ground(qgis_app):
+    """An ERT model stored with heights 0 .. -3 m under a DEM at 65 m: the field stays in
+    the model (it was drawn as stripes of the top cells' colours up to the DEM)."""
+    res = _results(_layer("smooth"), topo=(np.array([0.0, 200.0]), np.array([65.0, 66.0])))
+    img = _img(res)
+    assert np.abs(_rgb(img, _x(60.5), _y(-1.5)) - _expected(60.5)).max() <= 12
+    for z in (0.2, 0.5, 0.9):
+        assert (_rgb(img, _x(60.5), _y(z)) == 255).all(), z         # nothing above its top
+
+
 def test_cells_are_grouped_by_colour_once_per_look(qgis_app, monkeypatch):
     # every pan or zoom builds the drawing again: a 2-million-cell model took 1.3 s each time
     from groundwork_geophysics.section import data, display_render
@@ -205,3 +215,44 @@ def test_a_blanked_top_is_not_filled_up_to_the_ground(qgis_app):
     img = _img(res)
     assert (_rgb(img, _x(60.5), _y(-0.3)) == 255).all()             # low coverage: blank
     assert (_rgb(img, _x(60.5), _y(0.3)) == 255).all()              # and nothing above it
+
+
+def test_the_model_being_gridded_is_named_while_it_is_made(qgis_app, monkeypatch):
+    from groundwork_geophysics.section import display_render
+    seen = []
+    real = display_render.grid_model
+
+    def watched(*args, **kwargs):
+        seen.append(display_render.gridding_now())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(display_render, "grid_model", watched)
+    display_render._cache.clear()
+    assert display_render.gridding_now() is None
+    _results(_layer("smooth"))
+    assert seen == ["M"] and display_render.gridding_now() is None
+    _results(_layer("smooth"))                      # remembered: nothing is made again
+    assert seen == ["M"]
+
+
+def test_the_panel_says_which_model_is_being_interpolated(qgis_app, store_with_model,
+                                                          make_dock, monkeypatch):
+    from groundwork_geophysics.section import display_render
+    from groundwork_geophysics.section.dock import INTERPOLATING
+    st, p, _src = store_with_model
+    dock = make_dock(st)
+    now = ["Fill A"]
+    monkeypatch.setattr(display_render, "gridding_now", lambda: now[0])
+    monkeypatch.setattr(dock.fit, "is_busy", lambda: True)
+    dock._say_working()
+    assert dock.readout.text() == INTERPOLATING.format(name="Fill A")
+    now[0] = None
+    dock._say_working()                             # made: the line goes
+    assert dock.readout.text() == ""
+    now[0] = "Fill A"
+    dock._say_working()
+    dock.readout.setText("s 12.0 m")                # the user's readout is never wiped
+    monkeypatch.setattr(dock.fit, "is_busy", lambda: False)
+    dock._say_working()
+    assert dock.readout.text() == "s 12.0 m"
+

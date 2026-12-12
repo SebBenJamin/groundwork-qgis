@@ -5,9 +5,9 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from qgis.PyQt.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
-                                 QLineEdit, QPushButton, QRadioButton, QSpinBox, QVBoxLayout,
-                                 QWidget)
+from qgis.PyQt.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayout,
+                                 QHBoxLayout, QLabel, QLineEdit, QPushButton, QRadioButton,
+                                 QSpinBox, QVBoxLayout, QWidget)
 
 from ..core.numbers import fmt, fmt_trim, parse
 
@@ -16,6 +16,9 @@ INTRO = ("Type the height of one point on the profile. The section, its models a
          "interpretation drawn on it move to real elevations through that point.")
 #: where derived electrode positions come from, said next to the number
 SOURCES = {"readings": "from the data file", "spacing": "from the typed spacing"}
+ALSO_TEXT = "Also give it to the {n} other {profiles} without heights"
+ALSO_TIP = ("The same height at the same distance along each of them, in one step that Undo "
+            "takes back; a profile with a reference height of its own keeps it")
 
 
 class ReferenceHeightDialog(QDialog):
@@ -24,11 +27,19 @@ class ReferenceHeightDialog(QDialog):
     are not offered (a guess is never stored). ``current`` is the stored
     ``{"s": chainage, "z": height}`` or None; with one, a "Remove" button clears it."""
 
-    def __init__(self, electrodes, length: float, current: dict | None, parent=None):
+    def __init__(self, electrodes, length: float, current: dict | None, parent=None,
+                 others: int = 0):
         super().__init__(parent)
         self.setWindowTitle(TITLE)
         self.length = max(float(length), 0.0)
         self.removed = False
+        #: the other profiles without heights get the same reference (one undo step): offered
+        #: when there are some, never ticked by itself
+        self.also = QCheckBox(ALSO_TEXT.format(n=others, profiles="profile" if others == 1
+                                               else "profiles"))
+        self.also.setObjectName("also_others")
+        self.also.setToolTip(ALSO_TIP)
+        self.also.setVisible(others > 0)
         if electrodes is not None and (electrodes.kind == "guessed"
                                        or not len(electrodes.numbers)):
             electrodes = None
@@ -97,6 +108,7 @@ class ReferenceHeightDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(intro)
         layout.addLayout(form)
+        layout.addWidget(self.also)
         layout.addWidget(self.message)
         layout.addStretch(1)
         bottom = QHBoxLayout()
@@ -172,13 +184,18 @@ class ReferenceHeightDialog(QDialog):
         self.accept()
 
 
-def ask_reference_height(parent, electrodes, length: float, current: dict | None
-                         ) -> tuple[float, float] | None | bool:
-    """(chainage, height) to store, ``None`` when cancelled, ``False`` for "Remove"."""
-    dlg = ReferenceHeightDialog(electrodes, length, current, parent)
+def ask_reference_height(parent, electrodes, length: float, current: dict | None,
+                         others: int = 0) -> tuple | None | bool:
+    """(chainage, height) to store, ``None`` when cancelled, ``False`` for "Remove". With
+    ``others`` (the other profiles without heights) the dialog offers to give them the same,
+    and the answer is (chainage, height, whether that was ticked)."""
+    dlg = ReferenceHeightDialog(electrodes, length, current, parent, others)
     try:
         if not dlg.exec():
             return None
-        return False if dlg.removed else dlg.value()
+        if dlg.removed:
+            return False
+        value = dlg.value()
+        return value if not others or value is None else (*value, dlg.also.isChecked())
     finally:
         dlg.deleteLater()

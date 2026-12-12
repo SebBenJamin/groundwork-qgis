@@ -236,6 +236,32 @@ def test_gpr_pictures_credit_the_data():
     assert "10.1594/PANGAEA.922902" in script and "downloaded" in script
 
 
+ARRAY_PAGE = REPO / "docs" / "user" / "howto" / "array-radar.md"
+ARRAY_CREDIT = "Data: Santoro et al. 2026, Archaeological"
+#: picture -> its page: the Time Slices dialog is on the radar page its Help button opens
+ARRAY_PICTURES = {"array-section.jpg": ARRAY_PAGE, "array-add-data.png": ARRAY_PAGE,
+                  "array-map.jpg": ARRAY_PAGE, "array-channels.jpg": ARRAY_PAGE,
+                  "array-dataset-info.png": ARRAY_PAGE, "array-apply.png": ARRAY_PAGE,
+                  "array-time-slices.png": GPR_PAGE}
+
+
+def test_array_pictures_are_shown_small_and_credit_the_data():
+    """The pictures of scripts/render_array_pictures.py: each is on its page, small, with the
+    survey's credit right after it; the script names the data's source and holds no folder
+    of the user's computer."""
+    for name, page in ARRAY_PICTURES.items():
+        text = page.read_text(encoding="utf-8")
+        link = f"](../../images/howto/{name})"
+        assert link in text, name
+        picture = REPO / "docs" / "images" / "howto" / name
+        assert picture.is_file() and picture.stat().st_size < 400_000, name
+        after = text[text.index(link):].split("\n## ")[0]
+        assert ARRAY_CREDIT in after, name
+    script = (REPO / "scripts" / "render_array_pictures.py").read_text(encoding="utf-8")
+    assert "10.1002/arp.70066" in script and "zenodo.20817026" in script
+    assert "Users" not in script
+
+
 def test_reflection_pictures_credit_swisstopo():
     """Each picture that shows the demo's data has the swisstopo credit right after it (its
     legend table may come between)."""

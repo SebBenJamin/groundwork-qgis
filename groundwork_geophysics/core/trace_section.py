@@ -520,17 +520,63 @@ def shown_down_to(placed: PlacedTraces, max_depth) -> PlacedTraces:
                    depths=depths[:k])
 
 
+#: samples in a row below the threshold that count as quiet before an arrival
+_QUIET_SAMPLES = 5
+
+
+#: samples in a row at one level (within ``_CLIPPED_SPREAD`` of the strongest sample) that
+#: count as clipped when the level is left by a jump of ``_CLIPPED_EDGE`` of the strongest
+#: sample within two samples: no wavelet's peak is that flat and that sharp
+_CLIPPED_SAMPLES = 8
+_CLIPPED_SPREAD = 0.03
+_CLIPPED_EDGE = 0.5
+#: samples at most between two clipped stretches that follow each other
+_CLIPPED_GAP = 3
+
+
 def first_arrival(section: TraceSection, sample_limit: int = 2000, skip: int = 0) -> float:
     """An estimate of time zero (s; m for a depth section) from the mean trace of at most
-    ``sample_limit`` traces taken with a regular stride: the first sample where the absolute
-    mean trace, after removing its median, exceeds 5 % of its maximum; ``section.first`` when
-    no sample does. The first ``skip`` samples of every trace (not data) are left out."""
+    ``sample_limit`` traces taken with a regular stride (its median removed). An arrival is a
+    run of samples above 5 % of the strongest absolute sample; it begins at the first of them
+    after the last quiet stretch (``_QUIET_SAMPLES`` samples below 5 %) before a given sample,
+    and at the first sample above 5 % of all when no quiet stretch lies before it. Time zero
+    is where the earlier of two arrivals begins: the one that holds the strongest sample, and
+    the one that holds (or follows) the steepest change from one sample to the next.
+    ``section.first`` when no sample is above 5 %. The first ``skip`` samples of every trace
+    (not data) are left out.
+
+    Going back from the arrival, and not forward from the start, keeps a short disturbance in
+    a recorder's first samples from being taken for the direct wave (raw files of an array
+    radar start with a few such samples, then lie quiet until the wave arrives). The steepest
+    change keeps a slow drift from being taken for it: the direct wave is a short wavelet, so
+    it holds the steepest change even where a drift that grows down the trace holds the
+    strongest sample (raw files of a single-channel radar can drift so), and a quiet zero
+    crossing of the drift is not where the arrival begins.
+
+    Where the strongest sample lies on a clipped stretch (``measured_arrival``), the arrival
+    is where the traces leave the level they are stuck at before it."""
+    return measured_arrival(section, sample_limit, skip)[0]
+
+
+def measured_arrival(section: TraceSection, sample_limit: int = 2000,
+                     skip: int = 0) -> tuple[float, bool]:
+    """(``first_arrival``'s estimate, whether it is a measurement): True when the (earlier)
+    arrival begins after a quiet stretch, False when no quiet stretch lies before it (ringing
+    from the first sample on; the estimate is then only the first sample above 5 %) and when
+    no sample qualifies.
+
+    A processed file can hold its samples before the start time clipped: the mean trace then
+    sits flat at the clipping level (``_CLIPPED_SAMPLES`` samples within ``_CLIPPED_SPREAD``
+    of the strongest sample, left by a jump), one stretch for each half of the direct wave and for the level
+    the recorder rests at before it. There the arrival is the first sample after the
+    earliest of the clipped stretches that follow each other up to the strongest sample:
+    where the traces leave the level they are stuck at."""
     skip = min(section.n_samples, max(0, int(skip)))
     a = section.amplitudes[::max(1, math.ceil(section.n_traces / max(1, int(sample_limit))))]
     a = a[:, skip:]
     ns = a.shape[1]
     if ns == 0:
-        return section.first
+        return section.first, False
     total, count = np.zeros(ns), np.zeros(ns)
     for r0, r1 in _row_blocks(a.shape[0], ns):
         b = a[r0:r1].astype(np.float64)
@@ -539,13 +585,75 @@ def first_arrival(section: TraceSection, sample_limit: int = 2000, skip: int = 0
         count += ok.sum(axis=0)
     ok = count > 0
     if not ok.any():
-        return section.first
+        return section.first, False
     mean = np.divide(total, count, out=np.zeros(ns), where=ok)
-    m = np.where(ok, np.abs(mean - np.median(mean[ok])), 0.0)
+    centred = np.where(ok, mean - np.median(mean[ok]), 0.0)
+    m = np.abs(centred)
     top = float(m.max())
     if not top > 0:
-        return section.first
-    return float(section.first + (skip + int(np.argmax(m > 0.05 * top))) * section.step)
+        return section.first, False
+    loud = m > 0.05 * top
+    start, found = _arrival_start(loud, int(np.argmax(m)))
+    if ns > 1:                                   # the arrival that holds the steepest change
+        steepest = int(np.argmax(np.abs(np.diff(centred))))
+        after = np.flatnonzero(loud[steepest:])
+        if after.size:
+            steep = _arrival_start(loud, steepest + int(after[0]))
+            if steep[0] < start:
+                start, found = steep
+    left = _clipped_end(centred, top)
+    if left is not None:
+        start, found = left, True
+    return float(section.first + (skip + start) * section.step), found
+
+
+def _arrival_start(loud: np.ndarray, anchor: int) -> tuple[int, bool]:
+    """(where the arrival that holds the loud sample ``anchor`` begins, whether a quiet
+    stretch lies before it): the first loud sample after the last ``_QUIET_SAMPLES`` samples
+    in a row that are not loud before ``anchor``; without such a stretch the first loud
+    sample of all, and False."""
+    quiet = 0
+    for i in range(anchor, -1, -1):
+        quiet = 0 if loud[i] else quiet + 1
+        if quiet >= _QUIET_SAMPLES:
+            return i + quiet, True
+    return int(np.argmax(loud)), False
+
+
+def _clipped_end(centred: np.ndarray, top: float) -> int | None:
+    """The first sample after the earliest clipped stretch of the mean trace ``centred``
+    (its strongest sample ``top``) among those that follow each other up to the strongest
+    sample; None when the strongest sample does not lie on a clipped stretch, or the
+    stretch runs to the last sample."""
+    centred = np.asarray(centred, dtype=np.float64)
+    def stretch(i: int) -> tuple[int, int]:      # the samples at the level of sample i
+        lo = hi = i
+        while lo > 0 and abs(centred[lo - 1] - centred[i]) <= _CLIPPED_SPREAD * top:
+            lo -= 1
+        while hi < centred.size - 1 and \
+                abs(centred[hi + 1] - centred[i]) <= _CLIPPED_SPREAD * top:
+            hi += 1
+        return lo, hi
+
+    def clipped(lo: int, hi: int) -> bool:       # long, and left by a jump
+        after = centred[hi + 1:hi + 3]
+        return hi - lo + 1 >= _CLIPPED_SAMPLES and after.size > 0 and \
+            float(np.abs(after - centred[hi]).max()) >= _CLIPPED_EDGE * top
+    lo, hi = stretch(int(np.argmax(np.abs(centred))))
+    if not clipped(lo, hi):
+        return None
+    while True:
+        before = None
+        for i in range(lo - 1, max(-1, lo - 2 - _CLIPPED_GAP), -1):
+            if abs(centred[i]) >= 0.5 * top:
+                b_lo, b_hi = stretch(i)
+                if clipped(b_lo, b_hi):
+                    before = (b_lo, b_hi)
+                break
+        if before is None:
+            break
+        lo, hi = before
+    return hi + 1 if hi + 1 < centred.size else None
 
 
 #: AGC and trace balance divide by at least this share of the section's RMS: a muted or dead
@@ -964,6 +1072,36 @@ def limit_sample(values, skip: int = 0) -> np.ndarray:
     """The values ``color_limits`` looks at (a regular subsample of at most ``SAMPLE_LIMIT``,
     as a small array of its own), without the first ``skip`` samples of every trace."""
     return np.array(_sample(_data_part(np.asarray(values), skip)))
+
+
+#: about this many values in all are gained for the colour limits several sections share
+POOL_VALUES = 1 << 19
+#: and at least this many of each section, however many sections share them
+POOL_LEAST = 1 << 14
+
+
+def pooled_sample(parts, limit: int = POOL_VALUES) -> np.ndarray:
+    """The values the colour limits shared by several sections are worked out from (the
+    channels of one swath of an array radar): one float32 array holding a sample
+    (``limit_sample``) of every section's values as shown. ``parts``: one
+    ``(section, gain, time_zero, skip)`` per section, as ``display_values`` takes them.
+
+    Of each section a part of the traces is gained (``limit_traces``), so that all of them
+    together cost about as much as ``limit`` values, however many they are (never less than
+    ``POOL_LEAST`` values of one). The sections count alike (a short one with all it has):
+    their samples are put together in the order given and thinned regularly to
+    ``SAMPLE_LIMIT``."""
+    parts = list(parts)
+    if not parts:
+        return np.zeros(0, np.float32)
+    each = max(POOL_LEAST, int(limit) // len(parts))
+    samples = []
+    for section, gain, time_zero, skip in parts:
+        part = limit_traces(section, gain, each)
+        shown = display_values(part, gain, time_zero=time_zero, skip=skip)
+        samples.append(np.asarray(limit_sample(shown, skip), np.float32))
+        del shown
+    return np.array(_sample(np.concatenate(samples)))
 
 
 def color_limits(values, percent: float, skip: int = 0) -> tuple[float, float]:

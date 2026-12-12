@@ -168,7 +168,8 @@ class WorkbenchProfileResults(QgsAbstractProfileResults):
                 from .interp_render import draw_interpretation
                 _guarded("interpretation", painter, draw_interpretation, rc, wt,
                          self.snapshot.interpretation, self.snapshot.interp_features,
-                         self.snapshot.interp_symbols, self.snapshot.interp_compare)
+                         self.snapshot.interp_symbols, self.snapshot.interp_compare,
+                         self.snapshot.pale_pieces())
             if self.snapshot.interp_crossings:
                 from .interp_render import draw_crossing_marks
                 _guarded("crossing interpretation", painter, draw_crossing_marks, rc, wt,
@@ -533,10 +534,8 @@ class WorkbenchProfileSource(QgsAbstractProfileSource):
         snapshot = None
         try:
             xy = self._curve_xy(request)
-            match = None if xy is None else self.provider.match_curve(xy, CURVE_TOLERANCE)
-            if match is not None:
-                profile, reverse = match
-                snapshot = self.provider.snapshot(profile.id, reverse=reverse)
+            if xy is not None:              # after a step through channels: the last one
+                snapshot = self.provider.snapshot_for(xy, CURVE_TOLERANCE)
         except Exception as exc:              # never raise into QGIS' C++ caller
             _log_failure("profile lookup", exc)
             snapshot = None

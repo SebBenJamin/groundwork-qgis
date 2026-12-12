@@ -6,7 +6,13 @@ A reflection section also shows its traces and samples and how it is hung (the v
 rows of "SEG-Y Section": samples in time or depth, sample step, velocity, where time zero
 lies and its height), which can be changed here; how its traces are placed cannot. A
 radargram shows the vertical rows of "Radargram" (velocity or dielectric constant, time zero,
-where time zero lies and its height). When the change moves the section and the profile has
+where time zero lies and its height). Beside its time zero a list says where the value comes
+from (the file, the measured first arrival, or the user) and switches between the first two;
+for a channel of an array swath the choice can be taken for every channel at once, each
+with its own value, and one line says where the file's value and the first arrival differ.
+Below its rows one line names the display steps its
+picture is shown with (``section.layer_list.display_steps``), since they change the picture
+only and never the file's traces. When the change moves the section and the profile has
 drawings in the shown interpretation version, the user is asked first (the drawings stay at
 their heights)."""
 from __future__ import annotations
@@ -17,7 +23,8 @@ from qgis.PyQt.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QGroupB
                                  QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
                                  QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
-from ..core.dataset_info import INFO_FIELDS, dataset_info, fill_lines, traces_text, with_info
+from ..core.dataset_info import (INFO_FIELDS, dataset_info, fill_lines, rms_text, traces_text,
+                                 with_info)
 from ..core.dataset_types import is_fill_kind, is_radar_kind, is_trace_kind
 
 LABELS = {"method": "Method", "array": "Array", "spacing": "Electrode / geophone spacing",
@@ -39,14 +46,25 @@ READ_KEYS = ("domain", "sample_step")
 MOVE_TEXT = ("The section will move. Drawings on this profile stay at their heights and may no "
              "longer sit on their reflectors. Apply the change?")
 TEXT_TIP = "The 40 lines of text at the start of the file"
+#: said after OK when the time zero of a whole swath was taken from one source
+SWATH_ZERO = {"file": "Time zero of {done} channels of this swath is now the value each "
+                      "channel's file states.",
+              "first_arrival": "Time zero of {done} channels of this swath is now each "
+                               "channel's own first arrival."}
+SWATH_LEFT = {"file": " {n} left as before: the file states no time zero.",
+              "first_arrival": " {n} left as before: the first arrival could not be "
+                               "measured."}
 NO_TEXT_TIP = "The text header of {name} cannot be shown: {why}"
 
 
 def _detected(d) -> str:
     p = d.provenance or {}
     parts = [f"File: {d.source_path}"] if d.source_path else []
-    for key, label in (("rms_percent", "RMS {:.1f} %"), ("chi2", "χ² {:.2f}"),
-                       ("n_readings", "{} readings")):
+    if rms_text(p):
+        parts.append(rms_text(p))
+    if isinstance(p.get("note"), str) and p["note"]:
+        parts.append(p["note"])                     # what the reader worked out itself
+    for key, label in (("chi2", "χ² {:.2f}"), ("n_readings", "{} readings")):
         value = p.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             parts.append(label.format(value))
@@ -84,6 +102,26 @@ def _hanging(options: dict) -> tuple:
             o.get("replacement_velocity") if zero == "datum_ground" else None,
             o.get("time_zero"),
             float(o.get("ground_smoothing") or 0.0) if zero != "datum" else None)
+
+
+def _time_zero_of(d) -> float:
+    """The time zero (s) ``d`` hangs at: the stored one, else the one its file stated, else
+    0 (as ``section.data`` takes it)."""
+    value = (d.reader_options or {}).get("time_zero")
+    if value is None:
+        value = (d.provenance or {}).get("time_zero_file")
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _beside(options: dict) -> float:
+    """How far the antenna ran beside the profile line (m, ``lateral_offset``; 0 without)."""
+    try:
+        return float((options or {}).get("lateral_offset") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _stored_info(d):
@@ -127,7 +165,18 @@ class DatasetInfoDialog(QDialog):
                             if d.id == dataset_id)
         #: True after OK saved new vertical settings (the section moved or is read again)
         self.moved = False
+        #: the radargram's distance beside the line was changed (OK): what was drawn on this
+        #: channel follows on the map
+        self.beside_changed = False
+        #: OK gave the radargram another time zero (time slices made before are old)
+        self.time_zero_changed = False
+        #: what OK did to the time zero of the other channels of the swath, in a sentence
+        #: ("" when that was not asked for)
+        self.swath_report = ""
         self.segy_box = self.radar_box = self.traces_label = self.text_button = None
+        #: a trace section's display steps in words; None for a model, without the section's
+        #: provider and before the section was drawn (it has no look yet)
+        self.display_label = None
         self._text = ""
         self._time_zero_shown = None                # a radargram's time zero when not stored
         self.setWindowTitle(f"Dataset info – {self.dataset.name or self.dataset.id}")
@@ -177,8 +226,8 @@ class DatasetInfoDialog(QDialog):
         self._check()
 
     # -- a reflection section ------------------------------------------------------------------
-    def _path(self) -> str:
-        d = self.dataset
+    def _path(self, d=None) -> str:
+        d = self.dataset if d is None else d
         if self.provider is not None:
             return self.provider.source_path(d)
         if os.path.isabs(d.source_path):
@@ -218,10 +267,8 @@ class DatasetInfoDialog(QDialog):
         info, path = None, self._path()
         if os.path.isfile(path):
             try:
-                if self.dataset.reader == "pulseekko":
-                    from ..readers.pulseekko import inspect
-                else:
-                    from ..readers.gssi_dzt import inspect
+                from ..readers.radar_info import module_of
+                inspect = module_of(self.dataset.reader).inspect
                 info = inspect(path)
             except (OSError, ValueError):
                 info = None
@@ -235,8 +282,64 @@ class DatasetInfoDialog(QDialog):
             options["time_zero"] = self._time_zero_shown
         options.setdefault("ground_smoothing", 0.0)     # added before smoothing: off
         box.set_options(options)
+        self._measure(box, path, info)
+        group = self.provider.channels(self.dataset.profile_id) \
+            if self.provider is not None else None
+        index = None if group is None else group.index_of(self.dataset.id)
+        if index is not None:
+            box.set_channels(len(group.channels))
+            # which channel this is, in the words of its row: "Channel 6 of 7 · 0.24 m left
+            # of the line"
+            from dataclasses import replace
+
+            from ..section.layer_list import channel_position_text, channel_title
+            text = channel_position_text(replace(group, shown=index))
+            if not text.startswith("Channel"):
+                text = f"Channel {text}"
+            self.channel_label = QLabel(text if text.endswith("on the line")
+                                        else f"{text} of the line")
+            self.channel_label.setObjectName("channel_label")
+            box_layout.addWidget(self.channel_label)
+            self.setWindowTitle("Dataset info – " + channel_title(
+                group, self.dataset.id, self.dataset.name or self.dataset.id))
+        # a channel placed by its own coordinates: its distance beside the line is measured
+        # from them (as Add Data shows it), not typed
+        if options.get("position") in ("table", "gps"):
+            box.set_offset_measured(True)
         box.changed.connect(self._check)
         box_layout.addWidget(box)
+
+    def _measure(self, box, path: str, info) -> None:
+        """The radargram's first arrival, measured in its file, for the choice beside time
+        zero and the line that says where it differs from the file's value."""
+        from .radar_box import NOT_CLEAR, NOT_READABLE, measured_first_arrival
+        if not os.path.isfile(path):
+            box.set_no_estimate()
+            return
+        reserved = (self.dataset.provenance or {}).get("reserved_samples")
+        found = measured_first_arrival(self.dataset.reader, path, reserved)
+        if found is None or not found[1]:
+            box.set_no_estimate(NOT_READABLE if found is None else NOT_CLEAR)
+        else:
+            box.set_estimate(found[0])
+
+    def _swath_plan(self, source: str) -> tuple[list, int]:
+        """The other channels of the swath with the time zero ``source`` gives each of them
+        (its own file's value, or its own measured first arrival): ([(dataset, time zero
+        in s)], how many have none and are left as they are)."""
+        from .radar_box import own_time_zero
+        group = self.provider.channels(self.dataset.profile_id)
+        ids = set(group.ids) - {self.dataset.id}
+        plan, left = [], 0
+        for d in self.store.datasets(self.dataset.profile_id):
+            if d.id not in ids:
+                continue
+            value, _why = own_time_zero(d, self._path(d), source)
+            if value is None:
+                left += 1
+            else:
+                plan.append((d, float(value)))
+        return plan, left
 
     def _section_group(self) -> QGroupBox:
         from .segy_box import SegyBox
@@ -251,6 +354,7 @@ class DatasetInfoDialog(QDialog):
             self.problems.setObjectName("segy_problems")
             self.problems.setWordWrap(True)
             box_layout.addWidget(self.problems)
+            self._display_row(box_layout)
             return group
         self.segy_box = SegyBox(vertical_only=True)
         self.segy_box.setTitle("")                  # its rows sit in this group, unframed
@@ -267,6 +371,7 @@ class DatasetInfoDialog(QDialog):
         self.problems.setObjectName("segy_problems")
         self.problems.setWordWrap(True)
         box_layout.addWidget(self.problems)
+        self._display_row(box_layout)
         self.text_button = QPushButton("Text Header…")
         self._text = info.text if info is not None else ""
         self.text_button.setEnabled(bool(self._text))
@@ -279,6 +384,41 @@ class DatasetInfoDialog(QDialog):
         row.addStretch(1)
         box_layout.addLayout(row)
         return group
+
+    def _drawn_look(self):
+        """The style the section is drawn with (a channel's: its swath's look); None without
+        the provider and before it was drawn."""
+        if self.provider is None:
+            return None
+        style = self.provider.drawn_style(self.dataset)
+        return style if style.scale is not None else None
+
+    def _display_row(self, box_layout) -> None:
+        if self._drawn_look() is None:
+            return
+        self.display_label = QLabel()
+        self.display_label.setObjectName("display_label")
+        self.display_label.setWordWrap(True)
+        box_layout.addWidget(self.display_label)
+
+    def _show_display(self) -> None:
+        """The display steps in words, with the time zero as it stands in the rows."""
+        from ..section.layer_list import DISPLAY_ONLY, DISPLAY_SWATH, display_steps
+        style = self._drawn_look()
+        if self.display_label is None or style is None:
+            return
+        radar = self.radar_box is not None
+        zero = self.radar_box.time_zero() if radar else self.segy_box.options().get("time_zero")
+        depth = not radar and self.segy_box.domain() == "depth"
+        word = ""
+        if radar:
+            from .radar_box import SOURCE_WORDS
+            word = SOURCE_WORDS.get(self.radar_box.time_zero_from(), "")
+        text = f"Display: {display_steps(style, zero, radar, depth, word)}. {DISPLAY_ONLY}"
+        group = self.provider.channel_group(self.dataset.profile_id)
+        if group is not None and group.index_of(self.dataset.id) is not None:
+            text += " " + DISPLAY_SWATH.format(n=len(group.channels))
+        self.display_label.setText(text)
 
     def _show_text(self) -> None:
         from .segy_box import TextHeaderDialog
@@ -310,6 +450,7 @@ class DatasetInfoDialog(QDialog):
         self.problems.setVisible(bool(problems or warnings))
         self.ok_button.setEnabled(not problems)
         self.ok_button.setToolTip(" ".join(problems))
+        self._show_display()
 
     def new_options(self) -> dict:
         """The dataset's reader options with the vertical rows' values (placement kept)."""
@@ -347,10 +488,45 @@ class DatasetInfoDialog(QDialog):
             if self._time_zero_shown is not None:   # shown, not stored: no move by itself
                 old["time_zero"] = self._time_zero_shown
             moves = _hanging(options) != _hanging(old)
-            if moves and self._drawings_here() and not self._apply_move():
+            source = self.radar_box.all_channels() if self.radar_box is not None else None
+            plan, left = self._swath(source)
+            others = [(o, t) for o, t in plan if t != _time_zero_of(o)]
+            if (moves or others) and self._drawings_here() and not self._apply_move():
                 return                          # nothing saved; the dialog stays open
+            self.beside_changed = _beside(options) != _beside(old)
+            self.time_zero_changed = options.get("time_zero") != old.get("time_zero")
             if moves:
                 d = replace(d, reader_options=options)
                 self.moved = True
+            else:                               # what moves nothing in the section
+                stored = dict(self.dataset.reader_options or {})
+                kept = {k: v for k, v in stored.items() if k != "lateral_offset"}
+                if _beside(options):
+                    kept["lateral_offset"] = _beside(options)
+                if options.get("time_zero_from") not in (None, kept.get("time_zero_from")):
+                    kept.update(time_zero=options["time_zero"],     # the choice is kept
+                                time_zero_from=options["time_zero_from"])
+                if kept != stored:
+                    d = replace(d, reader_options=kept)
+            for other, t in plan:
+                self.store.save_dataset(replace(other, reader_options={
+                    **(other.reader_options or {}), "time_zero": t, "time_zero_from": source}))
+            if source is not None:
+                self.moved = self.moved or bool(others)
+                self.swath_report = SWATH_ZERO[source].format(done=len(plan) + 1) + (
+                    SWATH_LEFT[source].format(n=left) if left else "")
         self.store.save_dataset(d)
         super().accept()
+
+    def _swath(self, source) -> tuple[list, int]:
+        """``_swath_plan`` for ``source`` under a wait cursor (the channels' files are
+        measured); nothing without a source."""
+        if source is None:
+            return [], 0
+        from qgis.PyQt.QtCore import Qt
+        from qgis.PyQt.QtWidgets import QApplication
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            return self._swath_plan(source)
+        finally:
+            QApplication.restoreOverrideCursor()

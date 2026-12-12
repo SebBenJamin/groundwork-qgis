@@ -27,7 +27,8 @@ from ..core.gridding import (FADE_ALPHA, contour_levels, contour_lines, coverage
                              default_threshold, fade_band, grid_coverage, grid_model,
                              grid_shape,
                              next_to_empty, soft_coverage_alpha)
-from ..core.trace_section import limit_sample, muted_mask, placed_values, reduce_image
+from ..core.trace_section import (color_limits, limit_sample, muted_mask, placed_values,
+                                  pooled_sample, reduce_image)
 
 CONTOUR_PEN_MM = 0.25
 CONTOUR_MINOR_PEN_MM = 0.13          # typed minor levels: thinner, no label
@@ -37,6 +38,15 @@ MARKER_MM = 1.2                 # reading markers (Points mode)
 _CACHE_SIZE = 8
 _cache: OrderedDict = OrderedDict()
 _lock = threading.Lock()
+#: the names of the models being gridded right now, on any thread: what the section panel
+#: says while a section with a slow interpolation is still being made
+_working: list = []
+
+
+def gridding_now() -> str | None:
+    """The name of a model whose smooth field is being made right now, or None."""
+    with _lock:
+        return _working[-1] if _working else None
 #: a reflection section's finest picture: at most this many pixels each way
 LEVEL_CAP = 4096
 #: the picture levels are kept on disk only when making them took longer than this
@@ -44,8 +54,21 @@ LEVEL_CACHE_MIN_SECONDS = 0.2
 #: changes when what a level file holds changes
 LEVEL_FORMAT = 1
 _RAMP_STEPS = 1024               # colours of a section's ramp table (one more: no value)
+#: section pictures kept in memory: the last ``_TRACE_CACHE_SIZE`` always (what was kept
+#: before array channels: big sections stay as they were), and up to ``_TRACE_CACHE_MOST``
+#: while together they take no more than ``_TRACE_CACHE_BYTES`` (a channel of an array is a
+#: few megabytes: the shown channel, its neighbours and those just stepped past all stay)
 _TRACE_CACHE_SIZE = 4
+_TRACE_CACHE_MOST = 16
+_TRACE_CACHE_BYTES = 256 * 1024 * 1024
+#: a channel next to the shown one is made ready in the background only when its samples
+#: take no more than this (float32: about 4,000 traces of 1,024 samples)
+PRELOAD_MAX_BYTES = 16 * 1024 * 1024
 _traces: OrderedDict = OrderedDict()
+#: what the shared clip of a swath's channels is worked out from, by the swath as it is drawn
+#: (``_swath_key``): [the pooled sample, {clip percent: (lo, hi)}]; the last few are kept
+_swaths: OrderedDict = OrderedDict()
+_SWATH_CACHE_SIZE = 16
 
 
 @dataclass
@@ -66,6 +89,7 @@ def clear_cache() -> None:
     with _lock:
         _cache.clear()
         _traces.clear()
+        _swaths.clear()
 
 
 def _fade(layer):
@@ -187,6 +211,18 @@ def _gridded(layer, topo, threshold):
         if hit is not None:
             _cache.move_to_end(key)
             return hit
+        name = layer.dataset.name or layer.dataset.id
+        _working.append(name)
+    try:
+        return _made(layer, topo, threshold, shape, key)
+    finally:
+        with _lock:
+            _working.remove(name)
+
+
+def _made(layer, topo, threshold, shape, key):
+    """The gridded field and contours of ``layer``, made and remembered under ``key``."""
+    st, mesh, scale = layer.style, layer.mesh, layer.style.scale
     grid = grid_model(mesh, topo, shape, scale.log, fill_to_ground=True,
                       interp=st.interpolation)
     if grid.note:                       # once per drawing: the result is cached under key
@@ -325,6 +361,78 @@ def _values_key(layer) -> tuple:
             layer.style.gain, _shown_part(layer.traces))
 
 
+# -- the clip the channels of a swath share --------------------------------------------------
+def _channel_key(channel) -> tuple:
+    """``_values_key`` of a swath's channel (``data.SwathChannel``) as it is drawn."""
+    a = channel.traces.section.amplitudes
+    samples = ("read", channel.read, a.shape) if channel.read is not None else _array_key(a)
+    return (channel.dataset_id, samples, channel.read, channel.gain,
+            _shown_part(channel.traces))
+
+
+def _swath_key(swath) -> tuple:
+    if swath.key is not None:                   # settled: its channels are not kept
+        return swath.key
+    key = swath.__dict__.get("_key")
+    if key is None:                             # worked out once per swath (it never changes)
+        key = tuple(_channel_key(c) for c in swath.channels)
+        object.__setattr__(swath, "_key", key)
+    return key
+
+
+def swath_of(layer):
+    """The swath whose clip ``layer`` shares (``data.Swath``): it is one of its channels and
+    is drawn as the swath has it (the same read, part shown and display options); else None,
+    and the layer is clipped by its own values (a plate frame with a look of its own)."""
+    swath = getattr(layer, "swath", None)
+    if swath is None or layer.traces is None:
+        return None
+    if swath.limits is not None and layer.style.clip_percent not in swath.limits:
+        return None                             # settled: limits at other percents only
+    return swath if _values_key(layer) in _swath_key(swath) else None
+
+
+def _swath_entry(swath) -> list:
+    key = _swath_key(swath)
+    with _lock:
+        hit = _swaths.get(key)
+        if hit is not None:
+            _swaths.move_to_end(key)
+            return hit
+    sample = pooled_sample((c.traces.section, c.gain, c.traces.time_zero, c.traces.data_start)
+                           for c in swath.channels)
+    with _lock:
+        hit = _swaths.setdefault(key, [sample, {}])
+        while len(_swaths) > _SWATH_CACHE_SIZE:
+            _swaths.popitem(last=False)
+    return hit
+
+
+def swath_sample(swath, look=None) -> np.ndarray:
+    """The values the clip of ``swath``'s channels is worked out from: a sample of what every
+    channel shows (``core.trace_section.pooled_sample``), kept while the swath is drawn the
+    same way. ``look``: display options to try instead of those the channels are drawn with
+    (the Display dialog's; each channel takes them as its antenna needs them); not kept."""
+    if look is None:
+        return _swath_entry(swath)[0]
+    from .style_store import follow_antenna
+    return pooled_sample((c.traces.section, follow_antenna(look, c.ratio), c.traces.time_zero,
+                          c.traces.data_start) for c in swath.channels)
+
+
+def swath_limits(swath, percent: float) -> tuple[float, float]:
+    """The colour limits every channel of ``swath`` is drawn with at a clip of ``percent``:
+    worked out once from all its channels and kept, so stepping through them works nothing
+    out again. A settled swath holds them (``data.Swath.limits``)."""
+    if swath.limits is not None:
+        return swath.limits[percent]
+    sample, limits = _swath_entry(swath)
+    hit = limits.get(percent)
+    if hit is None:
+        hit = limits[percent] = color_limits(sample, percent)
+    return hit
+
+
 def _trace_key(layer) -> tuple:
     return _values_key(layer) + (_placement(layer.traces),)
 
@@ -334,10 +442,54 @@ def _trace_entry(layer) -> _TraceEntry | None:
         return _traces.get(_trace_key(layer))
 
 
+def _entry_bytes(entry: _TraceEntry) -> int:
+    """What an entry holds in memory once it is coloured: its value grids and pictures of
+    the same sizes (4 bytes a pixel both), and its sample."""
+    return 2 * sum(int(g.nbytes) for g, _e in entry.grids) + int(entry.sample.nbytes)
+
+
+def _trim_traces() -> None:
+    """Drop the pictures used longest ago (``_lock`` held): down to ``_TRACE_CACHE_MOST``,
+    and further while they take more than ``_TRACE_CACHE_BYTES`` together, but never below
+    the last ``_TRACE_CACHE_SIZE``."""
+    while len(_traces) > _TRACE_CACHE_MOST:
+        _traces.popitem(last=False)
+    while len(_traces) > _TRACE_CACHE_SIZE and \
+            sum(_entry_bytes(e) for e in _traces.values()) > _TRACE_CACHE_BYTES:
+        _traces.popitem(last=False)
+
+
+def has_picture(layer) -> bool:
+    """Whether a trace layer's picture is kept in memory in its colours: drawing it needs
+    no work."""
+    entry = _trace_entry(layer)
+    return entry is not None and bool(entry.levels)
+
+
+def can_preload(layer) -> bool:
+    """Whether a trace layer's picture may be made ahead in the background: it was read
+    without an error and its samples are no more than ``PRELOAD_MAX_BYTES``."""
+    if layer.error is not None or layer.traces is None or layer.style.scale is None:
+        return False
+    return int(layer.traces.section.amplitudes.nbytes) <= PRELOAD_MAX_BYTES
+
+
+def preload(layer) -> bool:
+    """Make and keep a trace layer's picture as ``build_drawing`` would (any thread); False
+    when it could not be made."""
+    try:
+        return bool(_trace_levels(layer))
+    except (ValueError, MemoryError):
+        return False
+
+
 def shown_values(layer):
     """The values a trace layer's drawing shows, sampled for its colour limits
     (``trace_limits`` takes them as ``values``), when a drawing with the layer's gain is
-    kept; else None."""
+    kept; else None. For a channel of a swath: the swath's (``swath_sample``)."""
+    swath = swath_of(layer)
+    if swath is not None and swath.limits is None:      # a settled one holds no sample
+        return swath_sample(swath)
     key = _values_key(layer)
     with _lock:
         for k, entry in _traces.items():
@@ -464,8 +616,7 @@ def _entry(layer) -> _TraceEntry:
                   and (k[1] == key[1] or k[2] != key[2])]:
             del _traces[k]
         _traces[key] = entry
-        while len(_traces) > _TRACE_CACHE_SIZE:
-            _traces.popitem(last=False)
+        _trim_traces()
     return entry
 
 
@@ -511,12 +662,16 @@ def _coloured(grid: np.ndarray, extent, scale):
 
 
 def _trace_levels(layer) -> list:
-    """The trace layer's picture levels in its colours, clipped as its style says."""
+    """The trace layer's picture levels in its colours, clipped as its style says: by its
+    own values, or, for a channel of a swath, by those of all the swath's channels."""
     from .data import trace_limits
     st = layer.style
     entry = _entry(layer)
+    swath = None if st.clip_percent is None else swath_of(layer)
     if st.clip_percent is None:
         lo, hi = trace_limits(layer, st)
+    elif swath is not None:
+        lo, hi = swath_limits(swath, st.clip_percent)
     else:
         lo, hi = entry.limits.get(st.clip_percent) or trace_limits(layer, st,
                                                                    values=entry.sample)

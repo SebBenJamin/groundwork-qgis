@@ -110,7 +110,10 @@ class InterpController(QObject):
         #: (feature, type suggestions, names in use) -> edited feature or None (cancel).
         #: Every drawn piece starts its own feature: interpretation stays per profile;
         #: linking across profiles is a separate, deliberate step.
-        self.form_factory = lambda f, s, names: ask_feature(self.dock, f, s, names)
+        self.form_factory = lambda f, s, names: ask_feature(self.dock, f, s, names,
+                                                            self.drawn_on)
+        #: "Drawn on channel 6 of LA0001" while the form of a piece on a channel is asked
+        self.drawn_on = ""
         #: (note, known categories) -> edited note or None (cancel)
         from ..ui.field_notes_dialog import ask_note
         self.note_form_factory = lambda note, cats: ask_note(self.dock, note, cats)
@@ -144,6 +147,12 @@ class InterpController(QObject):
             signal.connect(b.setEnabled)
             self.bar.addWidget(b)
             self.buttons[text.lower()] = b
+        # the buttons name the step they take back or do again ("Undo: Show Channel on Other
+        # Profiles")
+        self.undo.stack.undoTextChanged.connect(
+            lambda t: self.buttons["undo"].setToolTip(f"Undo: {t}" if t else "Undo"))
+        self.undo.stack.redoTextChanged.connect(
+            lambda t: self.buttons["redo"].setToolTip(f"Redo: {t}" if t else "Redo"))
         #: everything that is not drawing lives in one menu, so the row stays short
         self.menu = QMenu(dock)
         self.menu.setToolTipsVisible(True)
@@ -364,7 +373,8 @@ class InterpController(QObject):
         # the derived (map/3D) layers always hold the current version; bound to this store
         self._sync = InterpSync(store, QgsProject.instance(), prov.notify_redraw,
                                 version_id=lambda: store.current_version().id,
-                                chainages=lambda: {p.id: p.chainage for p in store.profiles()})
+                                chainages=lambda: {p.id: p.chainage for p in store.profiles()},
+                                places=prov.channel_places)
 
     def _profile_changed(self, *_args) -> None:
         self._targets = None
@@ -408,6 +418,19 @@ class InterpController(QObject):
             pass
         return "", ""
 
+    def _drawn_on_text(self, piece) -> str:
+        """"Drawn on channel 6 of LA0001": the channel of a swath a new piece belongs to, for
+        the form; "" for a piece on no channel."""
+        try:
+            from .dock_context import drawn_on
+            channel = drawn_on(self.dock.provider, piece)
+            profile = self.dock.provider.store.profile(piece.profile_id)
+        except Exception:                       # noqa: BLE001 - only the form's words
+            return ""
+        if not channel:
+            return ""
+        return f"Drawn on {channel[:1].lower()}{channel[1:]} of {profile.name}"
+
     def chainages(self) -> dict:
         return {p.id: p.chainage for p in self.dock.provider.store.profiles()}
 
@@ -423,15 +446,18 @@ class InterpController(QObject):
             version = store.current_version()
             dataset, dversion = self._based_on(profile_id)
             points = clamp_to_surface(points, self.surface())
-            piece = normalise(InterpPiece(new_id(), version.id, "", profile_id, kind, points,
-                                          based_on_dataset=dataset,
-                                          based_on_version=dversion))
+            # drawn on a channel of an array radar, the piece belongs to that channel
+            piece = normalise(InterpPiece(
+                new_id(), version.id, "", profile_id, kind, points, based_on_dataset=dataset,
+                based_on_version=dversion,
+                channel_dataset=self.dock.provider.drawing_channel(profile_id)))
             names = self._names_on_profile(store, version.id, profile_id)
             types = type_suggestions(store.used_types())
         except (*STORE_ERRORS, KeyError) as exc:
             self.notify(GROUND_FAILED.format(error=exc))
             return
         feature = InterpFeature(new_id(), version.id, author=current_author())
+        self.drawn_on = self._drawn_on_text(piece)  # the form says which channel
         edited = self.form_factory(feature, types, names)
         if edited is None:
             return
@@ -459,7 +485,7 @@ class InterpController(QObject):
         project = QgsProject.instance()
         add_interp_layers(store, project)
         self.ensure_sync()
-        store.rebuild_derived(store.current_version().id, self.chainages())
+        self.dock.provider.rebuild_interpretation(store.current_version().id)
         reload_interp_layers(store, project)
         self.dock.provider.notify_redraw()
 
@@ -914,7 +940,8 @@ class InterpController(QObject):
                 self.dock._reload_interp_layers()
             # a profile without heights is held back: its pieces have no real elevations
             held = {p.id for p in prov.store.profiles() if prov.is_local(p.id)}
-            n = export_pieces(prov.store, version, ids, path, held_back=held)
+            n = export_pieces(prov.store, version, ids, path, held_back=held,
+                              places=prov.channel_places(version))
         except (OSError, ValueError, RuntimeError) as exc:
             self.info(f"Export failed: {exc}")
             return 0

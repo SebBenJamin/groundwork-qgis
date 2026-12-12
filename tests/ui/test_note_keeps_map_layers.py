@@ -130,3 +130,25 @@ def test_saving_a_note_opens_the_file_for_writing_once(qgis_app, setup):
     from groundwork_geophysics.core.interpretation import new_id
     store.save_field_note(FieldNote(new_id(), profile.id, 12.0, None, "again"))
     assert writes.count(True) <= 1
+
+
+def test_profiles_keep_their_features_after_the_first_note_when_the_map_was_drawn(qgis_app,
+                                                                                  setup):
+    """As in QGIS: the canvas has drawn the profiles in its worker threads (their own
+    connections to the file) before the first note adds its tables and layers. The profiles
+    layer then returned no features ('unable to open database file') until it was reloaded."""
+    store, profile, layer, prj = setup
+    from groundwork_geophysics.ui.project_actions import store_layers
+    assert prj.write(str(store.path.with_suffix(".qgz"))) and prj.read(prj.fileName())
+    layer = store_layers(store, prj)["profiles"]         # a project read from its file
+    count = sum(1 for _ in layer.getFeatures())
+    before, _ = _render_parallel_during(layer, lambda: None)
+    assert before > 0 and count > 0
+    from groundwork_geophysics.core.field_notes import FieldNote
+    from groundwork_geophysics.core.interpretation import new_id
+    from groundwork_geophysics.ui.field_notes_dialog import after_change, save_note
+    save_note(store, FieldNote(new_id(), profile.id, 10.0, 20.0, "a stretch"))
+    after_change(store, None, prj)
+    assert sum(1 for _ in layer.getFeatures()) == count
+    after, errors = _render_parallel_during(layer, lambda: None)
+    assert after == before, errors

@@ -1,6 +1,6 @@
 # Add data
 
-**Groundwork → Add Data…** is the one dialog for every file. Formats the plugin knows (R2/ResIPy, ZondRes2D, VTK, BERT/pyGIMLi data, Refrapy velocity models, SEG-Y, GSSI, pulseEKKO) are recognised; for any other text table you say what the columns are. What each format must contain is in [Methods and formats](../formats/overview.md). A Groundwork project must be open; a profile need not be.
+**Groundwork → Add Data…** is the one dialog for every file. Formats the plugin knows (R2/ResIPy, ZondRes2D, RES2DINV, VTK, BERT/pyGIMLi data, Refrapy models, SEG-Y, GSSI, pulseEKKO) are recognised; for any other text table you say what the columns are. What each format must contain is in [Methods and formats](../formats/overview.md). A Groundwork project must be open; a profile need not be.
 
 ![The Add Data dialog with a text table chosen; its parts are numbered 1 to 5](../../images/howto/add-data.png)
 
@@ -57,10 +57,18 @@ Choose several files in **Browse…** (Ctrl or Shift while clicking). The dialog
   coordinates**, named after the file.
 - **Read as cells of**: for a very fine file, the coarser cells proposed for it (see
   [Very fine models](#very-fine-models)); untick to keep every point.
-- **Time zero** (radar files only): each file's own, from its header or estimated from its
-  traces. The velocity in the dialog is used for all.
+- **Time Zero** (radar files only): each file's own, from its header *(from the file)* or
+  measured in its traces *(first arrival)*. The velocity in the dialog is used for all, and so
+  is the [source of time zero](gpr.md#from-the-file-or-the-first-arrival).
+- **Beside the line (m, + left)** (the channels of array radars only): how far each antenna sits
+  beside the line, positive to the left of the direction of travel. See
+  [Array radar](array-radar.md#add-the-channel-files), which also covers one coordinate file
+  beside each radar file.
 - **Status** says whether the file is ready: a file with other columns than the first one, or
-  without a profile, is not.
+  without a profile, is not. A file that is already a dataset of the profile chosen for it
+  (the same file, or a copy with the same content) reads **Already on this profile** and is
+  left out, so choosing a folder a second time adds only what is new. To have a file on a
+  profile twice, add it on its own.
 
 **Add** adds the ready files, each named after its file. When some are not ready, it asks
 first and leaves them out; the message bar says which.
@@ -75,12 +83,14 @@ spacing. Reading SEG-Y needs the free library segyio, which the dialog offers to
 
 ### (e) A radargram (GPR)
 
-Choose the GSSI `.DZT` file, or the `.DT1` or `.HD` file of a pulseEKKO line. Instead of ①
+Choose the GSSI `.DZT` or `.nx` file, the `.DT1` or `.HD` file of a pulseEKKO line, the `.iprb` or
+`.iprh` file of an ImpulseRadar channel, or an IDS GeoRadar `.dt` or `.d00` file. Instead of ①
 and ②, a **Radargram** part asks for the radar velocity (or the dielectric constant), time
 zero, where time zero lies, and how the traces are placed: by the distances in the file, a
 trace spacing or a coordinate file. **From (m)** and **To (m)** show where the file's first and
 last trace lie along the profile, and can fit the file between two points. No extra library is
-needed. See [Ground-penetrating radar](gpr.md).
+needed. See [Ground-penetrating radar](gpr.md). The channel files of an array radar, chosen
+together, are listed swath by swath: see [Array radar](array-radar.md).
 
 ## The parts in detail
 
@@ -127,7 +137,7 @@ The dialog remembers the last table settings and column roles and offers them ag
 
 Two rows at the top of the dialog belong here:
 
-- **Method**: ERT, Seismic refraction, Seismic reflection or GPR. It is preselected from the file (a velocity file proposes Seismic refraction, a SEG-Y file Seismic reflection, a radar file GPR) and gives the dataset its type, for example *Seismic refraction Vp model*, which the plate's title block, colour bar and layer tooltip show. Stations made by the import are electrodes or geophones. Measured ERT data are always ERT.
+- **Method**: ERT, IP, ERT + IP, Seismic refraction, Seismic reflection or GPR. It is preselected from the file (a velocity file proposes Seismic refraction, a SEG-Y file Seismic reflection, a radar file GPR) and gives the dataset its type, for example *Seismic refraction Vp model*, which the plate's title block, colour bar and layer tooltip show. Stations made by the import are electrodes or geophones. Measured ERT data are always ERT, unless the file also holds IP values: then **IP** reads those in place of the resistivity, and **ERT + IP** adds both as two datasets ([IP values](../formats/overview.md#ip-values)).
 - **Station set** appears when the profile has several sets.
 
 The new line and its points are drawn on the map while the dialog is open.

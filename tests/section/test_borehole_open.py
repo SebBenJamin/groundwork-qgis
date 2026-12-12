@@ -97,6 +97,17 @@ def test_map_click_without_open_profile_picks_profile_as_today(qgis_app, flushed
     assert got == [] and dock.current_profile_id() == p.id
 
 
+def test_a_map_click_that_finds_nothing_says_so(qgis_app, flushed, store_with_model,
+                                                make_dock_and_link):
+    from groundwork_geophysics.section.map_link import NOTHING_NEAR
+    st, p, _ = store_with_model
+    dock, link = make_dock_and_link(st)
+    said = []
+    dock.layer_list.say = said.append
+    link.tool.canvasReleaseEvent(_map_event(link.map_canvas, _release(), (25, 0), dy_px=400))
+    assert said == [NOTHING_NEAR] and dock.current_profile_id() is None
+
+
 def test_plugin_opens_one_viewer_and_closes_it_on_unload(qgis_app, flushed, fake_iface,
                                                          store_with_model):
     from groundwork_geophysics import classFactory

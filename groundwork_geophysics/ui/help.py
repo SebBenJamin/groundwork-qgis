@@ -23,7 +23,10 @@ HELP_PAGES = {
     "trace_display": "user/howto/reflection-sections/#display-options",
     "add_gpr": "user/howto/gpr/#add-a-radargram",
     "gpr_display": "user/howto/gpr/#display-options",
+    "time_slices": "user/howto/gpr/#time-slices",
     "soundings": "user/howto/soundings/#import-soundings",
+    "package": "user/howto/projects-and-profiles/#pass-a-project-on",
+    "export": "user/howto/export/",
 }
 
 _METADATA = Path(__file__).resolve().parent.parent / "metadata.txt"

@@ -13,7 +13,8 @@ crossing lines and your interpretation.
 
 - Choose it in the **Profile** list, or
 - click the button next to the list (**Pick Profile on Map**), then click the profile's line
-  on the map.
+  on the map. On the swath of an [array radar](array-radar.md#section-and-map) the click also shows
+  the channel that ran nearest to it. **Esc** ends picking.
 
 - The arrows on either side of the list, or **Page Up** / **Page Down** while the panel has
   the focus, step to the previous or next profile in the list.
@@ -25,6 +26,10 @@ The first time a profile's models are read, the panel says so ("Reading Line 7 (
 and draws the profile when they are in; QGIS stays usable meanwhile, and its status bar shows
 the progress with a cancel button. After that the models are remembered beside the project
 and open at once. Crossing profiles show their tie at once and its column when they are read.
+
+A smooth field with a slow interpolation (kriging on a long line of soundings) is made when
+its profile is first drawn; the panel says "Interpolating <name>…" under the section until it
+is there, and QGIS stays usable.
 
 A strip from a web layer (a survey's live geology) is fetched in the background the first
 time, and the section is drawn again with it; afterwards it is remembered per profile.
@@ -49,7 +54,9 @@ for an e-mail or a quick report. For a printed, scaled section use a
 
 - **Zoom Map to Profile** (the magnifier next to the **Profile** list, also in its right-click
   menu) zooms the map to the open profile's line and flashes it.
-- Moving the mouse over the section moves a marker along the profile on the map.
+- Moving the mouse over the section moves a marker along the profile on the map. On a profile
+  with the channels of an [array radar](array-radar.md#section-and-map) the marker lies where the
+  shown channel ran, and a line in QGIS's selection colour marks that channel's way.
 - With **Pick Profile on Map** on, moving the mouse near the open profile on the map moves a red
   dashed guide line through the section.
 - In the [3D view](3d-view.md#pointing-in-3d-shows-the-place-in-the-section), pointing at a
@@ -100,7 +107,7 @@ this profile. Soundings and boreholes shown here come from Context Layers.* Unde
 without a fill (see [Soundings](soundings.md#fill-between-soundings)).
 
 Right-click a model for **Display…**, **[Dataset info…](dataset-info.md)**, **Apply Style to
-All Sections** and **Remove from profile…**. Removing takes the model off the profile; the file
+All Sections** and **Remove from Profile…**. Removing takes the model off the profile; the file
 stays where it is.
 
 A model's look (colours and their range, display, contours, interpolation, coverage fade,

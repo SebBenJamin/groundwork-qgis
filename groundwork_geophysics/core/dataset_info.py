@@ -92,18 +92,31 @@ def depth_text(d) -> str:
     return text
 
 
+def radar_velocity_text(v_m_s: float) -> str:
+    """A radar velocity (m/s) in m/ns as the Velocity field shows it: up to 4 decimals
+    without trailing zeros, in the QGIS locale (1.12e8 -> "0.112")."""
+    from .numbers import fmt_trim
+    return fmt_trim(v_m_s / 1e9, 4)
+
+
+def radar_dielectric_text(eps: float) -> str:
+    """A dielectric constant as the Dielectric field shows it (up to 2 decimals, locale)."""
+    from .numbers import fmt_trim
+    return fmt_trim(eps, 2)
+
+
 def _radar_depth_text(options: dict) -> str:
-    """A radargram's: "depth from v = 0.10 m/ns (ε 9.0)" (the velocity stored in m/s, said in
-    m/ns with the dielectric constant it stands for), " below 372.5 m" when hung at a datum;
-    "" without a usable velocity."""
+    """A radargram's: "depth from v = 0.1 m/ns (ε 8.99)" (the velocity stored in m/s, said in
+    m/ns with the dielectric constant it stands for, both as the Velocity and Dielectric
+    fields show them), " below 372.5 m" when hung at a datum; "" without a usable velocity."""
     from .trace_section import C_M_PER_NS, Velocity
     v = Velocity.from_options(options).value
     if v is None or not (math.isfinite(v) and v > 0):
         return ""
     per_ns = v * 1e-9
-    text = f"depth from v = {per_ns:.2f} m/ns"
+    text = f"depth from v = {radar_velocity_text(v)} m/ns"
     if per_ns <= C_M_PER_NS:
-        text += f" (ε {(C_M_PER_NS / per_ns) ** 2:.1f})"
+        text += f" (ε {radar_dielectric_text((C_M_PER_NS / per_ns) ** 2)})"
     datum = options.get("datum")
     if options.get("zero") == "datum" and isinstance(datum, (int, float)) and \
             not isinstance(datum, bool) and math.isfinite(datum):
@@ -181,7 +194,19 @@ def provenance_line(profile_name: str, d) -> str:
         parts.append(layout)
     if cells_text(d):
         parts.append(f"averaged to {cells_text(d)} cells")
-    rms = (d.provenance or {}).get("rms_percent")
-    if isinstance(rms, (int, float)) and not isinstance(rms, bool):
-        parts.append(f"RMS {rms:.1f} %")
+    if rms_text(d.provenance):
+        parts.append(rms_text(d.provenance))
     return " · ".join(p for p in parts if p)
+
+
+def rms_text(provenance) -> str:
+    """The misfit RMS a file's read gave: "RMS 3.2 %" for resistivities, "RMS 14.9 mrad" for
+    IP values in their unit, "Abs. error 1.1 %" when the file gives the absolute error of a
+    robust inversion; "" when there is none."""
+    p = provenance or {}
+    for key, unit, word in (("rms_percent", "%", "RMS"), ("rms", p.get("rms_unit") or "", "RMS"),
+                            ("abs_error_percent", "%", "Abs. error")):
+        rms = p.get(key)
+        if isinstance(rms, (int, float)) and not isinstance(rms, bool):
+            return f"{word} {rms:.1f} {unit}".rstrip()
+    return ""

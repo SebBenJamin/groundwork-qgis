@@ -388,9 +388,35 @@ def field_notes_text(store, plate, names: dict) -> str:
 NOT_FIT = "does not fit the frame at this scale: part of the section is cut off"
 
 
-def provenance_text(profile, datasets: list, scale: int, ve: float, fits: bool = True) -> str:
+def channel_texts(provider, profile_id: str, datasets: list) -> dict[str, str]:
+    """dataset id -> "Channel 4 of 7 · 0.12 m left of the line" for those of ``datasets``
+    that are channels of the profile's array radar: the words of the channel's row in the
+    section, for the channel the frame shows (not the one the panel shows now)."""
+    from dataclasses import replace
+
+    from ..section.layer_list import channel_position_text
+    channels = getattr(provider, "channels", None)
+    group = channels(profile_id) if channels is not None and datasets else None
+    out = {}
+    for d in datasets if group is not None else []:
+        i = group.index_of(d.id)
+        if i is None:
+            continue
+        text = channel_position_text(replace(group, shown=i))
+        if not text.startswith("Channel"):
+            text = f"Channel {text}"
+        out[d.id] = text if text.endswith("on the line") else f"{text} of the line"
+    return out
+
+
+def provenance_text(profile, datasets: list, scale: int, ve: float, fits: bool = True,
+                    channels: dict | None = None) -> str:
+    """The line under a frame: what each of its datasets is (a radar channel with its place
+    in the array, ``channels`` from ``channel_texts``), then scale and where the line runs."""
     from ..core.numbers import fmt_trim
-    heads = [provenance_line(profile.name, d) for d in datasets] or [profile.name]
+    channels = channels or {}
+    heads = [" · ".join(x for x in (provenance_line(profile.name, d), channels.get(d.id)) if x)
+             for d in datasets] or [profile.name]
     (x0, y0), (x1, y1) = profile.chainage.xy[0], profile.chainage.xy[-1]
     where = (f"1:{scale} · VE {fmt_trim(ve, 2)}× · start E {x0:.0f} N {y0:.0f} · "
              f"end E {x1:.0f} N {y1:.0f}")
@@ -744,7 +770,8 @@ def _build_plate(project, store, provider, plate) -> QgsPrintLayout:
         if not ok:
             not_fitting.append(f"frame {n} ({profile.name})")
         _write_text(layout.itemById(f"wb_provenance_{n}"),
-                    provenance_text(profile, models, scale, ve, fits=ok))
+                    provenance_text(profile, models, scale, ve, fits=ok,
+                                    channels=channel_texts(provider, f.profile_id, models)))
 
     # content of the template's own items
     names = {pid: p.name for pid, p in profiles.items()}

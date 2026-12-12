@@ -59,6 +59,10 @@ class InterpPiece:
     based_on_version: str = ""
     created: str = ""
     modified: str = ""
+    #: the channel of an array radar the piece was drawn on (its dataset id); "" for a piece
+    #: that belongs to no channel: drawn on a profile without channels, or before pieces
+    #: were kept with their channel
+    channel_dataset: str = ""
 
 
 def new_id() -> str:
@@ -99,8 +103,14 @@ def normalise(piece: InterpPiece) -> InterpPiece:
 
 
 def _densified(vertices, chainage) -> list[tuple[float, float]]:
-    """Section vertices with every profile vertex chainage they span inserted (z linear)."""
-    knots = np.cumsum(np.r_[0.0, np.hypot(*np.diff(np.asarray(chainage.xy, float), axis=0).T)])
+    """Section vertices with every profile vertex chainage they span inserted (z linear).
+    A place that states its own bends (``knots``: a channel's track, ``core.channel_place``)
+    gives those instead."""
+    knots = getattr(chainage, "knots", None)
+    if knots is None:
+        knots = np.cumsum(np.r_[0.0, np.hypot(*np.diff(np.asarray(chainage.xy, float),
+                                                       axis=0).T)])
+    knots = np.asarray(knots, float)
     inner = knots[1:-1]
     out = [vertices[0]]
     for (s0, z0), (s1, z1) in zip(vertices[:-1], vertices[1:]):
@@ -111,6 +121,22 @@ def _densified(vertices, chainage) -> list[tuple[float, float]]:
             out.append((float(k), z0 + (z1 - z0) * (k - s0) / (s1 - s0)))
         out.append((s1, z1))
     return out
+
+
+def place_of(piece: InterpPiece, chainages: dict, places: dict | None = None):
+    """Where ``piece`` lies on the map: the place of the channel it was drawn on when
+    ``places`` (channel dataset id -> ``core.channel_place``) knows it, else its profile's
+    line (``chainages``: profile id -> ``Chainage``); None when neither is known."""
+    place = (places or {}).get(piece.channel_dataset) if piece.channel_dataset else None
+    return place if place is not None else chainages.get(piece.profile_id)
+
+
+def channel_of(piece: InterpPiece, places: dict | None = None) -> str:
+    """The channel of an array radar ``piece`` was drawn on, as tables name it ("Channel 4,
+    LA040034": the label of its place in ``places``); "" for a piece without a channel or
+    whose channel is not among them."""
+    place = (places or {}).get(piece.channel_dataset) if piece.channel_dataset else None
+    return str(getattr(place, "label", "") or "")
 
 
 def to_3d(piece: InterpPiece, chainage) -> list[tuple[float, float, float]]:

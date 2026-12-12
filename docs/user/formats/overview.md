@@ -7,9 +7,10 @@ Which methods Groundwork works with, which files it reads, and what it writes.
 | Method | What you can bring in | Shown as |
 |---|---|---|
 | **ERT** (resistivity) | inversion models; measured readings; the misfit of an inversion | resistivity section (Ω·m); readings and misfit as pseudosections |
+| **IP** (induced polarization) | the IP values of the same files: chargeability, phase or polarizability models; measured IP readings; their misfit | section in the file's unit (mV/V, mrad, %); readings and misfit as pseudosections |
 | **Seismic refraction** | velocity models, from any program that writes one of the formats below | Vp section (m/s), with its ray coverage if the file has one |
 | **Seismic reflection** | processed sections (stack, migrated or depth section) as SEG-Y | the section in depth, in grey or any colour ramp |
-| **GPR** (ground-penetrating radar) | radargrams in GSSI and pulseEKKO files | the radargram in depth, hung from the ground line |
+| **GPR** (ground-penetrating radar) | radargrams in GSSI, pulseEKKO, ImpulseRadar and IDS GeoRadar files, also the channels of array radars | the radargram in depth, hung from the ground line |
 | **TEM** (transient electromagnetics) | inverted sounding models | resistivity columns on every profile nearby; filled between on request |
 | **VES** (vertical electrical soundings) | inverted sounding models | resistivity columns on every profile nearby; filled between on request |
 | any other method | a model or grid as a text table | a section of the value you name, with its unit |
@@ -24,24 +25,53 @@ Everything is 2D: one section along one profile line. 3D models and 3D electrode
 
 | Format | Typical file | Method | What it brings in |
 |---|---|---|---|
-| [R2 / ResIPy model](#r2-resipy-model) | `f001_res.dat` | ERT | model |
-| [VTK (legacy, ASCII)](#vtk-legacy-ascii) | `*.vtk` from ResIPy, pyGIMLi, BERT, Refrapy | ERT or seismic refraction | model, with coverage or sensitivity |
+| [R2 / ResIPy model](#r2-resipy-model) | `f001_res.dat` | ERT, IP | model; from a cR2 result also the phase |
+| [VTK (legacy, ASCII)](#vtk-legacy-ascii) | `*.vtk` from ResIPy, pyGIMLi, BERT, Refrapy | ERT, IP or seismic refraction | model, with coverage or sensitivity |
 | [ZondRes2D XYZ](#zondres2d-xyz) | model exported as XYZ text | ERT | model |
+| [ZondRes2D data](#zondres2d-data) | `*.z2d` | ERT, IP | measured readings; the model saved in the file |
+| [RES2DINV result](#res2dinv-result) | `*.INV` | ERT | model, with the block sensitivity |
 | [Refrapy velocity model](#refrapy-velocity-model) | `<line>_xzv.txt` | seismic refraction | model, with ray coverage and geophone positions |
-| [pyGIMLi / BERT data](#pygimli-bert-data) | `*.data`, `*.ohm`, `*.dat` | ERT | measured readings; with a response file, the misfit |
-| [R2 / ResIPy misfit](#r2-resipy-misfit) | `f001_err.dat` | ERT | misfit, observed and calculated readings |
+| [pyGIMLi / BERT data](#pygimli-bert-data) | `*.data`, `*.ohm`, `*.dat` | ERT, IP | measured readings; with a response file, the misfit |
+| [R2 / ResIPy misfit](#r2-resipy-misfit) | `f001_err.dat` | ERT, IP | misfit, observed and calculated readings |
 | [SEG-Y](#seg-y) | `*.sgy`, `*.segy` | seismic reflection | processed section, with the trace positions when the file has them |
 | [GSSI radar](#gssi-radar) | `*.DZT` | GPR | radargram, with the distances from the survey wheel |
+| [GSSI Flex NX radar](#gssi-flex-nx-radar) | `*.nx` | GPR | radargram, with the distances, the dielectric constant and time zero from the file |
 | [pulseEKKO radar](#pulseekko-radar) | `*.DT1` with `*.HD` | GPR | radargram, with the positions and time zero from the header |
+| [ImpulseRadar radar](#impulseradar-radar) | `*.iprb` with `*.iprh` | GPR | one channel as a radargram, with the distances and time zero from the header |
+| [IDS GeoRadar array file](#ids-georadar-array-file) | `*.dt`, `*.d00` | GPR | one channel as a radargram, with the distances from the file |
 | [Any text table](#any-text-table) | `*.csv`, `*.txt`, `*.xyz`, … | any | model, with the columns you assign |
 
-The **Method** row in Add Data is preselected from the file (a velocity file proposes Seismic refraction, a SEG-Y file Seismic reflection, a radar file GPR); measured readings and misfits are always ERT. How the file is placed on its profile line is in [Add data](../howto/add-data.md#where-the-line-runs).
+The **Method** row in Add Data is preselected from the file (a velocity file proposes Seismic refraction, a SEG-Y file Seismic reflection, a radar file GPR). Choose **IP** to read a file's IP values in place of its resistivity ([IP values](#ip-values)). How the file is placed on its profile line is in [Add data](../howto/add-data.md#where-the-line-runs).
+
+### IP values
+
+A file with IP values gives two datasets on the same profile: its resistivity and its IP values. **Method: ERT + IP** adds both in one go; the second dataset gets the name with *IP* at its end. **Method: IP** adds the IP values alone, **ERT** the resistivity alone.
+
+| File | What is read under IP | Unit |
+|---|---|---|
+| pyGIMLi / BERT data | the column `ip` (else `ma` or `phi`); with the IP response file, the misfit | the column's unit (`ip/mrad`, `ip/mV/V`); none when the file names none |
+| VTK model | the array `ip`, or one named chargeability, phase or polarizability | the unit in the array's name, e.g. `Phase(mrad)`; none when it names none |
+| ResIPy cR2 result `f001_res.dat` | the phase | mrad |
+| ResIPy cR2 misfit `f001_err.dat` | observed and calculated phase | mrad |
+| ZondRes2D data `*.z2d` | apparent polarizability `eta_a` | % |
+| any text table | the value column, with the quantity set to Chargeability or Phase | as you set it |
+
+![A resistivity model and the IP model of the same line, one above the other](../../images/howto/ip-section.jpg)
+
+*A modelled line made for this picture with pyGIMLi, not field data.*
+
+- IP values are drawn on a linear colour scale, since they can be zero or negative.
+- An IP misfit is the difference calculated − measured in the file's unit, not a percentage.
+- pyGIMLi writes `ip` without a unit: it is chargeability for time-domain data and phase for frequency-domain data. Groundwork shows such values as *IP* without a unit and does not guess.
+- The IP response file is looked for by its name: one with `ip` in it, such as `line_ip_response.vector`. A resistivity response is never taken for it; without an IP response the measured IP values come in alone.
+- A file without IP values is refused under IP, with the reason.
 
 ### R2 / ResIPy model
 
 - One row per cell centre: `x  z  resistivity  log10(resistivity)`, no header, z as elevation.
 - Recognised by the name `f001_res.dat` (any three digits) or, when renamed, by four columns where the fourth is the log10 of the third. The digits are kept as the iteration.
 - The five-column 3D result (`x y z ρ log ρ`) is refused.
+- A cR2 result (`x  z  magnitude  phase  …`) is read too: the magnitude as resistivity, the phase under IP.
 
 ### VTK (legacy, ASCII)
 
@@ -56,6 +86,25 @@ The **Method** row in Add Data is preselected from the file (a velocity file pro
 - Recognised by content: the third column is the log10 of the fourth (R2 files have it the other way round).
 - Z counts as depth when the header says *depth*. Otherwise choose its meaning under **Z means** in Add Data.
 
+### ZondRes2D data
+
+- The program's data file (`*.z2d`): a first line naming the columns (`C1 C2 P1 P2 ro_a res …`), then one reading per line with the electrode positions in metres along the line. A `*` stands for an electrode that is not there (pole arrays); decimal commas are read.
+- The measured value is the apparent resistivity `ro_a`. A file with resistances only (`res`) gets the apparent resistivity of electrodes on flat ground; with topography, water or buried electrodes such a file is refused, because that geometric factor is not worked out here.
+- Apparent polarizability (`eta_a`, in %) comes in under **Method: IP**.
+- Every reading is kept: the weight column is not applied.
+- **The model saved in the file**: when the file was saved with a model, choose *ZondRes2D data (.z2d): the model saved in the file* under **Format**. Each cell is drawn as the file gives it; depths are below the surface, so the model hangs from the profile's heights. A file saved before the inversion holds the starting model (one value everywhere).
+- The file's own topography is not used: heights come from the profile, as for every other file.
+- Not read yet: files with several IP time or frequency channels, time-lapse files (`res1 res2 …`), the polarizability model, and the program's binary project files. For those, export the model as [XYZ text](#zondres2d-xyz).
+
+### RES2DINV result
+
+- The result file RES2DINV saves after an inversion (`*.INV`), not the data file (`*.dat`) that goes into it.
+- Every model block is drawn as the file gives it: its edges, its layer, its resistivity. The last iteration is read; its RMS error is kept with the dataset.
+- Depths are below the surface: the model hangs from the profile's heights.
+- The file gives the last layer no bottom. It is drawn as thick as the layers grow, as RES2DINV draws it.
+- The block sensitivity table at the end of the file is used to fade the weakly resolved parts.
+- Read so far: resistivity results without IP, as RES2DINV 3.54 and 3.58 write them, in the usual array formats and in the general array format, with or without topography. The file's own topography is not used: the model hangs from the profile's heights. A robust inversion's absolute error is shown as that, not as RMS. A result with IP values is refused. The readings and the calculated apparent resistivities in the file are not shown yet.
+
 ### Refrapy velocity model
 
 - Refrainv's **Save results**: the header `x z velocity converage standardized coverage sc_v` (Refrapy's own spelling) and one row per cell centre.
@@ -65,7 +114,8 @@ The **Method** row in Add Data is preselected from the file (a velocity file pro
 ### pyGIMLi / BERT data
 
 - The unified data format: the electrode count and positions (`# x z`), then the readings (`# a b m n rhoa err …`), optionally topography.
-- The measured value is `rhoa`, else `r` × `k`, else `u` / `i` × `k`. Units in the column names (`err/%`, `u/mV`, `i/mA`) are applied.
+- The measured value is `rhoa`, else `r` × `k`, else `u` / `i` × `k`. Units in the column names (`err/%`, `u/mV`, `i/mA`) are applied. Comment lines before the electrode count are passed over.
+- A file with resistances (or voltage and current) and no geometric factor `k` gets the factor of electrodes on flat ground, said in Dataset Info. With topography, boreholes or any other layout such a file is refused: save it from pyGIMLi with `rhoa` or `k`.
 - With a **Response file** (one calculated value per reading, e.g. `response.vector`), the misfit comes in too. Add Data looks for one next to the data file.
 - Remote electrodes (far off the line) count as poles. A 3D electrode layout is refused.
 
@@ -104,13 +154,92 @@ How a section is added, hung in depth and drawn is in
   setting. Time zero is estimated from the first arrival, for you to check.
 - Not read: files with several channels, GPS files (`.DZG`), marks.
 
+### GSSI Flex NX radar
+
+- The `.nx` files of GSSI's Flex NX systems (tested with NX15 scans), read by Groundwork itself. One
+  channel; the samples are kept as the file stores them.
+- Trace distances from the file's scans per metre. A file that counts in another unit or was
+  recorded without a wheel needs a trace spacing or a coordinate file.
+- Time zero is the one the file states. The file's dielectric constant is offered as the
+  velocity, marked as an instrument setting.
+- Marks set on the unit are listed in Dataset Info with their scan and time; they are not
+  drawn.
+- Not read: files with several channels, map positions.
+
 ### pulseEKKO radar
 
 - Sensors & Software's pair of files with the same name: the text header `.HD` and the traces
-  `.DT1`. Choose either; the other must lie beside it. 2-byte samples, positions in metres.
+  `.DT1`. Choose either; the other must lie beside it. Positions in metres.
+- Samples of 2 bytes (integers) or 4 bytes (floating-point numbers, tested with files of a
+  multi-channel pulseEKKO array). The sample size is the one the trace headers state when the
+  size of the file fits it. A header file that says another type (those array files say
+  `I*2` for their floats) is wrong about it: the trace headers and the size of the file decide
+  and a note in Dataset Info says so. A size the file does not fit (the traces say 4 bytes,
+  the size says 2), any other sample size and 4-byte samples that are not numbers are refused
+  with the reason.
 - Time zero from the header (*TIMEZERO AT POINT*); positions from the traces, else from the
   starting position and step size. No velocity is in the file: you type it.
-- Not read: the GPS fields of the traces, positions in other units than metres.
+- GPS positions: array radars write a GPS fix (longitude and latitude, WGS84) into each trace
+  header. When nearly every trace holds one, **Positions in the file (GPS)** is offered under
+  **Traces are placed by**; the positions are turned into the project's CRS and the traces
+  follow the track in the order they were recorded, so a swath that doubles back is placed
+  along its whole path. A trace without a fix lies between the fixes before and after it by
+  trace number, and a note says how many. Bytes that do not read as longitudes and latitudes
+  (older layouts) are not offered, and a note says that.
+- Array files: where the trace headers place a receiver and a transmitter across the array,
+  the file is one combination of an array. Its offset beside the line is minus the middle of
+  the two (positive to the left; the sign is taken from one array, and a new profile measures
+  the offset from the coordinates instead). The files of one swath are found by their number
+  of traces and the time of day of their first trace (else, and said so, by their names).
+  Several combinations of a swath can lie at the same offset: each stays a record of its own,
+  and the Files table adds the antennas' separation to the names where it differs. See
+  [Array radar](../howto/array-radar.md#add-the-channel-files).
+- Two header words differ from the description: the "time window" word holds the sampling
+  interval in picoseconds (in every real file seen, of both kinds), which is consistent with
+  the header file's time window; only another number is noted. The "time zero adjustment" word
+  holds, in array files, one whole sample number in every trace: that is no adjustment and is
+  not noted; other numbers are noted and not applied.
+- Not read: positions in other units than metres, the NMEA lines in the `.GP2` files beside
+  array files (the GPS in the trace headers is used instead).
+
+### ImpulseRadar radar
+
+- ImpulseRadar's pair of files with the same name: the text header `.iprh` and the samples
+  `.iprb` (tested with Raptor-45 files). Choose either; the other must lie beside it.
+  16-bit samples, kept as the file stores them.
+- Each file is one channel of an array and comes in as its own radargram, never merged with
+  the others. The time window, the number of samples and traces, the antenna frequency and the
+  distance between traces are taken from the header, and time zero from its zero level. A file
+  recorded by time instead of by the wheel needs a trace spacing or a coordinate file.
+- Chosen together, the channels are listed swath by swath (the file's name without its
+  channel, such as `_A03`) with each antenna's offset from the header's `CH_X_OFFSET` in
+  **Beside the line (m, + left)**. The header does not say which side is positive: Groundwork
+  takes it as left and says so in the dialog; check it against a known feature and change the
+  sign if needed. See [Array radar](../howto/array-radar.md#add-the-channel-files).
+- No velocity is in the file: you type it.
+- Not read: map positions. Refused with the reason: a missing partner
+  file, a header without samples or time window, a data file whose size does not fit whole
+  traces, other sample sizes, fewer than two traces.
+
+### IDS GeoRadar array file
+
+- The `.dt` files an IDS GeoRadar array writes, and the processed copies the survey software
+  makes of them (`.d00`), read by Groundwork itself (tested with files of a 7-channel array,
+  raw and processed). The samples are kept as the file stores them.
+- Each file is one channel of an array and comes in as its own radargram, never merged with
+  the others. Chosen together, the channels are listed swath by swath (a file `LA040034.dt` is
+  channel 4 of swath `LA0034`; the channel is the one the file's header states) with each
+  antenna's offset beside the line, from the header's antenna positions: in the 98 files of 14
+  swaths tested, the offsets agree with the median distance of the GPS positions from the
+  middle channel's track, positive to the left of the direction the traces run. The GPS files
+  beside the files are read only when you choose them as coordinate files in Add Data. See
+  [Array radar](../howto/array-radar.md#add-the-channel-files). The time window and the distance
+  between traces are taken from the file. A processed copy's start time ("Move start time")
+  is taken as time zero and the filters the software applied are listed in Dataset Info; a
+  raw file states no time zero. No velocity is in the file: you type it.
+- Not read: map positions, the antenna frequency. Refused with the reason: files whose
+  first block is not the header block of these files, files without a time window or with
+  other trace layouts, blocks among the traces that are not traces, fewer than two traces.
 
 How a radargram is added, hung and shown is in
 [Ground-penetrating radar](../howto/gpr.md#what-is-covered).

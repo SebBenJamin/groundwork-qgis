@@ -457,13 +457,16 @@ def add_interp_layers(store: ProjectStore, project: QgsProject) -> dict[str, Qgs
     for name in INTERP_NAMES:
         if name in have:
             continue
-        layer = QgsVectorLayer(store.layer_uri(name), TITLES[name], "ogr")
+        uri = store.layer_uri(name)
+        if name == "interp_features":
+            # only the current version is editable here; frozen copies stay out of reach.
+            # The filter is part of the address: setting it afterwards reopens the file
+            # under the loaded layers, which then read no features (B3)
+            uri += f"|subset=\"version_id\" = '{store.current_version().id}'"
+        layer = QgsVectorLayer(uri, TITLES[name], "ogr")
         if not layer.isValid():
             raise ValueError(f"QGIS cannot load layer {name!r} from {store.path}")
-        if name == "interp_features":
-            # only the current version is editable here; frozen copies stay out of reach
-            layer.setSubsetString(f"\"version_id\" = '{store.current_version().id}'")
-        else:
+        if name != "interp_features":
             default_style(layer)
             if name in LAYERS_3D:
                 default_3d(layer)
@@ -495,9 +498,11 @@ def reload_interp_layers(store: ProjectStore, project: QgsProject) -> None:
 class InterpSync:
     """Rebuild the derived layers when the features table is edited in QGIS."""
 
-    def __init__(self, store, project, on_change, version_id, chainages):
+    def __init__(self, store, project, on_change, version_id, chainages, places=None):
+        """``places``: None, or a function giving where the channels of array radars ran
+        (``SectionDataProvider.channel_places``): their pieces lie there, beside the line."""
         self.store, self.project, self.on_change = store, project, on_change
-        self.version_id, self.chainages = version_id, chainages
+        self.version_id, self.chainages, self.places = version_id, chainages, places
         self._layer = interp_layers(store, project).get("interp_features")
         if self._layer is not None:
             self._layer.afterCommitChanges.connect(self._committed)
@@ -505,7 +510,8 @@ class InterpSync:
     def _committed(self) -> None:
         try:
             self.store.drop_orphan_pieces(self.version_id())
-            self.store.rebuild_derived(self.version_id(), self.chainages())
+            self.store.rebuild_derived(self.version_id(), self.chainages(),
+                                       self.places() if self.places is not None else None)
         finally:
             reload_interp_layers(self.store, self.project)
             self.on_change()

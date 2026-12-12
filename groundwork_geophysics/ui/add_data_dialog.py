@@ -8,35 +8,41 @@ or the column assignment changes, never while the user types. No exception leave
 what goes wrong is shown in the preview."""
 from __future__ import annotations
 
+import contextlib
 import functools
+import os
 import json
 import math
+import re
 from pathlib import Path
 
 import numpy as np
 from qgis.core import (Qgis, QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsCsException,
                        QgsPointXY, QgsProject, QgsSettings)
 from qgis.PyQt.QtCore import Qt
+from qgis.PyQt.QtGui import QCursor
 from qgis.gui import QgsDoubleSpinBox
-from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-                                 QFormLayout,
+from qgis.PyQt.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+                                 QFileDialog, QFormLayout,
                                  QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-                                 QPushButton, QRadioButton, QScrollArea, QVBoxLayout, QWidget)
+                                 QProgressDialog, QPushButton, QRadioButton, QScrollArea,
+                                 QVBoxLayout, QWidget)
 
 from .help import add_help_button
 from .add_data_files import READY, FilesBox
 from .. import libs, readers
+from ..core import array_swaths
 from ..core.coverage import overhang_message
 from ..core.layout import model_stations
-from ..core.lines import line_from_cloud
-from ..core.model import Dataset
+from ..core.lines import line_from_cloud, line_from_track
+from ..core.model import Dataset, file_fingerprint
 from ..core.numbers import fmt, fmt_count, fmt_sig, fmt_trim
-from ..core.trace_section import Velocity, depth_at, first_arrival
+from ..core.trace_section import Velocity, depth_at, first_arrival, measured_arrival
 from ..section.readout import format_value, unit_label
 from ..core.placement import Placement, fit_report
 from ..core.roles import VERTICAL_KINDS, ModelColumns, guess_model_columns
 from ..ids import LEGACY_ID
-from ..readers import segy
+from ..readers import coordinate_files, segy
 from ..readers.errors import plain_error
 from ..readers.sounding_base import detect_soundings
 from ..core.coarsen import proposed_block
@@ -47,14 +53,15 @@ from ..section.placement_resolve import NO_STATIONS_NOTE, ProfileLayout, resolve
 from ..section.topography import station_line
 from .columns_box import GUESSED_HINT, REMEMBERED_HINT, ModelColumnsBox
 from .lib_install import start_install
-from .radar_box import RadarBox
+from .radar_box import SOURCE_WORDS, RadarBox
 from .segy_box import FIELD_WORDS, SegyBox
 from .fit_line import WARNING_STYLE, fit_line, show_fit
 from ..core.dataset_types import METHODS, READINGS_KINDS, station_words
 from .placement_widget import PlacementWidget
 from .positions_source import xy_to_store
-from .project_actions import (NotRefreshed, add_data, dataset_options, draft_profile,
-                              read_for)
+from .project_actions import (NotRefreshed, add_data, add_ip_beside, create_profile,
+                              dataset_options, draft_profile, no_ip_values, read_for,
+                              refresh_layers)
 from .table_widgets import PreviewTable, TableOptionsBox
 
 CHOOSE_OTHER = "Choose another file, or another format above."
@@ -62,8 +69,8 @@ SOUNDINGS_HINT = ("This file holds soundings. Import it under Groundwork › Con
                   "Soundings › Import Soundings…")
 MISSING_FILE = "Check the path, or choose another file."
 Z_ITEMS = [("Choose…", None)] + list(VERTICAL_KINDS)
-FILE_FILTER = ("Model and data files (*.dat *.txt *.csv *.xyz *.vtk *.data *.ohm *.sgy "
-               "*.segy *.dzt *.dt1 *.hd);;All files (*)")
+FILE_FILTER = ("Model and data files (*.dat *.txt *.csv *.xyz *.vtk *.inv *.z2d *.data *.ohm "
+               "*.sgy *.segy *.dzt *.nx *.dt1 *.hd *.iprb *.iprh *.dt *.d00);;All files (*)")
 #: readers whose files hold readings and take a model-response file
 RESPONSE_READERS = ("bert_data",)
 #: response files looked for next to a data file
@@ -83,11 +90,13 @@ OUTSIDE_CRS = ("These positions lie outside the area where {crs} is used. Check 
 ADD_ANYWAY = " Add it anyway?"
 SEGY = "segy"
 #: readers of radar files (``radar_box.RadarBox``)
-RADAR_READERS = ("gssi_dzt", "pulseekko")
+RADAR_READERS = ("gssi_dzt", "gssi_nx", "pulseekko", "impulseradar", "ids_dt")
 #: the last radar settings that are not about one file: where time zero lies, how the traces
-#: are placed (never the velocity, time zero or height)
+#: are placed; and the velocity the user gave, offered (marked so) only to a file that states
+#: none (never time zero or a height)
 RADAR_SETTINGS_KEY = f"{LEGACY_ID}/import/radar"
 RADAR_REMEMBERED = ("zero", "position")
+RADAR_KEPT = RADAR_REMEMBERED + ("velocity",)
 SEGYIO = "segyio"
 SEGYIO_MISSING = ("Reading SEG-Y needs the free library segyio (0.4 MB), which is not "
                   "installed.")
@@ -129,9 +138,40 @@ GUESSED_ELECTRODES = ("{Words}: none in this file; guessed from the top row of c
 NAMED_STATIONS = ("{Words}: taken from the shot and geophone points saved next to the file: "
                   "{n}, about {spacing} m apart. Shown as a guess until real positions are "
                   "imported.")
-METHOD_TIP = "Method of the data, and of the station set made from the positions"
+METHOD_TIP = ("Method of the data, and of the station set made from the positions. IP reads "
+              "the file's IP values (chargeability, phase) in place of its resistivity; "
+              "ERT + IP adds both, as two datasets.")
+IP_QUANTITIES = ("chargeability", "phase", "polarizability", "ip")
+#: the Method choice that adds a file twice: its resistivity as ERT, its IP values as IP
+ERT_IP = "ert+ip"
+ERT_IP_TABLE = ("A table brings in one value column at a time: add it once as ERT and once "
+                "as IP.")
 READINGS_METHOD_TIP = "Measured ERT data: the method is ERT"
 ERROR_STYLE = "color: #b00020;"
+NO_RULE = "Enter how the name of each file's coordinate file is made from the file's name."
+NO_COORDINATE_FILE = "No coordinate file named {name} beside it"
+#: several files: from this many on, Add shows its progress and can be cancelled
+PROGRESS_FROM = 5
+ADDING = "Adding file {k} of {n}…"
+STOPPED = "Stopped: {added} of {n} files added, {left} not added (Add them again to go on)."
+ALREADY_THERE = "Already on this profile"
+ALREADY_THERE_TIP = ("This file is already a dataset of the profile, so it is left out. To have it "
+                     "there a second time, add it on its own.")
+ALL_THERE = "Nothing to add: every file is already on its profile."
+MAKE_PROFILE_FIRST = "No profile yet"
+MAKE_PROFILE_TIP = ("Without coordinates there is no line to make a profile from: make the "
+                    "profile with Groundwork › New Profile…, then choose it here")
+NO_PROFILES_YET = ("These files bring no coordinates, so each swath needs a profile line to lie "
+                   "on, and the project has no profile yet. Make the profiles with Groundwork › "
+                   "New Profile…; the files you chose stay here.")
+NO_PROFILES_YET_TABLES = ("Each swath needs a profile line to lie on, and the project has no "
+                          "profile yet. Choose A coordinate file under Traces are placed by to "
+                          "make the profiles from the files' coordinates, or make them with "
+                          "Groundwork › New Profile…; the files you chose stay here.")
+SWATH_NO_LINE = "No line for the swath {swath}: {why}"
+STATED_DISAGREES = ("The file states {stated} m beside the line; its coordinates put it "
+                    "{measured} m beside the line. The measured value is used.")
+MEASURED_TIP = "Measured from the file's coordinates: its usual distance from the line."
 
 
 def _holds_soundings(path) -> bool:
@@ -158,19 +198,27 @@ def size_decimals(step: float) -> int:
     return 2
 
 
-def guess_response(path) -> str:
+def _ip_named(path: Path) -> bool:
+    """True when a response file's name says IP (``line_ip_response.vector``)."""
+    return "ip" in re.split(r"[^a-z0-9]+", path.stem.lower())
+
+
+def guess_response(path, ip: bool = False) -> str:
     """The model-response file next to a data file, or "" when none or several fit.
 
     Tries the known names first, then the only ``*response*.vector`` / ``*.response``
-    file in the folder (e.g. ``T3_response.vector`` next to ``T3_measured.data``).
+    file in the folder (e.g. ``T3_response.vector`` next to ``T3_measured.data``). With
+    ``ip`` only a file whose name says IP counts (``<stem>_ip_response.vector``), and
+    without it no such file: a resistivity response is never taken for the IP values'.
     """
     data = Path(path)
     for pattern in RESPONSE_NAMES:
         candidate = data.parent / pattern.format(stem=data.stem)
-        if candidate.is_file():
+        if not ip and candidate.is_file() and not _ip_named(candidate):
             return str(candidate)
     found = {p for p in data.parent.glob("*response*.vector") if p.is_file()}
     found |= {p for p in data.parent.glob("*.response") if p.is_file()}
+    found = {p for p in found if _ip_named(p) == ip}
     return str(found.pop()) if len(found) == 1 else ""
 
 
@@ -218,11 +266,13 @@ def describe(result: readers.ReaderResult, z_kind: str | None, sample: int = 0,
     mesh = result.mesh
     r = getattr(mesh, "readings", None)
     if r is not None:
-        x0, x1 = float(np.nanmin(r.a)), float(np.nanmax(np.r_[r.b, r.m, r.n]))
+        every = np.r_[r.a, r.b, r.m, r.n]
+        x0, x1 = float(np.nanmin(every)), float(np.nanmax(every))
         text = f"{len(r)} readings, electrodes x {fmt(x0)} – {fmt(x1)} m"
         if r.has_calculated:
-            rms, chi2 = r.rms_percent(), r.chi2()
-            text += f" · misfit RMS {fmt(rms)} %" if rms is not None else ""
+            rms, chi2 = r.rms(), r.chi2()
+            if rms is not None:
+                text += f" · misfit RMS {fmt(rms)} {r.misfit_unit}".rstrip()
             text += f", χ² {fmt(chi2, 2)}" if chi2 is not None else ""
         else:
             text += " · measured data only (add a response file for the misfit)"
@@ -250,9 +300,61 @@ def describe(result: readers.ReaderResult, z_kind: str | None, sample: int = 0,
     return text + (f" (first {sample} rows)" if sample else "")
 
 
+def left_out_reason(status: str, path) -> str:
+    """The reason in a file's status without its own name, so that the files left out for
+    the same reason count together: "No coordinate file named LA010001.DT.gps beside it"
+    is "No coordinate file named <file>.gps beside it"."""
+    p = Path(path)
+    out = status
+    for part in (p.name, p.stem):
+        if part:
+            out = re.sub(re.escape(part), "<file>", out, flags=re.IGNORECASE)
+    return out
+
+
+def _reason_line(reason: str, n: int) -> str:
+    """"284 files: no coordinate file named <file>.gps beside them" (the case of the names
+    kept; only the first letter of the reason is lowered)."""
+    text = reason[:1].lower() + reason[1:]
+    if n != 1:
+        text = text.replace("beside it", "beside them")
+    return f"{_count(n, 'file')}: {text}"
+
+
+def left_out_lines(left: list[str], reasons: list[str], most: int = 8,
+                   lines: int = 5) -> list[str]:
+    """The files left out, one line each ("name (why)"); more than ``most`` of them as one
+    line per reason with its count (``reasons``: each file's, without its name,
+    ``left_out_reason``), the most frequent first, at most ``lines`` of them and "and N more
+    reasons", so that the question stays readable."""
+    if len(left) <= most:
+        return left
+    counts: dict[str, int] = {}
+    for reason in reasons:
+        counts[reason] = counts.get(reason, 0) + 1
+    ranked = sorted(counts.items(), key=lambda kv: -kv[1])
+    out = [_reason_line(reason, n) for reason, n in ranked[:lines]]
+    if len(ranked) > lines:
+        out.append(f"and {_count(len(ranked) - lines, 'more reason')}")
+    return out
+
+
+def left_out_sentence(left: list[str], reasons: list[str]) -> str:
+    """The files left out in one line for the message bar: their names when they are few
+    (at most 3), else counted by reason (at most two reasons and "and N more reasons")."""
+    if len(left) <= 3:
+        return ", ".join(left)
+    return "; ".join(left_out_lines(left, reasons, most=0, lines=2))
+
+
 def unplaced_rows(provenance: dict) -> int:
     """Rows of a map file left out because their easting or northing is -9999."""
     return int(provenance.get("n_unplaced") or 0)
+
+
+def _count(n: int, word: str) -> str:
+    """"1 swath", "14 swaths"."""
+    return f"{n} {word}{'' if n == 1 else 's'}"
 
 
 def _rows_word(n: int) -> str:
@@ -274,18 +376,20 @@ def _remember_segy(options: dict) -> None:
 
 def _remember_radar(options: dict) -> None:
     QgsSettings().setValue(RADAR_SETTINGS_KEY, json.dumps(
-        {k: options[k] for k in RADAR_REMEMBERED if k in options}))
+        {k: options[k] for k in RADAR_KEPT if k in options}))
 
 
 def radar_file(path: str) -> str:
     """The file a radar dataset is read from: a pulseEKKO header (.hd) stands for the trace
-    file (.dt1) of the same name beside it; any other path as it is."""
+    file (.dt1) and an ImpulseRadar header (.iprh) for the data file (.iprb) of the same name
+    beside it; any other path as it is."""
     from ..readers.radar_info import partner
     p = Path(path)
-    if p.suffix.lower() == ".hd":
-        trace_file = partner(p, ".DT1")
-        if trace_file is not None:
-            return str(trace_file)
+    for header, data in ((".hd", ".DT1"), (".iprh", ".IPRB")):
+        if p.suffix.lower() == header:
+            data_file = partner(p, data)
+            if data_file is not None:
+                return str(data_file)
     return str(path)
 
 
@@ -323,6 +427,16 @@ def _guarded(method):
     return run
 
 
+@contextlib.contextmanager
+def wait_cursor():
+    """The wait cursor while something takes seconds (reading many files)."""
+    QApplication.setOverrideCursor(QCursor(Qt.CursorShape.WaitCursor))
+    try:
+        yield
+    finally:
+        QApplication.restoreOverrideCursor()
+
+
 def _label(name: str) -> QLabel:
     label = QLabel()
     label.setObjectName(name)
@@ -342,6 +456,9 @@ class AddDataDialog(QDialog):
         self.last_error = self.last_warning = None
         self._profile_id = profile_id
         self._auto_name = ""
+        self._auto_response = ""
+        self.ip_dataset = None                      # the second dataset of ERT + IP
+        self._ip_checked = None
         self._file = ""                             # the file set_file last showed
         self._soundings_file = False                # it holds soundings: imported elsewhere
         self._sounding_files: list[str] = []        # of several files, those with soundings
@@ -363,6 +480,8 @@ class AddDataDialog(QDialog):
         self.added: list = []                       # (profile, dataset) per file added
         self._segy_key = self._segy_info = None     # (path, mtime) and what its headers say
         self._segy_infos: dict = {}                 # path -> (mtime, info or error), several
+        self._on_profile: dict = {}                 # profile id -> its datasets' (path, sha1)
+        self._sha1s: dict = {}                      # path -> (mtime, sha1), read when needed
         self._radar_zeros: dict = {}                # path -> (key, (time zero s, how) or error)
         self._segy_remembered = False               # the last SEG-Y settings were offered
         self._install_task = None
@@ -371,6 +490,12 @@ class AddDataDialog(QDialog):
         self._radar_key = self._radar_info = None   # (path, mtime, reader) and its header
         self._radar_remembered = False              # the last radar settings were offered
         self._estimated_for = None                  # the read whose first arrival was offered
+        self._rule_for = None                       # the first file whose coordinate file's name
+        #                                             rule was looked for in its folder
+        self._coords: dict = {}                     # path -> (key, positions (store CRS) or why)
+        self._swath_lines: dict = {}                # swath -> (key, (line, middle file) or why)
+        self._gps: dict = {}                        # file -> (key, (positions, why)) of its GPS
+        self._n_traces: dict = {}                   # path -> (mtime, trace count or why)
 
         self.file_edit = QLineEdit()
         self.file_edit.editingFinished.connect(self._file_typed)
@@ -401,6 +526,8 @@ class AddDataDialog(QDialog):
         self.method_combo = QComboBox()
         for text, value in METHODS:
             self.method_combo.addItem(text, value)
+            if value == "ip":
+                self.method_combo.addItem("ERT + IP", ERT_IP)
         self.method_combo.setToolTip(METHOD_TIP)
         self.station_set_combo = QComboBox()
         self.station_set_combo.setObjectName("station_set_combo")
@@ -495,14 +622,21 @@ class AddDataDialog(QDialog):
         self.format_combo.currentIndexChanged.connect(self._format_changed)
         self.response_edit.editingFinished.connect(self._refresh)
         self.z_combo.currentIndexChanged.connect(self._refresh)
-        self.method_combo.currentIndexChanged.connect(self._refresh)
+        self.method_combo.currentIndexChanged.connect(self._method_changed)
         self.station_set_combo.currentIndexChanged.connect(self._refresh)
         self.table_options.changed.connect(self._refresh)
         self.columns_group.changed.connect(self._refresh)
         self.segy_box.changed.connect(self._refresh)
         self.radar_box.changed.connect(self._refresh)
+        self.radar_box.rule_changed.connect(self._rule_typed)
         self.placement.changed.connect(self._refresh)
         self.placement.zero_combo.activated.connect(self._zero_activated)
+        # a profile made or deleted while the dialog is open is offered at once
+        self._profiles_offered = [(p.id, p.name) for p in store.profiles()]
+        self._adding = False
+        listeners = getattr(provider, "on_change", None)
+        if isinstance(listeners, list):
+            listeners.append(self._profiles_changed)
         self._refresh()
         screen = self.screen().availableGeometry()
         self.resize(min(760, screen.width() - 40), min(580, screen.height() - 80))
@@ -533,7 +667,7 @@ class AddDataDialog(QDialog):
 
     def _on_map(self) -> bool:
         if self._is_radar():
-            return self.radar_box.position() == "table"
+            return self.radar_box.position() in ("table", "gps")
         if self._is_segy():
             return self.segy_box.position() in ("map", "table")
         return self._is_table() and self.columns_group.columns().position == "map"
@@ -555,6 +689,8 @@ class AddDataDialog(QDialog):
                 options["block"] = list(block)
             return options
         options = {"z_kind": self.z_combo.currentData()} if self.z_combo.currentData() else {}
+        if self.method_combo.currentData() == "ip":
+            options["value"] = "ip"             # the file's IP values, not its resistivity
         response = self.response_edit.text().strip()
         if self._reader() in RESPONSE_READERS and response:
             resp, data = Path(response), Path(self._path())   # kept next to the data file
@@ -564,14 +700,21 @@ class AddDataDialog(QDialog):
 
     def _radar_options(self, path: str) -> dict:
         """The radar box's options for ``path`` (the fit is a placement, not an option); a
-        pulseEKKO line names its header file, which is read with it."""
+        pulseEKKO line or an ImpulseRadar channel names its header file, which is read with
+        it."""
         from ..readers.radar_info import partner
         options = {k: v for k, v in self.radar_box.options().items()
                    if k not in ("fit_length", "span")}
-        if self._reader() == "pulseekko":
-            header = partner(Path(path), ".HD")
+        header_suffix = {"pulseekko": ".HD", "impulseradar": ".IPRH"}.get(self._reader())
+        if header_suffix:
+            header = partner(Path(path), header_suffix)
             if header is not None and header.parent == Path(path).parent:
                 options["header_file"] = header.name
+        if self._files and options.get("position") == "table":   # each file's own table
+            table = coordinate_files.find(self.radar_box.rule(), Path(path))
+            if table is not None:
+                options["positions_file"] = (table.name if table.parent == Path(path).parent
+                                             else str(table))
         return options
 
     def _sample_options(self) -> dict:
@@ -680,16 +823,36 @@ class AddDataDialog(QDialog):
     def set_files(self, paths) -> None:
         """One file: the dialog as always. Several: the first file's settings for all, and a
         row per file saying which profile it goes to."""
+        with wait_cursor():                         # many files take seconds to look at
+            self._set_files(paths)
+
+    def _set_files(self, paths) -> None:
         paths = list(dict.fromkeys(radar_file(str(p)) for p in paths))   # a pair is one line
+        places = {}
+        if len(paths) > 1:
+            paths, places = self._arranged(paths)
         self._files = paths if len(paths) > 1 else []
         self._sounding_files = [p for p in self._files if _holds_soundings(p)]
+        self._rule_for = None
+        self._coords, self._swath_lines, self._gps = {}, {}, {}
         if self._files:
             self._file_blocks = {}
             on_map = False                          # known once the first file is read
             self.files_box.set_files(paths, [(p.id, p.name) for p in self.store.profiles()],
-                                     on_map)
+                                     on_map, places)
         self.files_box.setVisible(bool(self._files))
         self.set_file(paths[0] if paths else "")
+
+    def _arranged(self, paths: list[str]) -> tuple[list[str], dict]:
+        """The files in the order of the table and the array channels among them: when the
+        files are radar files, the channels of array swaths come first, swath by swath and
+        channel by channel; every other file after them as chosen (``core.array_swaths``)."""
+        from ..readers.radar_info import array_place
+        found = {}
+        for path in paths:
+            reader = (readers.detect(path) or [None])[0]
+            found[path] = array_place(reader, path) if reader in RADAR_READERS else None
+        return array_swaths.arrange(found)
 
     def _browse_response(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Model Response File", "",
@@ -730,11 +893,23 @@ class AddDataDialog(QDialog):
             self._format_settings(self._path())
         self._refresh()
 
+    @_guarded
+    def _method_changed(self, *_args) -> None:
+        """ERT and IP have their own response files: a guessed one follows the method, a
+        chosen one stays."""
+        if self._path() and self.response_edit.text() == self._auto_response:
+            self._guess_response(self._path())
+        self._refresh()
+
+    def _guess_response(self, path: str) -> None:
+        self._auto_response = guess_response(path, self.method_combo.currentData() == "ip") \
+            if self._reader() in RESPONSE_READERS else ""
+        self.response_edit.setText(self._auto_response)
+
     def _format_settings(self, path: str) -> None:
         """A response file for a readings format; for a text table the remembered settings
         when this file has the same columns as the last one, else the guessed layout."""
-        self.response_edit.setText(guess_response(path) if self._reader() in RESPONSE_READERS
-                                   else "")
+        self._guess_response(path)
         if not self._is_table() or self._table_key is not None:
             return
         try:
@@ -785,7 +960,7 @@ class AddDataDialog(QDialog):
             self._read_key = None
             self._result = read_for(self.store, profile, path, reader,
                                     {k: v for k, v in self._reader_options().items()
-                                     if k != "z_kind"})
+                                     if k not in ("z_kind", "value")})   # as the file is
             self.z_combo.blockSignals(True)         # unknown -> choose
             self.z_combo.setCurrentIndex(max(0, self.z_combo.findData(self._result.z_kind)))
             self.z_combo.blockSignals(False)
@@ -803,7 +978,50 @@ class AddDataDialog(QDialog):
             self._result = read_for(self.store, profile, path, reader, self._sample_options(),
                                     SAMPLE_ROWS if self._is_table() else None)
             self._read_key = self._key(profile)
+        if self.method_combo.currentData() == "ip" and self._result is not None:
+            no_ip_values(self._result, path)        # never a resistivity under an IP name
+        if self._both() and self._result is not None:
+            self._check_ip(path, profile)
         return self._result
+
+    def _method(self) -> str:
+        """The method the data shown gets: ERT for ERT + IP (the IP values follow)."""
+        data = self.method_combo.currentData()
+        return "ert" if data == ERT_IP else data
+
+    def _both(self) -> bool:
+        return self.method_combo.currentData() == ERT_IP
+
+    def _ip_response(self, path: str) -> str:
+        """The IP response next to ``path`` as it is stored: its name when it lies beside
+        the data file; "" when there is none."""
+        if self._reader() not in RESPONSE_READERS:
+            return ""
+        found = guess_response(path, True)
+        return Path(found).name if found else ""
+
+    def _check_ip(self, path: str, profile=None) -> None:
+        """ERT + IP: the file's IP values must read before anything is added."""
+        if self._is_table() or self._is_traces():
+            raise ValueError(ERT_IP_TABLE if self._is_table() else
+                             f"{Path(path).name}: no IP values are read from this file.")
+        options = {k: v for k, v in self._reader_options().items() if k != "response"}
+        options["value"] = "ip"
+        if self._ip_response(path):
+            options["response"] = self._ip_response(path)
+        key = (path, self._reader(), json.dumps(options, sort_keys=True, default=str))
+        if key != self._ip_checked:
+            no_ip_values(read_for(self.store, profile, path, self._reader(), options), path)
+            self._ip_checked = key
+
+    def _add_ip(self, dataset, path: str, name: str) -> None:
+        """ERT + IP: the IP values of ``path`` as a second dataset beside ``dataset``."""
+        try:
+            self.ip_dataset = add_ip_beside(self.store, dataset, Path(path), f"{name} IP",
+                                            self.provider, self._ip_response(path))
+        except NotRefreshed as exc:                 # saved: never reported as a failure
+            self.ip_dataset = exc.saved
+            self._warn(str(exc))
 
     def _key(self, profile) -> tuple:
         """What the read depends on; a section's velocity and time zero only hang it."""
@@ -815,7 +1033,7 @@ class AddDataDialog(QDialog):
     def _draft(self):
         """(profile, station sets, new station set) the placement gives; nothing saved."""
         return draft_profile(self.store, self.placement.placement(), self._name(),
-                             self.method_combo.currentData())
+                             self._method())
 
     # -- preview -----------------------------------------------------------------------------
     @_guarded
@@ -824,7 +1042,11 @@ class AddDataDialog(QDialog):
             return
         self._busy = True
         try:
-            self._update()
+            if self._files:                         # every file is looked at: seconds
+                with wait_cursor():
+                    self._update()
+            else:
+                self._update()
         finally:
             self._busy = False
             for label in (self.summary_label, self.missing_label, self.fit_label,
@@ -872,7 +1094,10 @@ class AddDataDialog(QDialog):
                 return
             problems = self.segy_box.read_problems()  # velocity etc. only hang it
         elif radar and self._path():
+            self.radar_box.set_several(bool(self._files), bool(self.files_box.places()))
             self._radar_headers()
+            self._sync_rule()
+            self._coordinate_preview()
             problems = self.radar_box.read_problems()  # velocity, time zero only hang it
         self._sync_placement(not problems)
         self._sync_coarse(table and bool(self._path()) and not problems)
@@ -912,12 +1137,19 @@ class AddDataDialog(QDialog):
         z_kind = self.columns_group.columns().vertical_kind if table else \
             self.z_combo.currentData()
         if radar and result.traces is not None:
-            self._offer_time_zero(result)
+            if self._offer_time_zero(result) and several:
+                self._check_files(True)             # the rows waited for this time zero
             self.summary_label.setText(describe_radar(result.traces, self._reader_options()))
         else:
             self.summary_label.setText(describe(result, z_kind,
                                                 SAMPLE_ROWS if table and self._more else 0,
                                                 self._reader_options()))
+            if self._both():                        # said before Add: two datasets are made
+                response = self._ip_response(self._path())
+                self.summary_label.setText(
+                    self.summary_label.text() + " · the IP values are added as a second "
+                    f"dataset, “{self._name()} IP”" + (
+                        f", with the misfit from {response}" if response else ""))
         if result.traces is not None and self._trace_box().hang_problems():
             self.missing_label.setText(" ".join(self._trace_box().hang_problems()))
         if several:                                 # the summary is the first file's
@@ -995,51 +1227,76 @@ class AddDataDialog(QDialog):
         key = (str(path), path.stat().st_mtime if path.is_file() else None, self._reader())
         if key != self._radar_key:
             self._radar_key = self._radar_info = None
-            if self._reader() == "pulseekko":
-                from ..readers.pulseekko import inspect
-            else:
-                from ..readers.gssi_dzt import inspect
+            from ..readers.radar_info import module_of
+            inspect = module_of(self._reader()).inspect
             info = inspect(path)
             self.radar_box.set_info(info, str(path))
             if not self._radar_remembered:          # the last file's choices, once
                 self._radar_remembered = True
                 last = _remembered(RADAR_SETTINGS_KEY) or {}
-                self.radar_box.set_options({k: last[k] for k in RADAR_REMEMBERED if k in last})
+                velocity = last.get("velocity")
+                last = {k: last[k] for k in RADAR_REMEMBERED if k in last}
+                if last.get("position") == "table" and self._files and \
+                        not self._tables_beside():
+                    del last["position"]            # no coordinate files here: the box's own
+                self.radar_box.set_options(last)
+                # the user's own last velocity, marked so, for a file that states none
+                self.radar_box.set_remembered_velocity(velocity)
             self._radar_key, self._radar_info = key, info
         self.radar_box.setVisible(True)
 
-    def _offer_time_zero(self, result) -> None:
-        """Time zero estimated from the first arrival of the file just read (its leading
-        samples that are not data left out), offered once per read when the file states
-        none; the box keeps a number from the file or the user."""
+    def _tables_beside(self, most: int = 5) -> bool:
+        """Whether one of the first files chosen has a coordinate file beside it (a table
+        of numbers named after the file)."""
+        for path in self._files[:most]:
+            if any(coordinate_files.holds_numbers(table) for table in (
+                    coordinate_files.find(rule, path)
+                    for rule in coordinate_files.candidate_rules(path)) if table is not None):
+                return True
+        return False
+
+    def _offer_time_zero(self, result) -> bool:
+        """The first arrival of the file just read (its leading samples that are not data
+        left out), measured once per read: offered as time zero when the file states none
+        (the box keeps a number from the file or the user), and beside the file's own value
+        when it states one, so that the box can say where the two differ. True when it was
+        measured just now."""
         key = (self._radar_key, id(result))
         if key == self._estimated_for:
-            return
+            return False
         self._estimated_for = key
-        if self._radar_info is not None and self._radar_info.time_zero is None:
+        if self._radar_info is not None:
             skip = int(result.provenance.get("reserved_samples") or 0)
-            self.radar_box.set_estimate(first_arrival(result.traces, skip=skip))
+            self.radar_box.set_estimate(*measured_arrival(result.traces, skip=skip))
+            return True
+        return False
 
     def _radar_line(self) -> None:
         """The line through a radargram's coordinate file, in the store's CRS, for the
         placement's "file" source."""
         o = self.radar_box.options()
-        where = {k: o.get(k) for k in ("positions_file", "positions_table",
+        where = {k: o.get(k) for k in ("position", "positions_file", "positions_table",
                                        "positions_columns", "crs")}
         key = ("radar", self._path(), json.dumps(where, sort_keys=True))
         if key != self._line_key:
             self._line, self._line_error = None, ""
             try:
-                if not o.get("positions_file") or self._radar_info is None:
-                    raise ValueError("Choose the coordinate file with the trace positions.")
-                table = Path(o["positions_file"])
-                if not table.is_absolute():
-                    table = Path(self._path()).parent / table
-                xy = segy.table_positions(table, o.get("positions_table") or {},
-                                          o.get("positions_columns") or {},
-                                          np.arange(1, self._radar_info.n_traces + 1))
-                self._line = line_from_cloud(xy_to_store(xy, o.get("crs", ""),
-                                                         self.store.crs_authid, self.project))
+                if o.get("position") == "gps":
+                    xy, why = self._coordinates(self._path())
+                    if xy is None:
+                        raise ValueError(why)
+                else:
+                    if not o.get("positions_file") or self._radar_info is None:
+                        raise ValueError("Choose the coordinate file with the trace positions.")
+                    table = Path(o["positions_file"])
+                    if not table.is_absolute():
+                        table = Path(self._path()).parent / table
+                    xy = xy_to_store(segy.table_positions(
+                        table, o.get("positions_table") or {}, o.get("positions_columns") or {},
+                        np.arange(1, self._radar_info.n_traces + 1)),
+                        o.get("crs", ""), self.store.crs_authid, self.project)
+                # the traces are in recording order: a track that comes back is still a line
+                self._line = line_from_track(xy)
             except ValueError as exc:
                 self._line_error = str(exc)
             self._line_key = key
@@ -1199,28 +1456,293 @@ class AddDataDialog(QDialog):
         self._segy_key = None                       # read the headers now
         self._refresh()
 
+    # -- coordinate files beside several radar files ------------------------------------------
+    def _rule_typed(self) -> None:
+        """The rule was typed: it is the user's from now on, whatever the folder holds."""
+        self._rule_for = self._path()
+
+    def _sync_rule(self) -> None:
+        """The name rule of the coordinate files, looked for in the first file's folder once
+        per choice of files (and never over what the user typed), and what it gives for the
+        first file; that file's table is the one whose layout and columns are chosen above."""
+        box = self.radar_box
+        if not (self._files and box.position() == "table" and self._radar_info is not None):
+            return
+        first = Path(self._path())
+        if self._rule_for != str(first):
+            self._rule_for = str(first)
+            # the rule that finds a table of numbers beside the most files chosen, not only
+            # beside the first (a stray log beside one file must not win)
+            found, _n = coordinate_files.best_rule(self._files)
+            if found and not box.rule():
+                box.set_rule(found)
+        rule = box.rule()
+        name = coordinate_files.file_name(rule, first)
+        table = coordinate_files.find(rule, first)
+        if not rule:
+            box.set_rule_state("", False, NO_RULE)
+        elif table is None:
+            box.set_rule_state(f"{first.name}: no file named {name}", False,
+                               NO_COORDINATE_FILE.format(name=name) + f" ({first.name})")
+        else:
+            box.set_rule_state(f"{first.name}: {table.name}", True)
+            if str(table) != box.coords.path_text():
+                box.set_positions_file(str(table))      # its layout is guessed, columns chosen
+
+    def _coordinate_preview(self) -> None:
+        """With "A coordinate file": the first rows of the (first file's) coordinate file in
+        the preview, the columns numbered and each chosen column named in its header, so
+        that the columns are picked seeing the numbers."""
+        coords = self.radar_box.coords
+        table = coords.preview if self.radar_box.position() == "table" else None
+        self._preview_group.setVisible(table is not None)
+        if table is None:
+            self._preview_group.setTitle("Preview")
+            return
+        numbered = TextTable([f"Column {i}" if n.lower() == f"column {i}" else
+                              f"Column {i}: {n}" for i, n in enumerate(table.names, 1)],
+                             table.cells, table.line_numbers, table.decimal_comma)
+        self._preview_group.setTitle(f"Preview of {Path(coords.path_text()).name}")
+        self.preview_table.show(numbered, coords.roles(), PREVIEW_ROWS)
+
+    def _trace_count(self, path: str):
+        """The number of traces of the radar file, or why it cannot be read."""
+        path = str(path)
+        mtime = Path(path).stat().st_mtime
+        cached = self._n_traces.get(path)
+        if cached is None or cached[0] != mtime:
+            try:
+                from ..readers.radar_info import module_of
+                cached = (mtime, module_of(self._reader()).inspect(Path(path)).n_traces)
+            except (OSError, ValueError) as exc:
+                cached = (mtime, str(exc))
+            self._n_traces[path] = cached
+        return cached[1]
+
+    def _coordinates(self, path: str):
+        """``(positions, "")`` of each trace of the radar file in the store's CRS, from the
+        coordinate file beside it that the rule names and the layout and columns of the box;
+        ``(None, why)`` when the file has none or it cannot be used. Kept per file and layout."""
+        o = self.radar_box.options()
+        if o.get("position") == "gps":
+            return self._gps_coordinates(path)
+        rule = self.radar_box.rule()
+        table = coordinate_files.find(rule, Path(path))
+        if table is None:
+            name = coordinate_files.file_name(rule, path)
+            return None, (NO_COORDINATE_FILE.format(name=name) if name else NO_RULE)
+        layout = {k: o.get(k) for k in ("positions_table", "positions_columns", "crs")}
+        n = self._trace_count(path)
+        key = (str(table), table.stat().st_mtime, json.dumps(layout, sort_keys=True), n,
+               self.store.crs_authid)
+        cached = self._coords.get(path)
+        if cached is None or cached[0] != key:
+            try:
+                if isinstance(n, str):
+                    raise ValueError(n)
+                xy = segy.table_positions(table, layout["positions_table"] or {},
+                                          layout["positions_columns"] or {},
+                                          np.arange(1, n + 1))
+                cached = (key, (xy_to_store(xy, o.get("crs", ""), self.store.crs_authid,
+                                            self.project), ""))
+            except ValueError as exc:
+                cached = (key, (None, str(exc)))
+            self._coords[path] = cached
+        return cached[1]
+
+    def _gps_coordinates(self, path: str):
+        """``(positions, "")`` of each trace of the radar file in the store's CRS, from the
+        GPS positions its trace headers hold (WGS84, reprojected); ``(None, why)`` when it has
+        none. Kept per file and project CRS."""
+        from ..readers.radar_info import GPS_CRS, module_of
+        try:
+            key = (Path(path).stat().st_mtime, self.store.crs_authid)
+            cached = self._gps.get(path)
+            if cached is None or cached[0] != key:
+                gps_positions = getattr(module_of(self._reader()), "gps_positions", None)
+                try:
+                    if gps_positions is None:
+                        raise ValueError(f"{Path(path).name}: files of this format hold no GPS "
+                                         "positions.")
+                    lonlat, _missing = gps_positions(Path(path))
+                    cached = (key, (xy_to_store(lonlat, GPS_CRS, self.store.crs_authid,
+                                                self.project), ""))
+                except ValueError as exc:
+                    cached = (key, (None, str(exc)))
+                self._gps[path] = cached
+        except OSError as exc:
+            return None, str(exc)
+        return cached[1]
+
+    def _swath_line(self, swath: str):
+        """``(line, middle file)`` of a swath: the track of its middle channel (the channel
+        whose offset lies in the middle of the swath's; one with no usable coordinate file is
+        passed over), thinned as other lines made from coordinates are. ValueError saying why
+        there is none."""
+        grouped = self.files_box.places()
+        members = array_swaths.swath_members(grouped, swath)
+        middle = array_swaths.middle_channel(
+            members, grouped, lambda p: self._coordinates(p)[0] is not None)
+        if middle is None:
+            raise ValueError(self._coordinates(members[0])[1])
+        xy = self._coordinates(middle)[0]
+        key = (middle, self._coords[middle][0] if middle in self._coords else
+               self._gps[middle][0])
+        cached = self._swath_lines.get(swath)
+        if cached is None or cached[0] != key:
+            try:
+                cached = (key, (line_from_track(xy, array_swaths.TRACK_TOLERANCE)[0], middle))
+            except ValueError as exc:
+                cached = (key, str(exc))
+            self._swath_lines[swath] = cached
+        if isinstance(cached[1], str):
+            raise ValueError(cached[1])
+        return cached[1]
+
+    def _measured(self, path: str, place) -> tuple[float | None, str, str]:
+        """``(offset, tip, why)`` of an array channel placed on the new profile of its swath:
+        the median signed distance of its coordinates from the swath's line (m, 1 cm), what
+        to say about it, and ``why`` when there is none."""
+        xy, why = self._coordinates(path)
+        if xy is None:
+            return None, "", why
+        try:
+            line, middle = self._swath_line(place.group)
+            offset = array_swaths.measured_offset(line, xy)
+        except ValueError as exc:
+            return None, "", SWATH_NO_LINE.format(swath=place.swath, why=exc)
+        tip = MEASURED_TIP
+        # the line is the track of the middle file: its stated offset is the line's own
+        line_at = self.files_box.places()[middle].offset or 0.0
+        stated = None if place.offset is None else round(place.offset - line_at, 2)
+        if array_swaths.disagrees(stated, offset):
+            tip += " " + STATED_DISAGREES.format(stated=fmt(stated, 2), measured=fmt(offset, 2))
+        return offset, tip, ""
+
     # -- several files -----------------------------------------------------------------------
     def _check_files(self, columns_ok: bool) -> None:
-        """Each file's row: the coarser cells offered for it and whether it is ready."""
+        """Each file's row: the coarser cells offered for it and whether it is ready; for
+        the channels of an array its offset beside the line and what will be made."""
         box = self.files_box
         box.set_on_map(self._on_map())
         names = self._table.names if self._is_table() and self._table is not None else None
         box.show_time_zero(self._is_radar())
-        for row, (path, target) in enumerate(box.targets()):
+        box.show_cells(self._is_table())
+        rows = box.targets()
+        statuses = []
+        for row, (path, target) in enumerate(rows):
             problem = self._file_problem(path, target, names, columns_ok)
+            place, tip, measured = box.place(row), "", None
+            if place is not None:
+                problem = problem or box.offset_problem(row)
+                if not problem and target == FilesBox.NEW:
+                    measured, tip, problem = self._measured(path, place)
+                box.set_measured(row, measured if not problem else None, tip)
             box.set_cells(row, "" if problem else self._cells_offer(path))
-            box.set_status(row, problem or READY)
+            if problem == ALREADY_THERE:
+                tip = ALREADY_THERE_TIP
+            elif problem == MAKE_PROFILE_FIRST:
+                tip = MAKE_PROFILE_TIP
+            box.set_status(row, problem or READY,
+                           tip if problem in ("", ALREADY_THERE, MAKE_PROFILE_FIRST) else "")
+            statuses.append(problem or READY)
             if self._is_radar():
                 box.set_time_zero(row, self._time_zero_text(path))
+        self._array_summary(rows, statuses)
+
+    def _array_summary(self, rows: list, statuses: list[str]) -> None:
+        """What Add will do with the swaths, in plain words, above the table; and the sentence
+        about the side of the offsets when a file does not let it be known."""
+        box = self.files_box
+        places = box.places()
+        if not places:
+            box.set_summary("")
+            box.set_note("")
+            return
+        grouped = [i for i, (path, _t) in enumerate(rows) if path in places]
+        swaths = {places[rows[i][0]].group for i in grouped}
+        new = {places[rows[i][0]].group for i in grouped if rows[i][1] == FilesBox.NEW}
+        other_new = sum(1 for path, t in rows if path not in places and t == FilesBox.NEW)
+        existing = [i for i in grouped if rows[i][1] not in (None, FilesBox.NEW)]
+        homeless = sum(1 for i in grouped if rows[i][1] is None)
+        text = f"{_count(len(swaths), 'swath')}, {_count(len(grouped), 'radargram')}"
+        parts = []
+        position = self.radar_box.position()
+        coords = ""
+        if position in ("table", "gps"):            # counted honestly, file by file
+            placed = {rows[i][0] for i in grouped if self._coordinates(rows[i][0])[0] is not None}
+            what = "GPS positions" if position == "gps" else "a coordinate file"
+            if len(placed) < len(grouped):          # said only when some have none
+                coords = f"{len(placed)} with {what}, {len(grouped) - len(placed)} without"
+            new = {places[rows[i][0]].group for i in grouped
+                   if rows[i][1] == FilesBox.NEW and rows[i][0] in placed}
+        elif homeless and not self.store.profiles():  # the real blocker, said at once
+            box.set_summary(NO_PROFILES_YET if not self._tables_beside() else
+                            NO_PROFILES_YET_TABLES)
+            box.set_note(" ".join(dict.fromkeys(p.note for p in places.values() if p.note)))
+            return
+        if new:
+            source = "the files' GPS positions" if position == "gps" else "the coordinate files"
+            parts.append(f"{_count(len(new), 'new profile')} from {source}")
+        if existing:
+            parts.append(("all" if len(existing) == len(grouped) else str(len(existing)))
+                         + " on existing profiles")
+        if homeless:
+            parts.append(("all" if homeless == len(grouped) else str(homeless))
+                         + " without a profile yet")
+        if coords or parts:
+            text += ": " + "; ".join(t for t in (coords, ", ".join(parts)) if t)
+        if len(rows) > len(grouped):
+            text += f"; {_count(len(rows) - len(grouped), 'other file')}"
+            if other_new:
+                text += f" ({_count(other_new, 'new profile')})"
+        there = sum(1 for status in statuses if status == ALREADY_THERE)
+        left = sum(1 for status in statuses if status != READY) - there
+        if there:
+            text += f". {there} already on {'its' if there == 1 else 'their'} profile"
+        if left:
+            text += f". {left} cannot be added yet"
+        if there or left:
+            text += "."
+        box.set_summary(text)
+        box.set_note(" ".join(dict.fromkeys(p.note for p in places.values() if p.note)))
+
+    def _already_there(self, path: str, target) -> bool:
+        """Whether ``path`` is already a dataset of the profile ``target``: the same path,
+        or a file of the same name and size with the same content (a copy elsewhere)."""
+        if target in (None, FilesBox.NEW):
+            return False
+        there = self._on_profile.get(target)
+        if there is None:
+            folder = str(Path(self.store.path).parent)   # paths under it are kept relative
+            there = self._on_profile[target] = [
+                (os.path.normcase(os.path.normpath(os.path.join(folder, d.source_path))),
+                 d.source_sha1)
+                for d in self.store.datasets(target) if d.source_path]
+        mine = os.path.normcase(os.path.abspath(path))
+        if any(p == mine for p, _sha in there):
+            return True
+        same_name = [sha for p, sha in there if os.path.basename(p) == os.path.basename(mine)]
+        if not same_name:
+            return False
+        mtime = Path(path).stat().st_mtime
+        known = self._sha1s.get(path)
+        if known is None or known[0] != mtime:
+            known = self._sha1s[path] = (mtime, file_fingerprint(path)[1])
+        return known[1] in same_name
 
     def _file_problem(self, path: str, target, names, columns_ok: bool) -> str:
         if not Path(path).is_file():
             return "File not found"
+        if self._already_there(path, target):
+            return ALREADY_THERE
         if self._is_traces():
             problem = (self._segy_file_problem(path, columns_ok) if self._is_segy() else
                        self._radar_file_problem(path, columns_ok))
             if problem:
                 return problem
+            if target is None and path in self.files_box.places() and not self._on_map():
+                return MAKE_PROFILE_FIRST           # no coordinates: no line to make one from
             return "" if target is not None else "Choose a profile"
         if not columns_ok:
             return "Assign the columns first (above)"
@@ -1266,16 +1788,20 @@ class AddDataDialog(QDialog):
     def _radar_file_problem(self, path: str, settings_ok: bool) -> str:
         """Why one of several radar files cannot be added with the box's settings ("" when it
         can). Every file takes the box's velocity, and its own time zero."""
+        table = self.radar_box.position() == "table"
+        gps = self.radar_box.position() == "gps"
+        if table and coordinate_files.find(self.radar_box.rule(), Path(path)) is None:
+            return self._coordinates(path)[1]       # no coordinate file for this file
         if not settings_ok or self.radar_box.problems():
             return "Complete the radargram settings first (above)"
-        if self.radar_box.position() == "table" and path != self._path():
-            return "A coordinate file is for one file: add this file on its own"
+        if table or gps:
+            xy, why = self._coordinates(path)
+            if xy is None:
+                return why
         if self.radar_box.position() == "file":
             try:
-                if self._reader() == "pulseekko":
-                    from ..readers.pulseekko import inspect
-                else:
-                    from ..readers.gssi_dzt import inspect
+                from ..readers.radar_info import module_of
+                inspect = module_of(self._reader()).inspect
                 info = inspect(Path(path))
             except (OSError, ValueError) as exc:
                 return str(exc)
@@ -1289,25 +1815,31 @@ class AddDataDialog(QDialog):
         none: the box's for the file shown above it; for every other file the time zero its
         header states, else its own first-arrival estimate (from the stride of traces the
         estimate takes, ``sample_traces``: the whole file is read only when it is added).
-        The velocity is the box's for all."""
+        With First arrival chosen in the box every file gets its own first arrival, also one
+        whose header states a time zero. The velocity is the box's for all."""
         if path == self._path():
             t = self.radar_box.time_zero()
             if t is None:
                 return "Enter time zero first (above)"
             return t, self.radar_box.time_zero_source()
         options = {k: v for k, v in self._radar_options(path).items() if k not in HANG_KEYS}
-        key = (Path(path).stat().st_mtime, self._reader(), json.dumps(options, sort_keys=True))
+        measure = self.radar_box.source_chosen() == "first_arrival"
+        key = (Path(path).stat().st_mtime, self._reader(), json.dumps(options, sort_keys=True),
+               measure)
         cached = self._radar_zeros.get(path)
         if cached is None or cached[0] != key:
             try:
-                if self._reader() == "pulseekko":
-                    from ..readers.pulseekko import inspect, sample_traces
-                else:
-                    from ..readers.gssi_dzt import inspect, sample_traces
+                from ..readers.radar_info import module_of
+                radar = module_of(self._reader())
+                inspect, sample_traces = radar.inspect, radar.sample_traces
                 info = inspect(Path(path))
-                if info.time_zero is not None:
+                found = None
+                if info.time_zero is not None and measure:  # its own, when it is a clear one
+                    t, clear = measured_arrival(sample_traces(Path(path)), skip=info.reserved)
+                    found = (t, "first_arrival") if clear else None
+                if found is None and info.time_zero is not None:
                     found = (float(info.time_zero), "file")
-                else:
+                elif found is None:
                     found = (first_arrival(sample_traces(Path(path)), skip=info.reserved),
                              "estimate")
             except (OSError, ValueError) as exc:
@@ -1316,7 +1848,8 @@ class AddDataDialog(QDialog):
         return cached[1]
 
     def _time_zero_text(self, path: str) -> str:
-        """A radar file's time zero for its row: "55.18 ns (estimated)"."""
+        """A radar file's time zero for its row, its source in the words of the Source choice
+        (``SOURCE_WORDS``): "55.18 ns (first arrival)", "6.5 ns (from the file)"."""
         try:
             found = self._radar_time_zero(path)
         except OSError:
@@ -1325,8 +1858,8 @@ class AddDataDialog(QDialog):
             return ""
         t, how = found
         text = f"{fmt_trim(t * 1e9, 2)} ns"
-        return {"estimate": f"{text} (estimated)", "file": f"{text} (from the file)"}.get(how,
-                                                                                         text)
+        word = SOURCE_WORDS.get("first_arrival" if how == "estimate" else how)
+        return f"{text} ({word})" if word else text
 
     def _cells_offer(self, path: str) -> str:
         """The coarser cells proposed for an over-fine text table ("" for none)."""
@@ -1353,6 +1886,10 @@ class AddDataDialog(QDialog):
                 f"{fmt_trim(block[1] * grid.dz, size_decimals(grid.dz))} m")
 
     def _file_placement(self, path: str, target) -> Placement:
+        if target == FilesBox.NEW and self._is_radar():    # through the file's own positions
+            line, _bends = line_from_track(self._coordinates(path)[0],
+                                           array_swaths.TRACK_TOLERANCE)
+            return Placement(line_xy=line)
         if target == FilesBox.NEW and self._is_segy():    # through the trace positions
             o = self.segy_box.options()
             line, _bends = line_from_cloud(xy_to_store(segy.map_positions(path, o),
@@ -1367,12 +1904,22 @@ class AddDataDialog(QDialog):
             return Placement(line_xy=line)
         return Placement(profile_id=target, zero="station1")
 
-    def _file_options(self, path: str, coarse: bool) -> dict:
+    def _file_options(self, path: str, coarse: bool, array: bool = False,
+                      offset: float | None = None) -> dict:
         if self._is_radar():                        # each line its own header file and
             options = self._radar_options(path)     # time zero; the velocity is shared
             found = self._radar_time_zero(path)
             if not isinstance(found, str):
                 options["time_zero"] = found[0]
+                source = {"file": "file", "estimate": "first_arrival",
+                          "first_arrival": "first_arrival", "user": "user"}.get(found[1])
+                options.pop("time_zero_from", None)     # the box's is the shown file's
+                if source is not None:
+                    options["time_zero_from"] = source
+            if array:                                       # an array channel has its own
+                options.pop("lateral_offset", None)
+                if offset:
+                    options["lateral_offset"] = offset
             return options
         options = {k: v for k, v in self._reader_options().items()
                    if k not in ("block", "response")}
@@ -1380,7 +1927,8 @@ class AddDataDialog(QDialog):
         if coarse and block is not None:
             options["block"] = list(block)
         if self._reader() in RESPONSE_READERS:
-            response = guess_response(path)         # each file's own, next to it
+            response = guess_response(              # each file's own, next to it
+                path, self.method_combo.currentData() == "ip")
             if response:
                 resp = Path(response)
                 options["response"] = (resp.name if resp.parent.resolve() ==
@@ -1393,47 +1941,33 @@ class AddDataDialog(QDialog):
         box = self.files_box
         rows = box.targets()
         ready = [i for i in range(len(rows)) if box.status(i) == READY]
-        left = [f"{Path(rows[i][0]).name} ({box.status(i).lower()})"
-                for i in range(len(rows)) if i not in ready]
+        out = [i for i in range(len(rows)) if i not in ready]
+        left = [f"{Path(rows[i][0]).name} ({box.status(i)[:1].lower()}{box.status(i)[1:]})"
+                for i in out]
+        reasons = [left_out_reason(box.status(i), rows[i][0]) for i in out]
+        there = sum(1 for i in range(len(rows)) if box.status(i) == ALREADY_THERE)
+        listed = left_out_lines(left, reasons)
         if not ready:
-            self._error("No file can be added yet:\n" + "\n".join(left))
+            self._error((ALL_THERE if there == len(rows) else "No file can be added yet:")
+                        + "\n" + "\n".join(listed))
             return
         if left and QMessageBox.question(
                 self, self.windowTitle(),
-                f"{len(left)} of {len(rows)} files cannot be added yet:\n" + "\n".join(left)
+                (f"{len(left)} of {len(rows)} files are already on their profile:\n"
+                 if there == len(left) else
+                 f"{len(left)} of {len(rows)} files cannot be added yet:\n") + "\n".join(listed)
                 + f"\n\nAdd the other {len(ready)} and leave these out?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
-        added, failed, notes = [], [], []
-        for i in ready:
-            path, target = rows[i]
-            try:
-                placement = self._file_placement(path, target)
-                # the file shown above was read whole for its preview: not read again (a
-                # file placed by map positions is read on its own target's line)
-                shown = (self._preview_read() if path == self._path() and not self._on_map()
-                         else None)
-                try:
-                    profile, dataset = add_data(
-                        self.store, placement, Path(path), self._reader(),
-                        self._file_options(path, box.cells_checked(i)),
-                        readers.default_name(path, self._reader() or None),
-                        self.method_combo.currentData(), self.project, self.provider,
-                        result=shown)
-                except NotRefreshed as exc:         # saved: never reported as a failure
-                    profile, dataset = exc.saved
-                    notes.append(str(exc))
-            except Exception as exc:                # noqa: BLE001 - one file must not stop all
-                failed.append(plain_error(exc, path, CHOOSE_OTHER, MISSING_FILE))
-                continue
-            added.append((profile, dataset, placement.profile_id is None))
-            unplaced = unplaced_rows(dataset.provenance)
-            if unplaced:
-                notes.append(f"{_rows_word(unplaced)} of {Path(path).name} "
-                             f"{'has' if unplaced == 1 else 'have'} no map position (-9999) "
-                             f"and {'was' if unplaced == 1 else 'were'} left out.")
+        with wait_cursor():
+            added, failed, notes, stopped = self._add_files(rows, ready)
+        if stopped:
+            notes.insert(0, STOPPED.format(added=len(added), n=len(ready), left=stopped))
         if not added:
+            if stopped:                             # nothing added: the dialog stays as it was
+                self._refresh()
+                return
             self._error("\n".join(failed))
             return
         self.added = [(p, d) for p, d, _new in added]
@@ -1441,12 +1975,12 @@ class AddDataDialog(QDialog):
         self.profile, self.dataset = next(((p, d) for p, d, new in added if new),
                                           self.added[0])
         if left or failed or notes:
-            text = f"{len(added)} of {len(rows)} files added."
+            text = "" if stopped else f"{len(added)} of {len(rows)} files added."
             if left:
-                text += " Left out: " + ", ".join(left) + "."
+                text += " Left out: " + left_out_sentence(left, reasons) + "."
             if failed:
                 text += " Not added: " + " ".join(failed)
-            self._warn(" ".join([text] + notes))
+            self._warn(" ".join(t for t in [text.strip()] + notes if t))
         if self._is_table():
             QgsSettings().setValue(SETTINGS_KEY, json.dumps(
                 {"names": self._table.names, "table": self.table_options.options().to_dict(),
@@ -1456,6 +1990,91 @@ class AddDataDialog(QDialog):
         elif self._is_radar():
             _remember_radar(self._reader_options())
         super().accept()
+
+    def _add_files(self, rows: list, ready: list[int]) -> tuple:
+        """Add the ``ready`` rows one by one, with a progress dialog that can stop before
+        the next file: (added (profile, dataset, new), failed, notes, files not added after
+        a Cancel). A profile made for a swath none of whose files was added is taken away."""
+        box = self.files_box
+        added, failed, notes = [], [], []
+        made: dict[str, str] = {}                   # swath -> the profile made for it here
+        progress = self._progress(len(ready))
+        stopped = 0                                 # files not added after a Cancel
+        for k, i in enumerate(ready):
+            if progress is not None:
+                progress.setValue(k)
+                progress.setLabelText(ADDING.format(k=k + 1, n=len(ready)))
+                QApplication.processEvents()
+                if progress.wasCanceled():          # before the next file: none half-added
+                    stopped = len(ready) - k
+                    break
+            path, target = rows[i]
+            place, offset, new_swath = box.place(i), None, False
+            try:
+                if place is not None:
+                    offset = box.offset(i)
+                if place is not None and target == FilesBox.NEW:    # the swath's profile
+                    if place.group not in made:
+                        made[place.group] = create_profile(
+                            self.store, Placement(line_xy=self._swath_line(place.group)[0]),
+                            place.swath, self._method(), self.project, self.provider).id
+                        new_swath = True
+                    placement = Placement(profile_id=made[place.group], zero="station1")
+                    xy, _why = self._coordinates(path)      # beside the line as measured
+                    offset = array_swaths.measured_offset(
+                        self.store.profile(made[place.group]).chainage.xy, xy)
+                else:
+                    placement = self._file_placement(path, target)
+                # the file shown above was read whole for its preview: not read again (a
+                # file placed by map positions is read on its own target's line)
+                shown = (self._preview_read() if path == self._path() and not self._on_map()
+                         else None)
+                if self._both():                    # before anything of the file is saved
+                    self._check_ip(path)
+                try:
+                    profile, dataset = add_data(
+                        self.store, placement, Path(path), self._reader(),
+                        self._file_options(path, box.cells_checked(i), place is not None,
+                                           offset),
+                        readers.default_name(path, self._reader() or None),
+                        self._method(), self.project, self.provider,
+                        result=shown)
+                except NotRefreshed as exc:         # saved: never reported as a failure
+                    profile, dataset = exc.saved
+                    notes.append(str(exc))
+                if self._both():
+                    self._add_ip(dataset, path, dataset.name)
+            except Exception as exc:                # noqa: BLE001 - one file must not stop all
+                failed.append(plain_error(exc, path, CHOOSE_OTHER, MISSING_FILE))
+                continue
+            added.append((profile, dataset, placement.profile_id is None or new_swath))
+            unplaced = unplaced_rows(dataset.provenance)
+            if unplaced:
+                notes.append(f"{_rows_word(unplaced)} of {Path(path).name} "
+                             f"{'has' if unplaced == 1 else 'have'} no map position (-9999) "
+                             f"and {'was' if unplaced == 1 else 'were'} left out.")
+        if progress is not None:
+            progress.close()
+            progress.deleteLater()
+        for swath, pid in made.items():             # a swath none of whose files was added
+            if not any(p.id == pid for p, _d, _new in added):
+                self.store.delete_profile(pid)
+                refresh_layers(self.store, self.project)
+        return added, failed, notes, stopped
+
+    def _progress(self, n: int):
+        """A progress dialog with Cancel for adding ``n`` files (None for fewer than
+        ``PROGRESS_FROM``: they are added at once)."""
+        if n < PROGRESS_FROM:
+            return None
+        progress = QProgressDialog(ADDING.format(k=1, n=n), "Cancel", 0, n, self)
+        progress.setWindowTitle(self.windowTitle())
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.show()
+        return progress
 
     def _fit_width(self) -> None:
         """Wide enough for the groups shown, so only the height scrolls."""
@@ -1629,12 +2248,23 @@ class AddDataDialog(QDialog):
         data fix it to ERT. ``propose`` False only enables the row. Silent: the preview
         follows in the same refresh."""
         readings = provenance.get("kind") in READINGS_KINDS
+        if readings and provenance.get("has_ip"):
+            readings = False                    # ERT or IP: the file holds both
         proposed = "ert" if readings else (provenance.get("method") or
-                                           ("srt" if quantity == "p_velocity" else "ert"))
+                                           ("srt" if quantity == "p_velocity" else
+                                            "ip" if quantity in IP_QUANTITIES else "ert"))
         self.method_combo.blockSignals(True)
         if propose or readings:
             self.method_combo.setCurrentIndex(max(0, self.method_combo.findData(proposed)))
         self.method_combo.setEnabled(not readings)
+        both = provenance.get("kind") in READINGS_KINDS and not readings
+        for row in range(self.method_combo.count()):    # readings with IP: ERT, IP or both
+            item = self.method_combo.model().item(row)
+            if item is not None:
+                item.setEnabled(not both or self.method_combo.itemData(row) in
+                                ("ert", "ip", ERT_IP))
+        if both and self.method_combo.currentData() not in ("ert", "ip", ERT_IP):
+            self.method_combo.setCurrentIndex(self.method_combo.findData("ert"))
         self.method_combo.setToolTip(READINGS_METHOD_TIP if readings else METHOD_TIP)
         self.method_combo.blockSignals(False)
 
@@ -1647,7 +2277,7 @@ class AddDataDialog(QDialog):
         if placement.profile_id is not None and self.provider is not None and \
                 self.provider.electrodes(placement.profile_id) is not None:
             return ""                               # its other data give them
-        word, words = station_words(self.method_combo.currentData() or "")
+        word, words = station_words(self._method() or "")
         if guess.size < 2:
             return NO_STATIONS_NOTE.format(word=word)
         text = NAMED_STATIONS if named else GUESSED_ELECTRODES
@@ -1667,6 +2297,13 @@ class AddDataDialog(QDialog):
 
     # -- saving ------------------------------------------------------------------------------
     def accept(self) -> None:
+        self._adding = True                         # the profiles it makes are its own
+        try:
+            self._accept()
+        finally:
+            self._adding = False
+
+    def _accept(self) -> None:
         if self._files:
             try:
                 self._accept_files()
@@ -1691,16 +2328,20 @@ class AddDataDialog(QDialog):
                 self._whole_file_line()
                 placement = self.placement.placement()
             placement = self._fitted(placement)
+            if self._both():                        # before anything is saved
+                self._check_ip(path, self._draft()[0] if self._on_map() else None)
             try:
                 self.profile, self.dataset = add_data(
                     self.store, placement, Path(path), self._reader(),
-                    self._reader_options(), self._name(), self.method_combo.currentData(),
+                    self._reader_options(), self._name(), self._method(),
                     self.project, self.provider,
                     self.station_set_combo.currentData() if self._sets else None,
                     result=self._preview_read())
             except NotRefreshed as exc:             # saved: never reported as a failure
                 self.profile, self.dataset = exc.saved
                 self._warn(str(exc))
+            if self._both():
+                self._add_ip(self.dataset, path, self._name())
             # the preview read a sample: the whole file's count is known only now
             unplaced = unplaced_rows(self.dataset.provenance)
             if unplaced:
@@ -1785,4 +2426,26 @@ class AddDataDialog(QDialog):
             self._install_task = None
         self.placement.cancel_pick()
         self.placement.clear_overlay()
+        listeners = getattr(self.provider, "on_change", None)
+        if listeners is not None and self._profiles_changed in listeners:
+            listeners.remove(self._profiles_changed)
         super().done(result)
+
+    def _profiles_changed(self) -> None:
+        """The project changed while the dialog is open: when a profile was made or deleted
+        (New Profile… beside it), the rows and the placement offer the profiles there are now,
+        and the files chosen stay."""
+        if self._adding:
+            return
+        try:
+            now = [(p.id, p.name) for p in self.store.profiles()]
+        except Exception:                           # noqa: BLE001 - a listener never raises
+            return
+        if now == self._profiles_offered:
+            return
+        self._profiles_offered = now
+        self.placement._fill_profiles()
+        if self._files:
+            self.files_box.set_profiles(now)        # emits changed: the rows are checked again
+        else:
+            self._refresh()

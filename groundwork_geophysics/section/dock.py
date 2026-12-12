@@ -8,7 +8,8 @@ so canvas distance == forward profile chainage (what ``cursor_moved``, ``show_cu
 from __future__ import annotations
 
 import os
-from functools import partial
+from dataclasses import replace
+from functools import partial, wraps
 
 import numpy as np
 from qgis.core import (QgsApplication, QgsCoordinateReferenceSystem, QgsLineString, QgsPoint,
@@ -32,6 +33,7 @@ from ..ids import LEGACY_ID
 from .data import identify_layers
 from .dock_context import context_lines
 from .layer_list import FILL_TEXT, LayerList
+from .map_link import cursor_xy
 from .profile_source import SOURCE_ID, clear_sources, is_cleared
 from .readout import format_readout
 from .topo_switch import TopoSwitch
@@ -46,6 +48,10 @@ IMAGE_DIR_KEY = f"{LEGACY_ID}/section/image_dir"   # where Save Section Image…
 DEFAULT_VE = AUTO_VE
 HINT_NO_PROJECT = "No project open."
 HINT_NO_PROFILE = "Choose a profile above, or pick one on the map."
+#: said once a session, when a profile with a row of channels is first shown
+CHANNELS_HINT = ("Left / Right arrow keys or the wheel over the row step through the "
+                 "channels.")
+_CHANNELS_HINT_SHOWN = False
 HINT_NO_PROFILE_LINK = ('Choose a profile above, or <a href="pick">pick one on the map</a>.')
 HINT_HOVER = "Move the mouse over the section to read values."
 MISSING_PROFILE = "Profile not found in the Groundwork project; it may have been deleted."
@@ -79,6 +85,10 @@ COPY_IMAGE_TEXT = "Copy Section Image"
 SAVE_IMAGE_TEXT = "Save Section Image…"
 ZOOM_MAP_TEXT = "Zoom Map to Profile"
 READING = "Reading {name} ({done} of {total})…"
+INTERPOLATING = "Interpolating {name}…"
+#: ms: how often the panel looks whether a model is still being gridded while it draws (a
+#: section that is made faster than this never shows the line)
+WORKING_MS = 400
 READ_CANCELLED = "Reading was cancelled. Open the profile again to read it."
 REFRESH_WEB_TEXT = "Refresh Web Layers"
 REFRESH_WEB_TIP = ("Fetch the strips from web layers (e.g. a survey's live geology) again: "
@@ -92,7 +102,7 @@ APPLIED_ALL = ("Style applied to {n} other {what}(s) of the project. Ctrl+Z in t
 #: Apply Style to All Sections on a fill between soundings
 FILL_ALL_QUESTION = ("{n} other profile(s) show these soundings but have no fill between "
                      "them yet.\n\nAdd the fill there too, with this style? The soundings are "
-                     "not changed, and Remove from profile… on a fill takes it away again.")
+                     "not changed, and Remove from Profile… on a fill takes it away again.")
 FILL_ALL_ADD = "Add Fills and Apply"
 FILL_ALL_ONLY = "Existing Fills Only"
 FILLS_ADDED = "Fill added on {n} profile(s)."
@@ -127,6 +137,21 @@ def show_hidden_text(count: int, boreholes: bool = True, soundings: bool = False
     return f"Show Hidden {hidden_words(boreholes, soundings)} ({count})"
 
 
+def one_pass(method):
+    """``method`` of a widget with a ``provider``, its questions to the project store asked in
+    one pass (``ProjectStore.reading``): the file is opened once, and what a redraw asks again
+    and again is read once. Only for work that never waits for the user (no dialog)."""
+    @wraps(method)
+    def call(self, *args, **kwargs):
+        reading = getattr(getattr(getattr(self, "provider", None), "store", None),
+                          "reading", None)
+        if reading is None:
+            return method(self, *args, **kwargs)
+        with reading():
+            return method(self, *args, **kwargs)
+    return call
+
+
 def _registered_source_for(provider):
     source = QgsApplication.profileSourceRegistry().findSourceById(SOURCE_ID)
     return source if getattr(source, "provider", None) is provider else None
@@ -157,6 +182,7 @@ class Readout(QLabel):
 
 class SectionDock(QDockWidget):
     _reader = None                              # a ModelReader: models read in the background
+    _working_text = None                        # the readout's "Interpolating …" line
     _wanted = None                              # (profile id, name, token) read before it opens
     _refresh_token = None                       # the read a refresh waits for
     cursor_moved = pyqtSignal(float, float)     # forward chainage, elevation
@@ -172,6 +198,10 @@ class SectionDock(QDockWidget):
     #: menu's entries
     view3d_requested = pyqtSignal(str, str)
     zoom_map_requested = pyqtSignal(str)        # profile id: "Zoom Map to Profile"
+    #: (profile id, dataset id): another channel of an array radar is shown on the profile
+    #: (``shown_channel`` says which and how far beside the line); the dataset id is None
+    #: when the profile's channels became separate layers or one row again
+    channel_changed = pyqtSignal(str, object)
 
     def __init__(self, parent=None):
         super().__init__("Geophysics section", parent)
@@ -189,6 +219,10 @@ class SectionDock(QDockWidget):
         self._cursor_s = None
         self._cursor_z = None                   # elevation of a cursor from the 3D view
         self._click_pos = None
+        #: another channel was shown and nothing else changed since: the view's extent is
+        #: the one kept in ``_extent_kept`` (every channel counts in it, shown or not)
+        self._stepping = False
+        self._extent_kept = None
         self.details_popup = None               # details with an "Open in borehole viewer" link
         #: set by the plugin: () -> whether a 3D view is cut along a profile, or None in a
         #: QGIS without 3D views; unset or None leaves the 3D entries out of the profile menu
@@ -237,6 +271,13 @@ class SectionDock(QDockWidget):
         self.section_view_changed.connect(self._show_info)
         self.canvas.installEventFilter(self)
         self.canvas.viewport().installEventFilter(self)
+        # over the section while the channel on screen has no file to be drawn from
+        self.missing_hint = QLabel(self.canvas)
+        self.missing_hint.setObjectName("missing_hint")
+        self.missing_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.missing_hint.setWordWrap(True)
+        self.missing_hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.missing_hint.hide()
         self.guide_line = QGraphicsLineItem()
         pen = QPen(QColor(200, 0, 0), 1.5, Qt.PenStyle.DashLine)
         pen.setCosmetic(True)
@@ -259,6 +300,8 @@ class SectionDock(QDockWidget):
         self.layer_list.style_changed.connect(self._layers_changed)
         self.layer_list.dataset_removed.connect(self._layers_changed)
         self.layer_list.fill_requested.connect(self.add_fill)
+        self.layer_list.channel_shown.connect(self._sync_missing_hint)
+        self.layer_list.channel_shown.connect(self._channels_hint)
         self._reveal: str | None = None         # a fill just added: its row is shown
         self._added_text: str | None = None     # the readout's "… added" line, while news
         self.readout = Readout()
@@ -287,6 +330,32 @@ class SectionDock(QDockWidget):
                                (self.next_shortcut, self._step_next)):
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(slot)
+        # the channels of an array radar: Shift with the same keys (the arrows are in the
+        # channels' row of the Layers list)
+        from .channel_warm import ChannelWarmer
+        from .layer_list import NEXT_CHANNEL_KEY, PREVIOUS_CHANNEL_KEY
+        self.previous_channel_shortcut = QShortcut(QKeySequence(PREVIOUS_CHANNEL_KEY), self)
+        self.next_channel_shortcut = QShortcut(QKeySequence(NEXT_CHANNEL_KEY), self)
+        for shortcut, step in ((self.previous_channel_shortcut, -1),
+                               (self.next_channel_shortcut, 1)):
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(partial(self.step_channel, step))
+        # the arrow keys too, on a profile with a row of channels and while no field, list or
+        # slider of the panel has the keyboard (``_sync_arrow_keys``): elsewhere the keys
+        # stay what they are
+        from .layer_list import NEXT_CHANNEL_ARROW, PREVIOUS_CHANNEL_ARROW
+        self.previous_arrow_shortcut = QShortcut(QKeySequence(PREVIOUS_CHANNEL_ARROW), self)
+        self.next_arrow_shortcut = QShortcut(QKeySequence(NEXT_CHANNEL_ARROW), self)
+        for shortcut, step in ((self.previous_arrow_shortcut, -1),
+                               (self.next_arrow_shortcut, 1)):
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.setEnabled(False)
+            shortcut.activated.connect(partial(self._arrow_step, step))
+        QApplication.instance().focusChanged.connect(self._sync_arrow_keys)
+        self._warmer = ChannelWarmer()
+        self._channel_timer = QTimer(self)      # steps in a burst: one drawing, the last
+        self._channel_timer.setSingleShot(True)
+        self._channel_timer.timeout.connect(self._draw_channel)
         top.addWidget(self.previous_button)
         top.addWidget(self.profile_combo)
         top.addWidget(self.next_button)
@@ -364,6 +433,12 @@ class SectionDock(QDockWidget):
         layout.addLayout(top)
         from .interp_controller import InterpController
         self.interp = InterpController(self)
+        # one setting of a radargram or of the open profile for other profiles: the row
+        # menu's Apply to Other Profiles, the Reference Height dialog's tick and the last
+        # entry of the Topography list
+        from .apply_others import ApplyOthers
+        self.apply_others = ApplyOthers(self)
+        self.layer_list.apply_others = self.apply_others
         # Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) while the panel has focus, as in QGIS
         stack = self.interp.undo.stack
         self.undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)
@@ -380,6 +455,9 @@ class SectionDock(QDockWidget):
         layout.addWidget(self.errors)
         self.setWidget(body)
 
+        self._working_timer = QTimer(self)
+        self._working_timer.setInterval(WORKING_MS)
+        self._working_timer.timeout.connect(self._say_working)
         self._refresh_timer = QTimer(self)      # coalesces bursts of provider changes
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.timeout.connect(self._refresh_now)
@@ -394,8 +472,14 @@ class SectionDock(QDockWidget):
             self.provider.active_profile_id = None
             if self._on_provider_changed in self.provider.on_change:
                 self.provider.on_change.remove(self._on_provider_changed)
+            if self._on_channel in self.provider.on_channel:
+                self.provider.on_channel.remove(self._on_channel)
+            if self._reload_interp_layers in self.provider.on_interp_rebuilt:
+                self.provider.on_interp_rebuilt.remove(self._reload_interp_layers)
         clear_sources(self.canvas)
         self._refresh_timer.stop()
+        self._channel_timer.stop()
+        self._warmer.cancel()
         self.provider = provider
         self._typed_ve.clear()                  # another project's profiles
         self._source = None
@@ -404,6 +488,8 @@ class SectionDock(QDockWidget):
         if provider is not None:
             self._source = source if source is not None else _registered_source_for(provider)
             provider.on_change.append(self._on_provider_changed)
+            provider.on_channel.append(self._on_channel)
+            provider.on_interp_rebuilt.append(self._reload_interp_layers)
             if self._source is not None:
                 self.canvas.setSources([self._source])
         self._fill_combo()
@@ -449,8 +535,8 @@ class SectionDock(QDockWidget):
         (or no reader)."""
         if self.reader is None:
             return None
-        total = len(self.provider.unread([profile.id]))
-        if not self.reader.request([profile.id], then):
+        total = len(self.provider.unread([profile.id], every_channel=True))
+        if not self.reader.request([profile.id], then, every_channel=True):
             return None
         return total
 
@@ -479,10 +565,101 @@ class SectionDock(QDockWidget):
         if not sip.isdeleted(self):
             self._refresh_timer.start(0)
 
+    # -- the channels of an array radar ----------------------------------------------------------
+    def shown_channel(self):
+        """The channel of the open profile's array radar that the section shows
+        (``core.channel_group.Channel``: its ``dataset_id`` and its ``offset`` beside the
+        line in m, positive to the left of the line's direction); None when the profile has
+        no channel group or shows its channels as separate layers. ``channel_changed`` tells
+        when it changes."""
+        if self.provider is None or self._profile is None:
+            return None
+        return self.provider.shown_channel(self._profile.id)
+
+    def step_channel(self, step: int, *_args) -> bool:
+        """Show the channel ``step`` places on in the open profile's row of channels
+        (negative: the previous ones); False at the end of the swath or without channels."""
+        if self.provider is None or self._profile is None:
+            return False
+        return self.layer_list.step_channel(step)
+
+    def _sync_arrow_keys(self, *_args) -> None:
+        """The arrow keys step through the channels only where they have no other job: the
+        open profile has a row of channels and the keyboard is not in a field, a list or a
+        slider."""
+        if sip.isdeleted(self) or "layer_list" not in self.__dict__:
+            return
+        from .layer_list import TYPED_IN
+        on = self.layer_list.has_channel_row() and \
+            not isinstance(QApplication.focusWidget(), TYPED_IN)
+        for shortcut in (self.previous_arrow_shortcut, self.next_arrow_shortcut):
+            if shortcut.isEnabled() != on:
+                shortcut.setEnabled(on)
+
+    def _tool_busy(self) -> bool:
+        """Whether a drawing or editing tool is in the middle of an action (points set and
+        not finished, a vertex being dragged, a mouse button held)."""
+        tool = self.canvas.tool()
+        return bool(getattr(tool, "points", None)) or \
+            getattr(tool, "_preview", None) is not None or \
+            QApplication.mouseButtons() != Qt.MouseButton.NoButton
+
+    def _arrow_step(self, step: int) -> bool:
+        """An arrow key: the previous or the next channel, unless a tool is in the middle of
+        an action."""
+        if self._tool_busy():
+            return False
+        return self.step_channel(step)
+
+    def _on_channel(self, profile_id: str, dataset_id) -> None:
+        """The provider shows another channel: the open profile's row and section follow at
+        once, from what was last drawn (nothing is read or gathered again; the view stays)."""
+        if sip.isdeleted(self):
+            return
+        if dataset_id is not None and self._profile is not None \
+                and self._profile.id == profile_id:
+            if self._layers is not None and not self._refresh_timer.isActive():
+                self.layer_list.sync_channels()     # the same layer objects as ``_layers``
+                self._stepping = True
+                self._channel_timer.start(0)
+            else:                               # a change is on its way: drawn with it
+                self._refresh_timer.start(0)
+        self.channel_changed.emit(profile_id, dataset_id)
+
+    def _draw_channel(self) -> None:
+        if self.provider is not None and self._profile is not None:
+            self.canvas.refresh()
+
+    def _warm_channels(self) -> None:
+        """After a drawing: make the pictures of the channels next to the shown one in the
+        background, so that the next step has nothing to work out. Channels with more
+        samples than ``display_render.PRELOAD_MAX_BYTES`` are left to their own step."""
+        if self.provider is None or self._profile is None or self._layers is None:
+            return
+        from .display_render import can_preload, has_picture
+        try:
+            group = self.provider.channel_group(self._profile.id)
+        except Exception:                       # never from a drawing's end
+            return
+        if group is None:
+            return
+        by_id = {la.dataset.id: la for la in self._layers}
+        wanted = []
+        for channel in group.neighbours():
+            la = by_id.get(channel.dataset_id)
+            if la is None or not can_preload(la):
+                continue
+            as_shown = replace(la, style=replace(la.style, visible=True))
+            if not has_picture(as_shown):
+                wanted.append(as_shown)
+        self._warmer.request(wanted)
+
+    @one_pass
     def _refresh_now(self) -> None:
         if self.provider is None:
             return
         self._layers = self._ctx = None
+        self._stepping = False
         self._fill_combo()
         self.topo.sync()
         if self._profile is None or self._wanted is not None:
@@ -609,6 +786,7 @@ class SectionDock(QDockWidget):
         if self._profile is not None and self._profile.id != profile.id:
             self._take_ve(profile.id)
         self._profile = profile
+        self._stepping = False
         self.empty_hint.hide()
         self.canvas.show()
         self.provider.active_profile_id = profile.id    # wins over profiles on the same line
@@ -673,6 +851,8 @@ class SectionDock(QDockWidget):
     def _reload_interp_layers(self) -> None:
         """The map's interpretation layers read the rebuilt derived tables again."""
         from ..ui.interp_layers import reload_interp_layers
+        if sip.isdeleted(self) or self.provider is None:
+            return
         store = self.provider.store
         if store.has_interpretation():
             reload_interp_layers(store, QgsProject.instance())
@@ -766,6 +946,9 @@ class SectionDock(QDockWidget):
     def _close_profile(self) -> None:
         self.hide_details_popup()
         self._profile = None
+        self._stepping = False
+        self._channel_timer.stop()
+        self._warmer.cancel()
         self.canvas.hide()
         self.empty_hint.show()
         if self.provider is not None:
@@ -774,6 +957,7 @@ class SectionDock(QDockWidget):
         self.fit.reset()
         self.canvas.clear()
         self.layer_list.set_layers(self.provider, [])
+        self._sync_arrow_keys()
         self.layer_list.set_fill_offers([])
         self._show_errors([])
         self._update_info()
@@ -793,6 +977,7 @@ class SectionDock(QDockWidget):
     def _sync_layers(self) -> None:
         layers = self._current_layers()
         self.layer_list.set_layers(self.provider, layers)
+        self._sync_arrow_keys()
         if not layers and self._profile is not None and self.provider is not None:
             self.layer_list.set_columns_shown(self._shows_columns(self._profile.id))
         self.layer_list.set_fill_offers(self._fill_offers())
@@ -800,7 +985,15 @@ class SectionDock(QDockWidget):
             self.layer_list.reveal(self._reveal)
             self._reveal = None
         from .layer_list import error_line
-        self._show_errors([error_line(la) for la in layers if la.error is not None])
+        # the channels of a swath whose files are not found: one line for all of them
+        missing = set(self.layer_list.missing_channels()) \
+            if self.layer_list.channel_group() is not None else set()
+        swath, paths = self.layer_list.missing_lines(self._profile.name) \
+            if missing and self._profile is not None else ("", "")
+        self._show_errors(([swath] if swath else []) +
+                          [error_line(la) for la in layers
+                           if la.error is not None and la.dataset.id not in missing], paths)
+        self._sync_missing_hint()
 
     def _sounding_sets(self) -> list[tuple[str, str, int, float]]:
         """``provider.sounding_sets`` of the open profile; [] when it cannot tell just now."""
@@ -840,7 +1033,8 @@ class SectionDock(QDockWidget):
 
     def _update_info(self) -> None:
         """Say which electrodes the section shows, that a local section is in depth, and
-        that the ground line comes from the soundings' elevations when it does."""
+        that the ground line comes from the soundings' elevations when it does, and where
+        station, DEM and model heights disagree (``height_notes``)."""
         parts = []
         change = None
         if self.provider is not None and self._profile is not None:
@@ -856,6 +1050,10 @@ class SectionDock(QDockWidget):
                 parts.append(LOCAL_INFO)
             elif note := self.provider.ground_note(pid):
                 parts.append(note)
+            try:                                # heights that disagree, and what that does
+                parts += self.provider.height_notes(pid)
+            except Exception:                   # a note must never break the panel
+                pass
             try:                                # not while a frozen version is shown
                 if getattr(self, "interp", None) is None or self.interp.writable():
                     change = self.provider.ground_change(pid)
@@ -868,6 +1066,7 @@ class SectionDock(QDockWidget):
         self._info_parts = parts
         self._show_info()
 
+    @one_pass
     def _show_info(self, *_args) -> None:
         """The line under the section: ``_update_info``'s parts and, at the current zoom,
         how many soundings have no pixel of their own (said again as the view changes)."""
@@ -886,15 +1085,60 @@ class SectionDock(QDockWidget):
         self.info.setText(text[:1].upper() + text[1:])     # a line under the section
         self.info.setVisible(bool(parts))
 
-    def _show_errors(self, lines: list[str]) -> None:
+    def _show_errors(self, lines: list[str], tip: str = "") -> None:
         self.errors.setText("\n".join(lines))
+        self.errors.setToolTip(tip)
         self.errors.setVisible(bool(lines))
 
-    # -- view --------------------------------------------------------------------------------
-    def _fit_extent(self):
-        """Data, topography, station heights and context z (view_extent.data_extent)."""
-        return None if self._profile is None else data_extent(self)
+    def _sync_missing_hint(self, *_args) -> None:
+        """A centred text over the section while the channel on screen has no file to be
+        drawn from: what is missing and what to do (an empty section says nothing)."""
+        if "missing_hint" not in self.__dict__ or "layer_list" not in self.__dict__:
+            return
+        text = self.layer_list.shown_missing_text() \
+            if getattr(self, "_profile", None) is not None else ""
+        self.missing_hint.setText(text)
+        self.missing_hint.setVisible(bool(text))
+        self._place_missing_hint()
 
+    def _channels_hint(self, *_args) -> None:
+        """The first time in a session that a profile shows a row of channels, the readout
+        says once how to step through them."""
+        global _CHANNELS_HINT_SHOWN
+        if _CHANNELS_HINT_SHOWN or "layer_list" not in self.__dict__ or \
+                not self.layer_list.has_channel_row():
+            return
+        _CHANNELS_HINT_SHOWN = True
+        self._channels_hint_due = True              # the panel's hint, when it comes next
+        self.readout.setText(CHANNELS_HINT)
+
+    def _place_missing_hint(self) -> None:
+        hint = self.missing_hint
+        if hint.isHidden():
+            return
+        area = self.canvas.rect()
+        width = min(area.width() - 20, max(200, area.width() * 2 // 3))
+        hint.setFixedWidth(max(100, width))
+        hint.adjustSize()
+        hint.move((area.width() - hint.width()) // 2, (area.height() - hint.height()) // 2)
+        hint.raise_()
+
+    # -- view --------------------------------------------------------------------------------
+    @one_pass
+    def _fit_extent(self):
+        """Data, topography, station heights and context z (view_extent.data_extent). While
+        only the shown channel changes, the extent last worked out stands: every channel
+        counts in it, shown or not, so that stepping never moves the view."""
+        if self._profile is None:
+            return None
+        key = (self._profile.id, getattr(self.provider, "_epoch", None))
+        if self._stepping and self._extent_kept is not None and self._extent_kept[0] == key:
+            return self._extent_kept[1]
+        extent = data_extent(self)
+        self._extent_kept = (key, extent)
+        return extent
+
+    @one_pass
     def _fit_headroom(self) -> float:
         """Pixels the band and label rows need above the data (view_extent.headroom_px)."""
         return 0.0 if self._profile is None else headroom_px(self)
@@ -922,8 +1166,31 @@ class SectionDock(QDockWidget):
         self.ve_spin.setValue(self._typed_ve.get(profile_id, AUTO_VE))
         self.ve_spin.blockSignals(False)
 
+    @one_pass
     def _jobs_changed(self, count: int) -> None:
         self.fit.jobs_changed(count)
+        timer = getattr(self, "_working_timer", None)
+        if timer is None:                       # a job while the panel is still being built
+            return
+        if count > 0:
+            timer.start()
+        else:
+            timer.stop()
+            self._say_working()
+            self._warm_channels()
+
+    def _say_working(self) -> None:
+        """While the section is drawn and a model's smooth field is still being made, the
+        readout names it; the line goes when the drawing is done."""
+        from .display_render import gridding_now
+        name = gridding_now() if self.fit.is_busy() else None
+        if name is not None:
+            self._working_text = INTERPOLATING.format(name=name)
+            self.readout.setText(self._working_text)
+        elif self._working_text is not None:
+            if self.readout.text() == self._working_text:
+                self.readout.setText("")
+            self._working_text = None
 
     def is_busy(self) -> bool:
         """True while the canvas is generating the section."""
@@ -936,6 +1203,8 @@ class SectionDock(QDockWidget):
         if obj is self.canvas.viewport():
             if etype == QEvent.Type.Resize:
                 self._pin_scene_rect(event.size())
+                if "missing_hint" in self.__dict__:
+                    self._place_missing_hint()
             elif etype == QEvent.Type.Leave:
                 self.cursor_left.emit()
             elif etype in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel):
@@ -1189,7 +1458,7 @@ class SectionDock(QDockWidget):
         before = {d.id: self.provider.style(d.id) for d in targets}
         after = {d.id: applied(source, before[d.id], antenna_ratio(source_dataset, d))
                  for d in targets}
-        self.interp.undo.push_with(self._apply_styles, "Apply style to all sections",
+        self.interp.undo.push_with(self._apply_styles, "Apply Style to All Sections",
                                    before, after)
         text = APPLIED_ALL.format(n=len(targets), what=type_label(targets[0].kind))
         if added:
@@ -1282,9 +1551,13 @@ class SectionDock(QDockWidget):
         self._show_readout(s, z)
 
     def _show_readout(self, s: float, z: float | None = None) -> None:
+        self._channels_hint_due = False         # the hint how to step was there to be read
         profile = self._profile
         inside = 0.0 <= s <= profile.chainage.length
-        xy = tuple(float(v) for v in profile.chainage.to_xy(s)) if inside else None
+        # where the map's marker is: on the shown channel's way for an array radar, whose
+        # channels run centimetres apart (two decimals there)
+        x, y, on_channel = cursor_xy(self.provider, profile, s) if inside else (0, 0, False)
+        xy = (x, y) if inside else None
         layers = self._current_layers()
         depth, hits, extra = None, [], []
         if z is not None:
@@ -1293,9 +1566,15 @@ class SectionDock(QDockWidget):
                 depth = float(np.interp(s, *topo)) - z
             hits = identify_layers(layers, s, z)
             extra = context_lines(self, s, z)
+            group = self.layer_list.channel_group()
+            for hit in hits:                    # a channel of a swath: "Channel 6 (LA060001)"
+                if group is not None and hit.get("dataset_id") in group.ids:
+                    from .layer_list import channel_title
+                    hit["name"] = channel_title(group, hit["dataset_id"], hit["name"])
         cover = self._coverage
         beyond = cover is not None and not cover[0] <= s <= cover[1]
-        self.readout.setText(format_readout(s, z, depth, xy, hits, beyond, extra))
+        self.readout.setText(format_readout(s, z, depth, xy, hits, beyond, extra,
+                                            xy_decimals=2 if on_channel else 1))
 
     def show_cursor(self, s: float | None, z: float | None = None) -> None:
         """Vertical guide at forward chainage ``s``, with a marker at elevation ``z`` when
@@ -1516,6 +1795,8 @@ class SectionDock(QDockWidget):
             text = HINT_NO_PROFILE
         else:
             text = getattr(self, "_tool_hint", None) or HINT_HOVER
+            if text == HINT_HOVER and getattr(self, "_channels_hint_due", False):
+                text = CHANNELS_HINT            # once a session, until the mouse reads values
         self.readout.setText(text)
         if self._profile is None:
             self.empty_hint.setText(HINT_NO_PROFILE_LINK if text == HINT_NO_PROFILE else text)

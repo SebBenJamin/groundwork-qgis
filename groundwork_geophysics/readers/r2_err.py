@@ -9,6 +9,10 @@ deviation in data units) and a flag. Electrodes are numbers only: their position
 final RMS (when it sits next to the file) must agree with the misfit read. Electrode order
 within a reading changes neither the misfit
 nor the pseudo-depth (reciprocity), so the four columns are taken as given.
+
+cR2 writes the same file with two more columns after the resistivities (its manual):
+``Observed_Phase`` and ``Calculated_Phase`` in mrad. With the option ``value="ip"`` those
+are read: the misfit is then calculated − observed phase in mrad.
 """
 from __future__ import annotations
 
@@ -21,6 +25,7 @@ from ..core.readings import RMS_TOLERANCE, Readings, check, readings_mesh
 from .base import Reader, ReaderResult
 
 ELECTRODE_FILES = ("electrodes.dat",)
+R2_OUT = "R2.out"
 #: header names of columns 5..7 (any case, prefix match): the file's own layout check
 COLUMNS = ("normalised", "observed", "calculated")
 
@@ -43,7 +48,7 @@ def _electrode_x(path: Path, option: str | None) -> np.ndarray:
 def _check_r2_out(path: Path, readings) -> None:
     """R2's own final (normalised) RMS, from R2.out next to the file, must agree with
     sqrt(chi2) from the normalised misfit: otherwise the file was misread."""
-    log = path.parent / "R2.out"
+    log = path.parent / R2_OUT
     if not log.is_file():
         return
     import re
@@ -60,6 +65,13 @@ def _check_r2_out(path: Path, readings) -> None:
 class R2ErrReader(Reader):
     name = "r2_err"
     label = "R2 / ResIPy misfit (f001_err.dat)"
+
+    def companions(self, path: Path, options: dict) -> list[Path]:
+        """ResIPy's electrodes.dat (unless the ``electrodes`` option names the file) and
+        R2.out, for its RMS check, when they lie beside the file."""
+        path = Path(path)
+        wanted = [] if options.get("electrodes") else [path.parent / n for n in ELECTRODE_FILES]
+        return [p for p in wanted + [path.parent / R2_OUT] if p.is_file()]
 
     def sniff(self, path: Path) -> bool:
         try:
@@ -90,6 +102,21 @@ class R2ErrReader(Reader):
             raise ValueError(f"{path.name}: electrode number out of range 1..{len(x)}")
         pos = [np.where(idx[:, k] > 0, x[np.maximum(idx[:, k] - 1, 0)], np.nan)
                for k in range(4)]
+        if header[0].startswith("p") and header[2].startswith("c"):
+            pos = pos[2:] + pos[:2]             # cR2 names the potential electrodes first
+        phase = (len(header) > 8 and header[7].startswith("observed_phase")
+                 and header[8].startswith("calculated_phase") and table.shape[1] > 8)
+        if options.get("value") == "ip":
+            if not phase:
+                raise ValueError(f"{path.name}: no IP values: this is an R2 resistivity "
+                                 "misfit (a cR2 one also holds the phases)")
+            readings = Readings(*pos, table[:, 7], table[:, 8], quantity="phase",
+                                unit="mrad")
+            check(readings)
+            return ReaderResult(readings_mesh(readings, "misfit"), "depth", {
+                "reader": self.name, "source_name": path.name, "kind": "ip_misfit",
+                "n_readings": int(len(table)), "rms": readings.rms(), "rms_unit": "mrad",
+                "has_ip": True})
         normalised, observed, calculated = table[:, 4], table[:, 5], table[:, 6]
         # the weights are in R2's data units (transfer resistance), so the relative error
         # is taken from R2's own normalised misfit: chi2 = mean(normalised^2)
@@ -97,12 +124,18 @@ class R2ErrReader(Reader):
                                                                         observed, 1.0), np.nan)
         error = np.where(normalised != 0, np.abs(rel / np.where(normalised != 0,
                                                                 normalised, 1.0)), np.nan)
-        readings = Readings(*pos, observed, calculated, error=error)
+        # cR2's normalised misfit is of magnitude and phase together: no error, no chi2
+        readings = Readings(*pos, observed, calculated, error=None if phase else error)
         check(readings)
         _check_r2_out(path, readings)
-        mesh = readings_mesh(readings, "misfit")
+        try:
+            mesh = readings_mesh(readings, "misfit")
+        except ValueError:
+            raise ValueError(f"{path.name}: the readings do not spread along a line (as with "
+                             "electrodes in boreholes), so no pseudosection can be drawn "
+                             "of them") from None
         return ReaderResult(mesh, "depth", {
             "reader": self.name, "source_name": path.name, "kind": "ert_misfit",
             "n_readings": int(len(table)), "rms_percent": readings.rms_percent(),
-            "chi2": readings.chi2(),
+            "chi2": readings.chi2(), "has_ip": bool(phase),
         })

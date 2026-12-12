@@ -82,3 +82,22 @@ def test_electrodes_csv_is_not_used(tmp_path):
     (tmp_path / "electrodes.csv").write_text(chr(10).join(rows) + chr(10))
     with pytest.raises(ValueError, match="electrodes.dat"):
         readers.read(p)
+
+
+def test_a_remote_pole_a_few_line_lengths_away_counts_as_absent(tmp_path):
+    p = _write(tmp_path)                    # pole-dipole: electrode 6 is the remote one
+    (tmp_path / "electrodes.dat").write_text("".join(
+        f"{x:.3f} 0.0 0.0\n" for x in (0, 2, 4, 6, 8, -50)))
+    rd = readers.read(p).mesh.readings
+    assert np.isnan(rd.n[2]) and np.isnan(rd.b[3]) and np.isnan(rd.b[4])
+    assert np.allclose(rd.a, [0, 2, 0, 2, 0])
+    (tmp_path / "electrodes.dat").write_text("".join(      # a gap in the line is no pole
+        f"{x:.3f} 0.0 0.0\n" for x in (0, 2, 4, 6, 8, 20)))
+    assert np.isfinite(readers.read(p).mesh.readings.n).all()
+
+
+def test_readings_between_boreholes_are_refused_by_name(tmp_path):
+    p = _write(tmp_path)
+    (tmp_path / "electrodes.dat").write_text("".join("5.000 25.0 0.0\n" for _ in range(6)))
+    with pytest.raises(ValueError, match="f001_err.dat: the readings do not spread along"):
+        readers.read(p)

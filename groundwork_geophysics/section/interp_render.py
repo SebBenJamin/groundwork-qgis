@@ -80,11 +80,16 @@ def twin_features(frozen_features, current_features) -> dict:
 
 
 COMPARE_OPACITY = 0.35
+#: a piece drawn on another channel of an array radar than the one shown: its own symbol and
+#: name, this much of their strength
+OTHER_CHANNEL_OPACITY = 0.4
 
 
-def draw_interpretation(painter, rc, wt, pieces, features, symbols, compare=None) -> None:
+def draw_interpretation(painter, rc, wt, pieces, features, symbols, compare=None,
+                        pale=None) -> None:
     """``pieces`` with their symbols and names; ``compare`` (a frozen version's pieces)
-    first, faint and without names."""
+    first, faint and without names. The pieces whose id is in ``pale`` (drawn on another
+    channel than the one shown) come before the others, paler, in their own style."""
     if compare:
         painter.save()
         painter.setOpacity(COMPARE_OPACITY)
@@ -92,6 +97,15 @@ def draw_interpretation(painter, rc, wt, pieces, features, symbols, compare=None
             _draw_pieces(painter, rc, wt, compare, {}, symbols)
         finally:
             painter.restore()
+    if pale:
+        painter.save()
+        painter.setOpacity(painter.opacity() * OTHER_CHANNEL_OPACITY)
+        try:
+            _draw_pieces(painter, rc, wt, [p for p in pieces if p.id in pale], features,
+                         symbols)
+        finally:
+            painter.restore()
+        pieces = [p for p in pieces if p.id not in pale]
     _draw_pieces(painter, rc, wt, pieces, features, symbols)
 
 

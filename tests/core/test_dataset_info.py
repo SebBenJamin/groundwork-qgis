@@ -120,10 +120,25 @@ def _radargram(options=None, provenance=None):
 
 def test_depth_text_of_a_radargram_in_m_per_ns_with_its_dielectric():
     from groundwork_geophysics.core.dataset_info import depth_text
-    assert depth_text(_radargram({"velocity": 1.0e8})) == "depth from v = 0.10 m/ns (ε 9.0)"
+    from groundwork_geophysics.core.numbers import fmt_trim
+    said = f"depth from v = {fmt_trim(0.1, 4)} m/ns (ε {fmt_trim(8.99, 2)})"
+    assert depth_text(_radargram({"velocity": 1.0e8})) == said
     assert depth_text(_radargram({"velocity": 1.0e8, "zero": "datum", "datum": 372.5})) == \
-        "depth from v = 0.10 m/ns (ε 9.0) below 372.5 m"
+        f"{said} below 372.5 m"
     assert depth_text(_radargram({})) == ""                 # no velocity known: nothing invented
+
+
+def test_a_radargrams_velocity_is_said_as_the_velocity_field_shows_it(qgis_app):
+    """Not rounded to two decimals: 0.112 m/ns stays 0.112 (it was "0.11"), in the locale
+    and with the dielectric as the Dielectric field shows it."""
+    from groundwork_geophysics.core.dataset_info import depth_text
+    from groundwork_geophysics.ui.radar_box import _dielectric_text, _velocity_text
+    v = 1.12e8
+    eps = (0.299792458 / 0.112) ** 2
+    assert depth_text(_radargram({"velocity": v})) == \
+        f"depth from v = {_velocity_text(v)} m/ns (ε {_dielectric_text(eps)})"
+    assert _velocity_text(v).replace(",", ".") == "0.112"
+    assert _dielectric_text(eps).replace(",", ".") == "7.16"
 
 
 def test_traces_text_of_a_radargram_gives_its_window_and_antenna():
@@ -136,5 +151,7 @@ def test_traces_text_of_a_radargram_gives_its_window_and_antenna():
 
 
 def test_the_plate_line_of_a_radargram():
+    from groundwork_geophysics.core.numbers import fmt_trim
     d = _radargram({"velocity": 1.0e8})
-    assert provenance_line("T1", d) == "T1 · GPR · radargram · depth from v = 0.10 m/ns (ε 9.0)"
+    assert provenance_line("T1", d) == \
+        f"T1 · GPR · radargram · depth from v = {fmt_trim(0.1, 4)} m/ns (ε {fmt_trim(8.99, 2)})"

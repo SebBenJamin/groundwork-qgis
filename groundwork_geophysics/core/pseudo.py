@@ -48,9 +48,10 @@ def median_depth(a, b, m, n, iterations: int = 60) -> np.ndarray:
 
 
 def remote_electrodes(x) -> np.ndarray:
-    """True for electrodes placed far away from the line (remote poles): farther from the
-    median electrode than ten times the line's expected length (count x median spacing).
-    They count as absent (infinitely far), like a pole."""
+    """True for electrodes placed far away from the line (remote poles). They count as
+    absent (infinitely far), like a pole. The line is the largest group of electrodes with
+    no gap wider than twice its expected length (count x median spacing); what lies beyond
+    such a gap is remote."""
     x = np.asarray(x, float)
     if len(x) < 3:
         return np.zeros(len(x), bool)
@@ -59,5 +60,9 @@ def remote_electrodes(x) -> np.ndarray:
     spacing = float(np.median(np.diff(xs))) if len(xs) > 1 else 0.0
     if spacing <= 0:
         return np.zeros(len(x), bool)
-    limit = 10.0 * spacing * len(xs)
-    return ok & (np.abs(x - np.median(xs)) > limit)
+    breaks = np.flatnonzero(np.diff(xs) > 2.0 * spacing * len(xs))
+    if len(breaks) == 0:
+        return np.zeros(len(x), bool)
+    starts, ends = np.r_[0, breaks + 1], np.r_[breaks, len(xs) - 1]
+    line = int(np.argmax(ends - starts))
+    return ok & ((x < xs[starts[line]]) | (x > xs[ends[line]]))

@@ -308,6 +308,18 @@ class SectionMesh:
     def _upper_edges(self) -> tuple[np.ndarray, np.ndarray]:
         """(left ends, right ends) of the cell edges that face up and are not some other
         cell's downward edge: the candidates for the top edge."""
+        lo, hi, _cells = self._uncovered_up()
+        return lo, hi
+
+    def top_cells(self) -> np.ndarray:
+        """Indices of the cells with an edge on the mesh's top: an edge that faces up and
+        is not some other cell's downward edge (``_upper_edges``), ascending. Once per mesh."""
+        if "top_cells" not in self._memo:
+            self._memo["top_cells"] = np.unique(self._uncovered_up()[2])
+        return self._memo["top_cells"]
+
+    def _uncovered_up(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """``_upper_edges`` and the cell of each of those edges."""
         ring, orient = self._rings()
         p = self.vertices[ring].reshape(-1, 2)
         q = self.vertices[np.roll(ring, -1, axis=1)].reshape(-1, 2)
@@ -319,13 +331,14 @@ class SectionMesh:
         edges = np.column_stack([left, right])
         n_up = int(up.sum())
         if not n_up:
-            return np.empty((0, 2)), np.empty((0, 2))
+            return np.empty((0, 2)), np.empty((0, 2)), np.empty(0, dtype=int)
         both = np.vstack([edges[up], edges[down]])
         n_keys, inverse = _same_rows(both)
         covered = np.zeros(n_keys, dtype=bool)
         covered[inverse[n_up:]] = True
         keep = ~covered[inverse[:n_up]]
-        return edges[up][keep, :2], edges[up][keep, 2:]
+        cell = np.repeat(np.arange(len(ring)), ring.shape[1])[up][keep]
+        return edges[up][keep, :2], edges[up][keep, 2:], cell
 
     def _vertex_sides(self) -> np.ndarray:
         """Per vertex: -1 when its cells lie to its left (take a step's left value), 1 when

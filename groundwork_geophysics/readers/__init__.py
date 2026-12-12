@@ -64,20 +64,40 @@ def default_name(path, reader: str | None = None) -> str:
         return path.stem
 
 
+def companions(path, reader: str | None = None, options: dict | None = None) -> list[Path]:
+    """The files beside ``path`` that ``reader`` (else the detected one) reads with it by a
+    rule of its own (``Reader.companions``); [] when no reader is known for it."""
+    path = Path(path)
+    try:
+        if not reader:
+            found = detect(path)
+            reader = found[0] if found else None
+        return list(get(reader).companions(path, dict(options or {}))) if reader else []
+    except Exception:                          # noqa: BLE001 - an unknown reader reads nothing
+        return []
+
+
 def _register_builtins() -> None:
     from .bert_data import BertDataReader
     from .gssi_dzt import GssiDztReader
+    from .gssi_nx import GssiNxReader
+    from .ids_dt import IdsDtReader
+    from .impulseradar import ImpulseRadarReader
     from .pulseekko import PulseEkkoReader
     from .r2_err import R2ErrReader
     from .r2_res import R2ResReader
     from .refrapy_xzv import RefrapyXzvReader
+    from .res2dinv_inv import Res2dinvInvReader
     from .segy import SegyReader
     from .text_columns import TextColumnsReader
     from .vtk_legacy import VtkLegacyReader
+    from .zond_z2d import ZondZ2dModelReader, ZondZ2dReader
     from .zondres import ZondResReader
     # most specific first
-    for cls in (SegyReader, GssiDztReader, PulseEkkoReader, RefrapyXzvReader, BertDataReader,
-                R2ErrReader, R2ResReader, VtkLegacyReader, ZondResReader):
+    for cls in (SegyReader, GssiDztReader, GssiNxReader, PulseEkkoReader, ImpulseRadarReader,
+                IdsDtReader, RefrapyXzvReader, Res2dinvInvReader, ZondZ2dReader,
+                ZondZ2dModelReader, BertDataReader, R2ErrReader, R2ResReader, VtkLegacyReader,
+                ZondResReader):
         register(cls())
     register(TextColumnsReader())          # never detected; chosen by the user, so last
 

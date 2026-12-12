@@ -311,7 +311,7 @@ and only on the profile where you ask:
   the gap limit in use.
 - When **Apply Style to All Sections** gives a fill's look to other fills, each keeps its own
   **Fill gaps up to**. See [The same fill on every profile](#the-same-fill-on-every-profile).
-- **Remove from profile…** removes the fill only. The soundings stay.
+- **Remove from Profile…** removes the fill only. The soundings stay.
 
 A fill already on a profile stays in the list when it cannot be made, and says why: fewer than
 two soundings of the set on the profile, the soundings no longer in the project, no usable

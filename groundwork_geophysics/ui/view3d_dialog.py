@@ -3,8 +3,10 @@ QGIS's 3D view, and how each model stands there. One tick per model and per prof
 boreholes (a profile's own tick sets all of them) and a representation per model; below,
 whether the section pictures show the interpretation, a button that restyles the
 interpretation's 3D layers from 2D at once, and the sizes of borehole columns and station
-spheres. Non-modal: Apply shows the choice in the open 3D view and keeps the dialog open,
-so looks can be compared there; OK applies and closes."""
+spheres. A line under the list says when so many section pictures are ticked that each is
+drawn coarser (they share the 3D view's memory, ``section.picture``). Non-modal: Apply shows
+the choice in the open 3D view and keeps the dialog open, so looks can be compared there; OK
+applies and closes."""
 from __future__ import annotations
 
 from qgis.gui import QgsCollapsibleGroupBox, QgsDoubleSpinBox
@@ -31,8 +33,21 @@ SOUNDINGS_TIP = ("The soundings this profile's section shows, as resistivity col
 BOTH = "Boreholes and Soundings"
 BOTH_TIP = ("The boreholes and soundings this profile's section shows, at their map "
             "position")
-LOCAL_TIP = ("This profile has no real heights, so it has no place in 3D. Give it a "
-             "reference height in the section panel first.")
+LOCAL_TIP = ("This profile has no real heights, so it has no place in 3D. Choose an "
+             "elevation model in Groundwork › Context Layers…, or set Reference Height… in "
+             "the section panel.")
+#: under a list whose profiles without heights are left out (Show in 3D, Export)
+NO_HEIGHTS_LINE = ("{n} {profiles} no heights, so {they} cannot {what}: choose an elevation "
+                   "model in Groundwork › Context Layers…, or set Reference Height… in the "
+                   "section panel.")
+
+
+def no_heights_text(n: int, what: str) -> str:
+    """"14 profiles have no heights, so they cannot stand in 3D: …" ("" for none)."""
+    if n <= 0:
+        return ""
+    return NO_HEIGHTS_LINE.format(n=n, profiles="profile has" if n == 1 else "profiles have",
+                                  they="it" if n == 1 else "they", what=what)
 #: (representation, combo text, tooltip)
 LOOK_ITEMS = (
     ("section", "As in the Section",
@@ -44,6 +59,10 @@ LOOK_ITEMS = (
     ("picture", "Section Picture",
      "A picture of the section exactly as the panel draws it, labels included; all of a "
      "profile's pictured models in one picture. No values on Identify."))
+#: the row of an array radar's channels that share one row in the section
+SWATH_TIP = ("The channels of this array radar share one row in the section. The 3D view "
+             "shows the channel the section shows, where that channel ran, and follows "
+             "when you step through the channels.")
 LOOK_TIP = "How this model stands in the 3D view"
 LOOK_OFF_TIP = "Tick the model to choose how it stands in the 3D view"
 LOOK_ALL_TEXT = "Show All As"
@@ -56,6 +75,13 @@ RESTYLE_TEXT = "Restyle Interpretation from 2D"
 RESTYLE_TIP = ("Now: the interpretation's 3D style follows its 2D style (Symbology) again "
                "for every entity, also ones you restyled in the layer's 3D View")
 APPLY_TIP = "Show the choice in the 3D view and keep this dialog open"
+#: under the list, only while the ticked section pictures are more than have full detail
+COARSER_TEXT = ("{count} section pictures: they are drawn coarser so that the 3D view stays "
+                "within memory. With {full} or fewer, each has full detail.")
+TOO_MANY_TEXT = ("{count} section pictures are more than the 3D view can hold in memory. "
+                 "Tick fewer profiles: up to {most} can stand as section pictures.")
+TOO_MANY_TIP = ("Too many section pictures for the 3D view's memory ({count}, at most "
+                "{most}). Tick fewer profiles.")
 SIZES_TITLE = "Sizes"
 BOREHOLE_LABEL = "Borehole column width"
 BOREHOLE_TIP = "The diameter of the borehole columns in 3D.\nAuto: {} m from the station spacing"
@@ -81,20 +107,35 @@ def _size_box(value: float | None, auto: float, tip: str) -> QgsDoubleSpinBox:
     return box
 
 
+def _swath_text(group) -> str:
+    """A swath's row: the shown channel's name, its place among the swath's channels and how
+    far it ran beside the line, in the words of the section's Layers list ("Channel 4
+    (LA040034) · 4 of 7 · 0.24 m left")."""
+    from ..section.layer_list import beside_text, channel_title
+    current = group.current
+    return (f"{channel_title(group, current.dataset_id, current.name)} · "
+            f"{group.shown + 1} of {len(group.channels)} · {beside_text(current.offset)}")
+
+
 class View3dDialog(QDialog):
     """The store's profiles with their models and boreholes; ``choice()`` gives the ticks,
     representations and options. Profiles in ``local`` (no real heights) are listed greyed
     out, saying why; a profile not in ``with_boreholes`` (None: every profile may have
     some) nor in ``with_soundings`` has no Boreholes entry; one in ``with_soundings`` names
     its soundings there (one tick for both). ``applied`` is emitted by Apply and by OK (before the
-    dialog closes); ``restyle_requested`` by the restyle button."""
+    dialog closes); ``restyle_requested`` by the restyle button. ``channel_groups``: profile
+    id -> the channels of its array radar while the section shows them in one row
+    (``SectionDataProvider.channel_group``): they are one row here too, ticked when any of
+    them was chosen, and stand for all of them."""
 
     applied = pyqtSignal()
     restyle_requested = pyqtSignal()
 
     def __init__(self, store, choice: Choice, local=(), parent=None, with_boreholes=None,
-                 with_soundings=()):
+                 with_soundings=(), channel_groups=None):
         super().__init__(parent)
+        groups = {pid: g for pid, g in (channel_groups or {}).items() if g is not None}
+        self._swath_items: dict[str, QTreeWidgetItem] = {}
         self.setWindowTitle(TITLE)
         intro = QLabel(INTRO)
         intro.setWordWrap(True)
@@ -111,12 +152,31 @@ class View3dDialog(QDialog):
         self.tree.setMinimumSize(420, 260)          # room for model names; grows with the dialog
         self._looks: dict[str, QComboBox] = {}
         self._look_items: dict[str, QTreeWidgetItem] = {}
+        self.budget_note = QLabel()
+        self.budget_note.setWordWrap(True)
+        self.budget_note.setObjectName("budget_note")
+        self.budget_note.hide()
+        self.buttons = None                     # made below; the note sets OK and Apply
         for profile in store.profiles():
             top = QTreeWidgetItem([profile.name])
             top.setFlags(top.flags() | Qt.ItemFlag.ItemIsUserCheckable
                          | Qt.ItemFlag.ItemIsAutoTristate)
             self.tree.addTopLevelItem(top)
+            group = groups.get(profile.id)
+            members = set() if group is None else set(group.ids)
             for d in store.datasets(profile.id):
+                if d.id in members:             # the swath's one row, where its first stands
+                    if profile.id in self._swath_items:
+                        continue
+                    item = self._child(top, _swath_text(group), "swath", sorted(members),
+                                       bool(members & choice.models))
+                    item.setToolTip(0, SWATH_TIP)
+                    self._swath_items[profile.id] = item
+                    combo = self._look_combo(item, "picture", ("picture",))
+                    for member in members:
+                        self._looks[member] = combo
+                        self._look_items[member] = item
+                    continue
                 if in_3d(d.kind):
                     item = self._child(top, d.name or d.id, "model", d.id,
                                        d.id in choice.models)
@@ -137,7 +197,14 @@ class View3dDialog(QDialog):
             if profile.id in local:
                 top.setDisabled(True)
                 top.setToolTip(0, LOCAL_TIP)
+        # greyed rows say why in a line everyone sees, not only in a tooltip
+        n_local = sum(1 for p in store.profiles() if p.id in local)
+        self.local_note = QLabel(no_heights_text(n_local, "stand in 3D"))
+        self.local_note.setWordWrap(True)
+        self.local_note.setObjectName("local_note")
+        self.local_note.setVisible(n_local > 0)
         self.tree.itemChanged.connect(lambda *_: self._enable_looks())
+        self.tree.itemChanged.connect(lambda *_: self._note_budget())
         self._enable_looks()
         self.interpretation = QCheckBox(INTERP_TEXT)
         self.interpretation.setToolTip(INTERP_TIP)
@@ -202,14 +269,61 @@ class View3dDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(intro)
         layout.addWidget(self.tree, 1)
+        layout.addWidget(self.local_note)
+        layout.addWidget(self.budget_note)
         layout.addLayout(ticks)
         layout.addLayout(interp)
         layout.addWidget(self.sizes)
         layout.addWidget(self.buttons)
+        self._note_budget()
 
     def _ok(self) -> None:
         self.applied.emit()
         self.accept()
+
+    def picture_count(self) -> int:
+        """The section pictures the ticks give: one per profile (one that can be shown) with
+        a ticked model standing as a section picture."""
+        count = 0
+        for i in range(self.tree.topLevelItemCount()):
+            top = self.tree.topLevelItem(i)
+            if top.isDisabled():
+                continue
+            for k in range(top.childCount()):
+                item = top.child(k)
+                if item.checkState(0) != Qt.CheckState.Checked:
+                    continue
+                kind = item.data(0, _KIND)
+                combo = self.tree.itemWidget(item, 1)
+                if kind == "swath" or (kind == "model" and combo is not None
+                                       and combo.currentData() == "picture"):
+                    count += 1
+                    break
+        return count
+
+    def _note_budget(self) -> None:
+        """Say under the list when the ticked section pictures are drawn coarser to stay
+        within the 3D view's memory; beyond what even the coarsest level holds, OK and
+        Apply wait for fewer ticks and say so."""
+        if self.buttons is None:                # still being built
+            return
+        from ..section import picture
+        count = self.picture_count()
+        level = picture.budget_level(count)
+        too_many = level > picture.COARSEST_LEVEL
+        if too_many:
+            self.budget_note.setText(TOO_MANY_TEXT.format(count=count,
+                                                          most=picture.most_pictures()))
+        elif level:
+            self.budget_note.setText(COARSER_TEXT.format(
+                count=count, full=picture.full_detail_pictures()))
+        self.budget_note.setVisible(level > 0)
+        tip = TOO_MANY_TIP.format(count=count, most=picture.most_pictures())
+        for which, usual in ((QDialogButtonBox.StandardButton.Ok, ""),
+                             (QDialogButtonBox.StandardButton.Apply, APPLY_TIP)):
+            button = self.buttons.button(which)
+            button.setEnabled(not too_many)
+            button.setToolTip(tip if too_many else usual)
 
     def _tick_all(self, ticked: bool) -> None:
         """Tick or untick every model and boreholes entry of the profiles that can be shown
@@ -237,9 +351,21 @@ class View3dDialog(QDialog):
             top = self.tree.topLevelItem(i)
             for k in range(top.childCount()):
                 item = top.child(k)
+                if item.data(0, _KIND) == "swath":
+                    if set(item.data(0, _ID)) & set(models):
+                        item.setCheckState(0, Qt.CheckState.Checked)
+                    continue
                 wanted = models if item.data(0, _KIND) == "model" else boreholes
                 if item.data(0, _ID) in wanted:
                     item.setCheckState(0, Qt.CheckState.Checked)
+
+    def sync_channels(self, channel_groups: dict) -> None:
+        """Another channel of a swath is shown: its row names that one (``channel_groups``
+        as given to the dialog; a swath no longer among them keeps its text)."""
+        for profile_id, item in self._swath_items.items():
+            group = channel_groups.get(profile_id)
+            if group is not None:
+                item.setText(0, _swath_text(group))
 
     def _enable_looks(self) -> None:
         """A model's Show As choice is open while it is ticked (on a profile with heights)."""
@@ -268,6 +394,7 @@ class View3dDialog(QDialog):
                 combo.addItem(text, value)
                 combo.setItemData(combo.count() - 1, tip, Qt.ItemDataRole.ToolTipRole)
         combo.setCurrentIndex(max(0, combo.findData(look)))
+        combo.currentIndexChanged.connect(lambda _i: self._note_budget())
         self.tree.setItemWidget(item, 1, combo)
         return combo
 
@@ -278,6 +405,9 @@ class View3dDialog(QDialog):
             for k in range(top.childCount()):
                 item = top.child(k)
                 if item.checkState(0) != Qt.CheckState.Checked:
+                    continue
+                if item.data(0, _KIND) == "swath":
+                    models.update(item.data(0, _ID))
                     continue
                 (models if item.data(0, _KIND) == "model" else boreholes).add(item.data(0, _ID))
         looks = {did: combo.currentData() for did, combo in self._looks.items()}

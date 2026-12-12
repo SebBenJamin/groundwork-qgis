@@ -64,6 +64,7 @@ nav:
       - Seismic refraction: user/howto/seismic-refraction.md
       - Reflection sections: user/howto/reflection-sections.md
       - Ground-penetrating radar: user/howto/gpr.md
+      - Array radar: user/howto/array-radar.md
       - Placement on the electrodes: user/howto/placement.md
       - Reference height: user/howto/reference-height.md
       - Boreholes and logs: user/howto/boreholes.md
@@ -74,6 +75,7 @@ nav:
       - Dataset info: user/howto/dataset-info.md
       - Report plates: user/howto/plates.md
       - The 3D view: user/howto/3d-view.md
+      - Export for other programs: user/howto/export.md
   - Data formats:
       - Methods and formats: user/formats/overview.md
       - Borehole tables: user/formats/borehole-tables.md
@@ -81,6 +83,7 @@ nav:
   - Troubleshooting: user/troubleshooting.md
   - What's new:
       - All releases: releases/index.md
+      - 0.19.0: releases/0.19.0.md
       - 0.18.1: releases/0.18.1.md
       - 0.18.0: releases/0.18.0.md
       - 0.17.0: releases/0.17.0.md

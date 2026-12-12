@@ -6,14 +6,67 @@ import numpy as np
 import pytest
 
 
-def test_the_resolution_drops_for_long_lines_and_long_pictures_come_in_pieces():
-    from groundwork_geophysics.section.picture import MAX_PX, layout
-    ppm, cuts = layout(0.0, 50.0, 170.0, 180.0)
-    assert ppm == 100 and list(cuts) == [0.0, 50.0]               # Erfurt: 5000 x 1000 px
-    ppm, cuts = layout(0.0, 720.0, 0.0, 60.0)                     # a long refraction line
-    assert ppm == pytest.approx((8e6 / (720 * 60)) ** 0.5)
-    assert all((b - a) * ppm <= MAX_PX for a, b in zip(cuts, cuts[1:]))
-    assert cuts[0] == 0.0 and cuts[-1] == 720.0
+def test_the_resolution_drops_for_long_lines():
+    from groundwork_geophysics.section.picture import resolution
+    assert resolution([], (0.0, 50.0, 170.0, 180.0)) == (100, 100)    # Erfurt: 5000 x 1000 px
+    along, down = resolution([], (0.0, 720.0, 0.0, 60.0))         # a long refraction line
+    assert along == down == pytest.approx((8e6 / (720 * 60)) ** 0.5)
+
+
+def test_many_pictures_share_one_budget_in_coarse_steps():
+    """However many section pictures a 3D view shows, together they stay within one number
+    of pixels: each gets coarser in halving steps instead."""
+    from groundwork_geophysics.section import picture
+    assert picture.full_detail_pictures() == 8 and picture.most_pictures() == 512
+    for count in range(1, 9):                                     # few: as a picture alone
+        assert picture.budget_level(count) == 0
+    assert picture.level_pixels(0) == picture.MAX_PIXELS
+    levels = [picture.budget_level(count) for count in range(1, 2001)]
+    assert levels == sorted(levels)
+    for count, level in enumerate(levels, start=1):
+        assert count * picture.level_pixels(level) <= picture.TOTAL_PIXELS
+        # ... and no coarser than needed: the level before would not hold them
+        assert level == 0 or count * picture.level_pixels(level - 1) > picture.TOTAL_PIXELS
+    # one profile more seldom changes the level: 136 pictures and 137 have the same
+    assert picture.budget_level(129) == picture.budget_level(256) == 5
+    assert picture.budget_level(512) == picture.COARSEST_LEVEL < picture.budget_level(513)
+
+
+def test_a_level_makes_only_a_picture_coarser_that_is_too_large_for_it(qgis_app,
+                                                                       store_with_model):
+    from groundwork_geophysics.section import picture
+    from groundwork_geophysics.section.data import SectionDataProvider
+    st, p, _ = store_with_model
+    layer, topo = _layer(SectionDataProvider(st), p, "cells")
+    box = picture.joint_extent([layer], topo)
+    full = picture.resolution([layer], box)
+    area = (box[1] - box[0]) * (box[3] - box[2])
+    alone = area * full[0] * full[1]                              # its pixels alone
+    fits = next(k for k in range(1, 9) if picture.level_pixels(k) < alone * 0.99)
+    assert not picture.coarser_at([layer], topo, None, fits - 1)
+    assert picture.coarser_at([layer], topo, None, fits)
+    pictures = picture.section_pictures(layer, topo, max_pixels=picture.level_pixels(fits))
+    pixels = sum(q.image.width() * q.image.height() for q in pictures)
+    assert pixels <= picture.level_pixels(fits) * 1.01
+    assert pixels > picture.level_pixels(fits) * 0.9              # coarser, not coarser still
+    # a model with cells keeps square pixels
+    q = pictures[0]
+    assert q.image.width() / (q.s1 - q.s0) == pytest.approx(
+        q.image.height() / (q.z1 - q.z0), rel=0.02)
+
+
+def test_long_pictures_come_in_pieces(qgis_app, store_with_model, monkeypatch):
+    from groundwork_geophysics.section import picture
+    from groundwork_geophysics.section.data import SectionDataProvider
+    st, p, _ = store_with_model
+    layer, topo = _layer(SectionDataProvider(st), p, "cells")
+    (whole,) = picture.section_pictures(layer, topo, max_pixels=1_000_000)
+    most = whole.image.width() // 3
+    monkeypatch.setattr(picture, "MAX_PX", most)
+    pictures = picture.section_pictures(layer, topo, max_pixels=1_000_000)
+    assert len(pictures) >= 3 and all(q.image.width() <= most for q in pictures)
+    assert pictures[0].s0 == pytest.approx(picture.joint_extent([layer], topo)[0])
+    assert all(a.s1 == b.s0 for a, b in zip(pictures, pictures[1:]))
 
 
 def _layer(provider, p, mode):

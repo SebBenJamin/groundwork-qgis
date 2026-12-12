@@ -237,7 +237,10 @@ def guess_options(path) -> TableOptions:
     lines = _content_lines(decode_bytes(Path(path).read_bytes()), 0)
     if not lines:
         return TableOptions()
+    delimiter = "detect"
     delim, decimal = _resolve(TableOptions(), lines)
+    if delim == " " and _comma_and_blank(lines):
+        delimiter, delim, decimal = "comma", ",", False   # "1.5, 2.5, 3,0": a list with commas
     # raw field counts: a trailing delimiter (``1;2;3;`` with an empty comment) still counts
     counts = [len(s.split()) if delim == " " else len(s.split(delim)) for _, s in lines]
     tally = Counter(counts)
@@ -245,7 +248,15 @@ def guess_options(path) -> TableOptions:
     no, first = lines[counts.index(common)]
     cells = [c for c in _split(first, delim) if c]
     numbers = sum(np.isfinite(_number(c, decimal)) for c in cells)
-    return TableOptions(skip=no - 1, header=numbers * 2 <= len(cells))
+    # a first line that is all numbers is data, not column names
+    return TableOptions(delimiter=delimiter, skip=no - 1, header=bool(numbers * 2 <= len(cells)))
+
+
+def _comma_and_blank(lines: list[tuple[int, str]]) -> bool:
+    """Whether most lines separate their cells with a comma followed by a blank (a decimal
+    comma is never followed by one): such a line is a comma list, whatever else it holds."""
+    sample = lines[:_VOTE_LINES]
+    return sum(", " in s for _, s in sample) * 2 > len(sample)
 
 
 def read_table(path, options: TableOptions = TableOptions(),

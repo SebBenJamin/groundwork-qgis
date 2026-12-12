@@ -3,7 +3,7 @@
 Everything is in SI units: times in seconds, distances in metres, velocity in m/s. The readers
 fill ``RadarInfo`` from the file alone; nothing here is estimated from the samples (time zero
 from the data is ``core.trace_section.first_arrival``'s job). The trace positions a read asks
-for (``position`` "file", "spacing" or "table") are worked out here for both readers.
+for (``position`` "file", "spacing", "table" or "gps") are worked out here for all readers.
 """
 from __future__ import annotations
 
@@ -15,8 +15,11 @@ import numpy as np
 
 from ..core.trace_section import C_M_PER_NS
 
-#: how a read places the traces: the file's own distances, a spacing, or a coordinate file
-POSITIONS = ("file", "spacing", "table")
+#: how a read places the traces: the file's own distances, a spacing, a coordinate file, or
+#: the GPS positions the file's trace headers hold
+POSITIONS = ("file", "spacing", "table", "gps")
+#: the CRS of the GPS positions a file holds (longitude, latitude)
+GPS_CRS = "EPSG:4326"
 #: the speed of light in m/s
 LIGHT = C_M_PER_NS * 1e9
 NANOSECOND = 1e-9
@@ -49,8 +52,76 @@ class RadarInfo:
     reserved: int = 0
 
 
+@dataclass(frozen=True)
+class ArrayPlace:
+    """Which channel of which swath an array radar's file is: ``swath`` is the swath's name (what
+    the files of one swath have in common), ``channel`` the antenna (counted from 1; 0 when the
+    file has no number of it), ``offset`` how far that antenna sits beside the survey line in
+    m, positive to the LEFT of the direction the traces run (None when the file does not
+    say). ``note``: a sentence for the user when the file does not let the side be known, or
+    how the swath was found.
+
+    Several files of a swath can be one channel or lie at one offset (the transmitter and
+    receiver combinations of a pulseEKKO array): ``variant`` tells them apart (what the file
+    adds to the swath) and ``label`` is what the table shows beside the file's name where the
+    files of the swath differ in it. ``key``: what identifies the swath when the swath's name is
+    not all of it (the contents the files share); files are one swath when ``group`` is the
+    same."""
+    swath: str
+    channel: int
+    offset: float | None = None
+    note: str = ""
+    variant: str = ""
+    label: str = ""
+    key: str = ""
+
+    @property
+    def group(self) -> str:
+        """What the files of one swath have in common."""
+        return self.key + "\n" + self.swath if self.key else self.swath
+
+
 #: the dataset kind and method a radar read gives (``core.dataset_types``)
 KIND, METHOD = "gpr_section", "gpr"
+
+
+#: the readers of radar files; each module has ``inspect`` and ``sample_traces``
+READERS = ("gssi_dzt", "gssi_nx", "pulseekko", "impulseradar", "ids_dt")
+
+
+def module_of(reader: str):
+    """The module of the radar reader named ``reader`` (the GSSI .dzt one for any other
+    name)."""
+    from importlib import import_module
+    return import_module(f".{reader if reader in READERS else READERS[0]}", __package__)
+
+
+#: the key of a radar dataset's provenance under which what its file said about its place in
+#: an array is kept: {"swath": ``ArrayPlace.group`` ("" for a file that is no channel of an
+#: array), "channel": its number (0: the file states none)}
+ARRAY_PLACE = "array_place"
+
+
+def has_array_place(reader: str) -> bool:
+    """Whether the files of the radar reader ``reader`` can say that they are one channel of
+    an array."""
+    return reader in READERS and getattr(module_of(reader), "array_place", None) is not None
+
+
+def array_place(reader: str, path, strict: bool = False) -> ArrayPlace | None:
+    """Which channel of which swath the file ``path`` of the radar reader ``reader`` is, from
+    the reader's own ``array_place``; None for a reader that has none, for a file that is not
+    one channel of an array, and for one that cannot be read (``strict``: that one raises
+    OSError or ValueError instead, so that "no channel" is told from "not known")."""
+    found = getattr(module_of(reader), "array_place", None)
+    if found is None:
+        return None
+    try:
+        return found(Path(path))
+    except (OSError, ValueError):
+        if strict:
+            raise
+        return None
 
 
 def velocity_from_dielectric(dielectric) -> float | None:
@@ -88,11 +159,14 @@ def check_position(options: dict, name: str) -> str:
     return position
 
 
-def trace_x(path: Path, options: dict, file_x, n: int, provenance: dict) -> np.ndarray:
+def trace_x(path: Path, options: dict, file_x, n: int, provenance: dict,
+            gps=None) -> np.ndarray:
     """Distance of each of ``n`` traces as ``options`` ask: ``position`` "file" (``file_x``,
     the file's own distances, None when the file has none), "spacing" (``spacing`` m apart
-    from 0) or "table" (the coordinate file, as the SEG-Y reader reads it; trace numbers
-    1..n; ``xy_to_distance`` puts the positions on the line)."""
+    from 0), "table" (the coordinate file, as the SEG-Y reader reads it; trace numbers
+    1..n) or "gps" (``gps()``: longitude and latitude of each trace, as the reader gets
+    them from the file; a reader with none gives no ``gps``); ``xy_to_distance`` puts the
+    positions on the line, the traces in the order they were recorded."""
     name = path.name
     position = check_position(options, name)
     provenance["position"] = position
@@ -103,7 +177,12 @@ def trace_x(path: Path, options: dict, file_x, n: int, provenance: dict) -> np.n
     if position == "spacing":
         return np.arange(n, dtype=np.float64) * _positive(options.get("spacing"),
                                                           "trace spacing", name)
-    from .segy import SegyReader                 # the coordinate file is read as for SEG-Y
+    from .segy import SegyReader, _place          # the coordinate file is read as for SEG-Y
+    if position == "gps":
+        if gps is None:
+            raise ValueError(f"{name}: the file holds no GPS positions; choose another way to "
+                             "place the traces.")
+        return _place(gps(), options.get("xy_to_distance"), name, provenance)
     return SegyReader._table_x(path, options, np.arange(1, n + 1), options.get("xy_to_distance"),
                                provenance)
 
@@ -130,8 +209,12 @@ def named_after(path: Path, antenna: str) -> str:
 def partner(path: Path, suffix: str) -> Path | None:
     """The file beside ``path`` with the same name and the suffix ``suffix`` (any case);
     None when there is none."""
+    from .coordinate_files import listing
     stem, want = path.stem.lower(), suffix.lower()
     exact = path.with_suffix(suffix)
+    on_disk = listing(path.parent).get(exact.name.lower())   # its name as written on disk
+    if on_disk is not None and on_disk.is_file():
+        return on_disk
     if exact.is_file():
         return exact
     try:

@@ -175,6 +175,7 @@ Limits:
 ## Details on a click
 
 With **Pan**, click a piece for all its attributes, including [your own fields](#your-own-fields).
+A piece drawn on a channel of an array radar also says which, such as *Drawn on: Channel 4*.
 Where a borehole column lies under it too, the details offer **Open in borehole viewer**.
 
 ## On the map and in 3D
@@ -189,6 +190,10 @@ The project's Groundwork group gets a group **Interpretation** with:
 
 The 3D and footprint layers are made from what you draw and are rebuilt after every change:
 edit on the section, not in these layers.
+
+A piece drawn on a channel of an array radar lies beside the profile line, where that channel
+ran, and is paler in the section while another channel is shown; see
+[Interpret on a channel](array-radar.md#interpret-on-a-channel).
 
 ### Style
 
@@ -221,8 +226,14 @@ attributes. **DXF** (`.dxf`) puts every piece on a layer named after its feature
 *A - resistive body*; DXF layer names are plain ASCII, so ä, ö, ü and ß become ae, oe, ue and
 ss.
 
+A piece drawn on a channel of an array radar has the channel in the column **channel**, as
+its row in the section names it, with the radargram's name (*Channel 4, LA040034*). The
+plugin's own layers **Interpretation polygons / lines / points (3D)** and the footprints get
+this column too, once a piece of the project belongs to a channel.
+
 A local section (a profile without heights) has no real elevations, so it is left out of the
-export. Give it a [reference height](reference-height.md) first.
+export, and the note says how many pieces are left out with it. Give it a
+[reference height](reference-height.md) first.
 
 ## Try it
 

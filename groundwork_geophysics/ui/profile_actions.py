@@ -11,9 +11,16 @@ def _many(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
 
 
+def _slices_old() -> str:
+    from .time_slice_layers import SLICES_OLD
+    return SLICES_OLD
+
+
 def move_message(name: str, counts: dict) -> str:
     """The move-line question: what moves with the line and, only when the new line does not
-    reach everything on it, what happens to what lies beyond (``ProjectStore.line_cut_counts``)."""
+    reach everything on it, what happens to what lies beyond (``ProjectStore.line_cut_counts``).
+    ``counts["slices"]``: the profile has radargrams and the project time slices, which will
+    show the old state."""
     removed, cut = counts.get("removed", 0), counts.get("cut", 0)
     beyond = counts.get("notes_beyond", 0)
     text = (f"Move the line of profile “{name}” to the surveyed points? Moved with it: "
@@ -31,8 +38,12 @@ def move_message(name: str, counts: dict) -> str:
     if beyond:
         paragraphs.append(_many(beyond, "field note lies", "field notes lie")
                           + " beyond the new line; "
-                          + ("it is" if beyond == 1 else "they are")
-                          + " kept and not shown on this profile.")
+                          + ("it stays" if beyond == 1 else "they stay")
+                          + " in the field notes list and "
+                          + ("is" if beyond == 1 else "are")
+                          + " not drawn on this profile.")
+    if counts.get("slices"):
+        paragraphs.append(_slices_old())
     last = "Delivered interpretation versions keep their old positions."
     if not paragraphs:
         return text + " " + last
@@ -46,6 +57,55 @@ def confirm_move(parent, name: str, counts: dict) -> bool:
     box.setDefaultButton(QMessageBox.StandardButton.Cancel)
     box.exec()
     return box.clickedButton() is move
+
+
+def moved_message(name: str, counts: dict) -> str:
+    """What a line move did (``ProjectStore.move_profile_line``'s counts, with the
+    ``notes_beyond`` of the question before it): shown in a box and kept in the log. Only
+    what there is is named (a profile without stations has no "0 stations").
+    ``counts["channels"]``: the radar channels whose distance beside the line was measured
+    again; ``counts["slices"]``: time slices made before show the old state."""
+    removed, cut = counts.get("removed", 0), counts.get("cut", 0)
+    beyond = counts.get("notes_beyond", 0)
+    paragraphs = [f"The line of profile “{name}” was moved to the surveyed points."]
+    with_it = [_many(counts.get(key, 0), one, many) for key, one, many in (
+        ("pieces", "interpretation piece", "interpretation pieces"),
+        ("notes", "field note", "field notes"), ("stations", "station", "stations"))
+        if counts.get(key, 0)]
+    if with_it:
+        paragraphs.append("Moved with it: " + ", ".join(with_it) + ".")
+    channels = counts.get("channels", 0)
+    if channels:
+        paragraphs.append(
+            _many(channels, "radar channel stays where it was recorded; its",
+                  "radar channels stay where they were recorded; their")
+            + " distance beside the new line was measured again.")
+    said = []
+    if removed:
+        said.append(_many(removed, "interpretation piece was", "interpretation pieces were")
+                    + " deleted")
+    if cut:
+        said.append(_many(cut, "piece was", "pieces were") + " cut to the new line")
+    if said:
+        paragraphs.append("; ".join(said) + ".")
+    if beyond:
+        paragraphs.append(_many(beyond, "field note lies", "field notes lie")
+                          + " beyond the new line; "
+                          + ("it stays" if beyond == 1 else "they stay")
+                          + " in the field notes list and "
+                          + ("is" if beyond == 1 else "are")
+                          + " not drawn on this profile.")
+    if counts.get("slices"):
+        paragraphs.append(_slices_old())
+    return "\n\n".join(paragraphs)
+
+
+def report_move(parent, name: str, counts: dict) -> None:
+    """Say what the move did in a box the user sees, and keep it in the log (book-keeping)."""
+    from qgis.core import Qgis, QgsMessageLog
+    text = moved_message(name, counts)
+    QgsMessageLog.logMessage(text.replace("\n\n", " "), "Groundwork", Qgis.MessageLevel.Info)
+    QMessageBox.information(parent, "Profile Properties", text)
 
 
 def confirm_off_line(parent, warnings: list[str]) -> bool:
@@ -62,12 +122,25 @@ def confirm_off_line(parent, warnings: list[str]) -> bool:
 
 
 def delete_message(name: str, counts: dict) -> str:
-    return (f"Delete profile “{name}”? Also removed from the Groundwork project: "
-            f"{counts.get('stations', 0)} station(s), "
-            f"{counts.get('datasets', 0)} model link(s), "
-            f"{counts.get('pieces', 0)} interpretation piece(s), "
-            f"{counts.get('notes', 0)} field note(s). "
-            "Your data files and layers are not touched.")
+    """The delete-profile question: what goes with the profile (only what there is), and,
+    with ``counts["slices"]``, that time slices made before still show its radargrams.
+    ``counts["channels"]``: how many of its datasets are the channels of its swath, named
+    so ("7 channels (one swath)")."""
+    channels = min(counts.get("channels", 0), counts.get("datasets", 0))
+    rest = dict(counts, datasets=counts.get("datasets", 0) - channels)
+    goes = [_many(channels, "channel", "channels") + " (one swath)"] if channels else []
+    goes += [_many(rest.get(key, 0), one, many) for key, one, many in (
+        ("stations", "station", "stations"),
+        ("datasets", "other dataset" if channels else "dataset",
+         "other datasets" if channels else "datasets"),
+        ("pieces", "interpretation piece", "interpretation pieces"),
+        ("notes", "field note", "field notes")) if rest.get(key, 0)]
+    text = f"Delete profile “{name}”? "
+    text += ("Also removed from the Groundwork project: " + ", ".join(goes) + ". " if goes
+             else "Nothing else in the Groundwork project belongs to it. ")
+    if counts.get("slices"):
+        text += _slices_old() + " "
+    return text + "Your data files and layers are not touched."
 
 
 def confirm_delete(parent, name: str, counts: dict) -> bool:

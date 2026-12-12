@@ -15,7 +15,8 @@ from ..section.data import layer_name
 
 
 class MisfitPlot(FigureCanvasQTAgg):
-    """Histogram of misfit % (calculated - measured) / measured; never pyplot."""
+    """Histogram of the misfit: (calculated - measured) / measured in % for resistivities,
+    calculated - measured in the file's unit for IP values; never pyplot."""
 
     def __init__(self, parent=None):
         figure = Figure(figsize=(4, 2.6), layout="constrained")
@@ -24,7 +25,8 @@ class MisfitPlot(FigureCanvasQTAgg):
         self.ax = figure.add_subplot()
         self.counts = np.zeros(0)
 
-    def show_misfit(self, misfit: np.ndarray) -> None:
+    def show_misfit(self, misfit: np.ndarray, unit: str = "%",
+                    relative: bool = True) -> None:
         ax = self.ax
         ax.clear()
         m = misfit[np.isfinite(misfit)]
@@ -39,7 +41,9 @@ class MisfitPlot(FigureCanvasQTAgg):
         self.counts, _edges, _patches = ax.hist(np.clip(m, -lim, lim), bins=40,
                                                 range=(-lim, lim))
         ax.axvline(0.0, linewidth=0.8, color=ax.xaxis.label.get_color())
-        ax.set_xlabel("misfit (calculated − measured) / measured [%]")
+        ax.set_xlabel("misfit (calculated − measured) / measured [%]" if relative else
+                      f"misfit (calculated − measured) [{unit}]" if unit else
+                      "misfit (calculated − measured)")
         ax.set_ylabel("readings")
         self.draw_idle()
 
@@ -63,13 +67,13 @@ class MisfitSummary(QDialog):
         if layer.mesh is None or layer.mesh.readings is None:
             return                              # a model or a trace section: no readings
         r = layer.mesh.readings
-        mis = r.misfit_percent()
+        mis = r.misfit()
         n_ok = int(np.isfinite(mis).sum())
         lines = [f"<b>{layer_name(layer.dataset)}</b>",
                  f"{len(r)} readings, {n_ok} with a misfit"]
-        rms = r.rms_percent()
+        rms = r.rms()
         if rms is not None:
-            lines.append(f"RMS misfit: {rms:.1f} %")
+            lines.append(f"RMS misfit: {rms:.1f} {r.misfit_unit}".rstrip())
         chi2 = r.chi2()
         if chi2 is not None:
             lines.append(f"χ²: {chi2:.2f} (with the file's data errors, plain least squares; "
@@ -81,4 +85,4 @@ class MisfitSummary(QDialog):
         if opts.get("response"):
             lines.append(f"Response: {opts['response']}")
         self.numbers.setText("<br>".join(lines))
-        self.plot.show_misfit(mis)
+        self.plot.show_misfit(mis, r.misfit_unit, r.relative)

@@ -26,21 +26,28 @@ BEYOND = "beyond stations"
 
 
 def format_readout(s: float, z: float | None = None, depth: float | None = None,
-                   xy=None, hits=(), beyond: bool = False, extra=()) -> str:
+                   xy=None, hits=(), beyond: bool = False, extra=(),
+                   xy_decimals: int = 1) -> str:
     """``s = 123.4 m · z = 61.2 m · depth = 3.8 m · X 432105.2 Y 5851234.9 · P1 model: 27.3 Ω·m``.
     Parts whose input is ``None`` are left out; ``hits`` are ``identify`` dicts (a trace
     section's: ``Line 1: 0.42 · trace 123 · 245.0 ms · 183.8 m below time zero``; no time
     for a depth section, whose depth is "below depth zero"; a radargram's: ``Radar: 312 · trace
     1234 · 45.2 ns · 2.26 m below the ground``, the time counted from its time zero). ``beyond``
     (s outside the station coverage) appends `` · beyond stations``. ``extra`` (context lines)
-    follow on a second line, joined by `` · ``."""
+    follow on a second line, joined by `` · ``. X and Y are given to ``xy_decimals`` (1; 2 on
+    a channel of an array radar, whose neighbours run centimetres apart: never finer)."""
     parts = [f"s = {fmt(s, 1)} m"]
     if z is not None:
         parts.append(f"z = {fmt(z, 1)} m")
-    if depth is not None:
+    # a radargram hung on the ground says its depth below the ground itself, to the
+    # centimetre: the depth is said once
+    radar_depth = any((hit.get("trace") or {}).get("radar") and
+                      (hit.get("trace") or {}).get("ground") for hit in hits)
+    if depth is not None and not radar_depth:
         parts.append(f"depth = {fmt(depth, 1)} m")
     if xy is not None:
-        parts.append(f"X {fmt(xy[0], 1)} Y {fmt(xy[1], 1)}")
+        decimals = min(int(xy_decimals), 2)
+        parts.append(f"X {fmt(xy[0], decimals)} Y {fmt(xy[1], decimals)}")
     for hit in hits:
         unit = unit_label(hit.get("unit", ""))
         text = f"{hit['name']}: {format_value(hit['value'])}" + (f" {unit}" if unit else "")
@@ -65,7 +72,8 @@ def format_readout(s: float, z: float | None = None, depth: float | None = None,
             vals = f"meas {format_value(reading['measured'])}"
             if reading["calculated"] == reading["calculated"]:
                 vals += f" · calc {format_value(reading['calculated'])}"
-            text += f" ({abmn} · {vals} {unit_label('ohm.m')})"
+            unit = unit_label(reading.get("unit", "ohm.m"))
+            text += f" ({abmn} · {vals}{' ' + unit if unit else ''})"
         parts.append(text)
     if beyond:
         parts.append(BEYOND)
