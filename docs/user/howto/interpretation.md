@@ -193,7 +193,7 @@ edit on the section, not in these layers.
 
 A piece drawn on a channel of an array radar lies beside the profile line, where that channel
 ran, and is paler in the section while another channel is shown; see
-[Interpreting on a channel](gpr.md#interpreting-on-a-channel).
+[Interpret on a channel](array-radar.md#interpret-on-a-channel).
 
 ### Style
 

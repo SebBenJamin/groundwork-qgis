@@ -57,11 +57,11 @@ Choose several files in **Browse…** (Ctrl or Shift while clicking). The dialog
   coordinates**, named after the file.
 - **Read as cells of**: for a very fine file, the coarser cells proposed for it (see
   [Very fine models](#very-fine-models)); untick to keep every point.
-- **Time zero** (radar files only): each file's own, from its header or estimated from its
+- **Time Zero** (radar files only): each file's own, from its header or estimated from its
   traces. The velocity in the dialog is used for all, and so is the
   [source of time zero](gpr.md#from-the-file-or-the-first-arrival).
 - **Beside the line (m)** (the channels of array radars only): how far each antenna sits beside the
-  line. See [Array radar: swaths](gpr.md#array-radar-swaths), which also covers one
+  line. See [Array radar](array-radar.md#add-the-channel-files), which also covers one
   coordinate file beside each radar file.
 - **Status** says whether the file is ready: a file with other columns than the first one, or
   without a profile, is not. A file that is already a dataset of the profile chosen for it
@@ -88,7 +88,8 @@ and ②, a **Radargram** part asks for the radar velocity (or the dielectric con
 zero, where time zero lies, and how the traces are placed: by the distances in the file, a
 trace spacing or a coordinate file. **From (m)** and **To (m)** show where the file's first and
 last trace lie along the profile, and can fit the file between two points. No extra library is
-needed. See [Ground-penetrating radar](gpr.md).
+needed. See [Ground-penetrating radar](gpr.md). The channel files of an array radar, chosen
+together, are listed swath by swath: see [Array radar](array-radar.md).
 
 ## The parts in detail
 

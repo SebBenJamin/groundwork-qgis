@@ -42,7 +42,7 @@ is and lists everything in the export. Send it along.
   plain ones, because the format knows only linear scales.
 - An area drawn in the interpretation is written as its closed outline.
 - A piece drawn on a channel of an array radar is written beside the profile line, where its
-  channel ran ([Interpreting on a channel](gpr.md#interpreting-on-a-channel)). The tables and
+  channel ran ([Interpret on a channel](array-radar.md#interpret-on-a-channel)). The tables and
   the attributes of the interpretation have a column **channel** that names it as its row in
   the section does, with the radargram's name, such as *Channel 4, LA040034*; it is empty for
   a piece that belongs to no channel.

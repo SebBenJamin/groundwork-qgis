@@ -118,7 +118,9 @@ again when you change the model's display or the interpretation.
 All section pictures of a 3D view share one amount of memory: up to 8 are drawn in full
 detail, and the more profiles you tick beyond that, the coarser each picture is drawn; a line
 under the list in **Show in 3D…** says when that is so. A radargram's picture is never finer
-than its traces and samples, so nothing of it is lost.
+than its traces and samples, so nothing of it is lost. The swaths of an
+[array radar](array-radar.md) lie side by side, about a swath's width apart: shown all at
+once they are drawn coarser and hide each other, so tick a few to look at.
 
 Two models of one profile shown as cells stand a little apart, in the section's order, so they
 never flicker in one plane.

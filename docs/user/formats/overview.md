@@ -10,7 +10,7 @@ Which methods Groundwork works with, which files it reads, and what it writes.
 | **IP** (induced polarization) | the IP values of the same files: chargeability, phase or polarizability models; measured IP readings; their misfit | section in the file's unit (mV/V, mrad, %); readings and misfit as pseudosections |
 | **Seismic refraction** | velocity models, from any program that writes one of the formats below | Vp section (m/s), with its ray coverage if the file has one |
 | **Seismic reflection** | processed sections (stack, migrated or depth section) as SEG-Y | the section in depth, in grey or any colour ramp |
-| **GPR** (ground-penetrating radar) | radargrams in GSSI and pulseEKKO files | the radargram in depth, hung from the ground line |
+| **GPR** (ground-penetrating radar) | radargrams in GSSI, pulseEKKO, ImpulseRadar and IDS GeoRadar files, also the channels of array radars | the radargram in depth, hung from the ground line |
 | **TEM** (transient electromagnetics) | inverted sounding models | resistivity columns on every profile nearby; filled between on request |
 | **VES** (vertical electrical soundings) | inverted sounding models | resistivity columns on every profile nearby; filled between on request |
 | any other method | a model or grid as a text table | a section of the value you name, with its unit |
@@ -182,18 +182,18 @@ How a section is added, hung in depth and drawn is in
 - GPS positions: array radars write a GPS fix (longitude and latitude, WGS84) into each trace
   header. When nearly every trace holds one, **Positions in the file (GPS)** is offered under
   **Traces are placed by**; the positions are turned into the project's CRS and the traces
-  follow the track in the order they were recorded, so a pass that doubles back is placed
+  follow the track in the order they were recorded, so a swath that doubles back is placed
   along its whole path. A trace without a fix lies between the fixes before and after it by
   trace number, and a note says how many. Bytes that do not read as longitudes and latitudes
   (older layouts) are not offered, and a note says that.
 - Array files: where the trace headers place a receiver and a transmitter across the array,
   the file is one combination of an array. Its offset beside the line is minus the middle of
   the two (positive to the left; the sign is taken from one array, and a new profile measures
-  the offset from the coordinates instead). The files of one pass are found by their number
+  the offset from the coordinates instead). The files of one swath are found by their number
   of traces and the time of day of their first trace (else, and said so, by their names).
-  Several combinations of a pass can lie at the same offset: each stays a record of its own,
+  Several combinations of a swath can lie at the same offset: each stays a record of its own,
   and the Files table adds the antennas' separation to the names where it differs. See
-  [Array radar: swaths](../howto/gpr.md#array-radar-swaths).
+  [Array radar](../howto/array-radar.md#add-the-channel-files).
 - Two header words differ from the description: the "time window" word holds the sampling
   interval in picoseconds (in every real file seen, of both kinds), which is consistent with
   the header file's time window; only another number is noted. The "time zero adjustment" word
@@ -215,7 +215,7 @@ How a section is added, hung in depth and drawn is in
   channel, such as `_A03`) with each antenna's offset from the header's `CH_X_OFFSET` in
   **Beside the line (m)**. The header does not say which side is positive: Groundwork takes it as
   left and says so in the dialog; check it against a known feature and change the sign if
-  needed. See [Array radar: swaths](../howto/gpr.md#array-radar-swaths).
+  needed. See [Array radar](../howto/array-radar.md#add-the-channel-files).
 - No velocity is in the file: you type it.
 - Not read: map positions. Refused with the reason: a missing partner
   file, a header without samples or time window, a data file whose size does not fit whole
@@ -233,7 +233,7 @@ How a section is added, hung in depth and drawn is in
   swaths tested, the offsets agree with the median distance of the GPS positions from the
   middle channel's track, positive to the left of the direction the traces run. The GPS files
   beside the files are read only when you choose them as coordinate files in Add Data. See
-  [Array radar: swaths](../howto/gpr.md#array-radar-swaths). The time window and the distance
+  [Array radar](../howto/array-radar.md#add-the-channel-files). The time window and the distance
   between traces are taken from the file. A processed copy's start time ("Move start time")
   is taken as time zero and the filters the software applied are listed in Dataset Info; a
   raw file states no time zero. No velocity is in the file: you type it.
