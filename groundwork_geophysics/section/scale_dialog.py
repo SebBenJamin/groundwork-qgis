@@ -10,6 +10,8 @@ from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox
 
 from ..core.colors import ColorScale
 from ..core.trace_section import display_values, trace_spacing, window_traces
+from ..ui.focus_order import set_reading_order
+from ..ui.notes import ERROR, NoteLabel
 
 LIMIT = 1e12            # spin box range for linear scales
 MAX_HEIGHT = 580        # the Display dialog on a laptop screen at 150 % (then it scrolls)
@@ -62,6 +64,13 @@ FILL_CELLS_TEXT = "Cells"
 FILL_LINEAR_TEXT = "Linear"
 LINE_WIDTH_TIP = ("Width of the labelled (major) lines; minor levels are drawn thinner by "
                   "the same ratio as before")
+#: Minimum and Maximum that make no scale, as the fields show them
+RANGE_ORDER = "Maximum must be above minimum ({max} is not above {min})."
+RANGE_LOG = "Minimum must be above 0 on a logarithmic scale."
+
+
+class RangeError(ValueError):
+    """Minimum and Maximum make no colour scale; the message is in the user's words."""
 
 
 def ramp_icon(scale, width: int = 64, height: int = 14) -> QIcon:
@@ -133,15 +142,23 @@ class ColorScaleDialog(QDialog):
         self.auto_button.setToolTip("2nd to 98th percentile of the layer's values")
         self.auto_button.setEnabled(self._values is not None and self._values.size > 0)
         self.auto_button.clicked.connect(self.auto)
-        self.message = QLabel()
-        self.message.setStyleSheet("color: #c00000;")
+        self.message = NoteLabel(kind=ERROR)
+        self.message.setWordWrap(True)
         self.message.hide()
+        #: what is wrong with Minimum and Maximum, said right under them
+        self.range_note = NoteLabel(kind=ERROR)
+        self.range_note.setObjectName("range_note")
+        self.range_note.setWordWrap(True)
 
         form = QFormLayout()
         self._scale_form = form
         form.addRow("Colour ramp", self.ramp_button)
         form.addRow("Minimum", self.min_spin)
         form.addRow("Maximum", self.max_spin)
+        form.addRow("", self.range_note)
+        form.setRowVisible(self.range_note, False)
+        for spin in (self.min_spin, self.max_spin):
+            spin.valueChanged.connect(self._recheck_range)
         row = QHBoxLayout()
         row.addWidget(self.log_check)
         row.addStretch(1)
@@ -157,6 +174,7 @@ class ColorScaleDialog(QDialog):
         layout.addLayout(form)
         layout.addWidget(self.message)
         layout.addWidget(buttons)
+        set_reading_order(self)                 # the ramp first, the buttons last
 
     def _log_toggled(self, log: bool) -> None:
         low = LOG_MIN if log else -LIMIT
@@ -176,9 +194,30 @@ class ColorScaleDialog(QDialog):
     def _ramp_picked(self, *_args) -> None:
         self._ramp_changed = True
 
+    def range_problem(self) -> str:
+        """What is wrong with Minimum and Maximum, in the words and numbers the fields show
+        ("Maximum must be above minimum (10 Ω·m is not above 500 Ω·m)."); "" when nothing.
+        ``ColorScale`` checks the same for code; this says it to the user."""
+        lo, hi = self.min_spin.value(), self.max_spin.value()
+        if not hi > lo:
+            return RANGE_ORDER.format(max=self.max_spin.text(), min=self.min_spin.text())
+        if self.log_check.isChecked() and not lo > 0:
+            return RANGE_LOG
+        return ""
+
+    def _recheck_range(self, *_args) -> None:
+        """A range error goes as soon as the fields are put right."""
+        if self.range_note.isVisibleTo(self) and not self.range_problem():
+            self._scale_form.setRowVisible(self.range_note, False)
+
     def scale(self) -> ColorScale:
-        """The edited scale; raises ``ValueError`` when it is not valid."""
+        """The edited scale; raises ``RangeError`` (a ``ValueError``) in the user's words
+        when Minimum and Maximum do not make a scale, ``ValueError`` when it is not valid
+        otherwise."""
         from .ramps import with_ramp
+        problem = self.range_problem()
+        if problem:
+            raise RangeError(problem)
         old = self._scale
         scale = ColorScale(old.cmap, self.min_spin.value(), self.max_spin.value(),
                            self.log_check.isChecked(), old.ramp, old.lut)
@@ -191,23 +230,33 @@ class ColorScaleDialog(QDialog):
             s = ColorScale.auto(self._values, log=self.log_check.isChecked(),
                                 cmap=self._scale.cmap)
         except ValueError as exc:
-            self._show_error(str(exc))
+            self._show_error(exc)
             return
         self.min_spin.setValue(s.vmin)
         self.max_spin.setValue(s.vmax)
-        self.message.hide()
+        self._hide_errors()
 
-    def _show_error(self, text: str) -> None:
-        self.message.setText(text)
-        self.message.show()
+    def _show_error(self, error) -> None:
+        """A ``RangeError`` under Minimum and Maximum, anything else above the buttons."""
+        self._hide_errors()
+        if isinstance(error, RangeError):
+            self.range_note.setText(str(error))
+            self._scale_form.setRowVisible(self.range_note, True)
+        else:
+            self.message.setText(str(error))
+            self.message.show()
+
+    def _hide_errors(self) -> None:
+        self.message.hide()
+        self._scale_form.setRowVisible(self.range_note, False)
 
     def apply(self) -> bool:
         try:
             scale = self.scale()
         except ValueError as exc:
-            self._show_error(str(exc))
+            self._show_error(exc)
             return False
-        self.message.hide()
+        self._hide_errors()
         self.applied.emit(scale)
         return True
 
@@ -432,6 +481,7 @@ class DisplayDialog(ColorScaleDialog):
         layout.insertWidget(0, self._scroll, 1)
         self._rest = layout.sizeHint().height() - self._scroll.sizeHint().height()
         self._fit_height()
+        set_reading_order(self)                 # "Clip at" before Minimum, as shown
 
     def _build_gap(self, form, style) -> None:
         """"Fill gaps up to" (a soundings fill only): metres, cleared or 0 = Auto."""
@@ -1325,9 +1375,9 @@ class DisplayDialog(ColorScaleDialog):
         try:
             style = self.style()
         except ValueError as exc:
-            self._show_error(str(exc))
+            self._show_error(exc)
             return False
-        self.message.hide()
+        self._hide_errors()
         self.applied.emit(style.scale)
         self.applied_style.emit(style)
         return True

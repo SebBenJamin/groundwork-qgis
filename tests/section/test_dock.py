@@ -317,7 +317,7 @@ def test_scale_dialog_auto_apply_and_validation(qgis_app, store_with_model, make
     dlg.log_check.setChecked(False)
     dlg.min_spin.setValue(-5)
     dlg.max_spin.setValue(-10)
-    assert not dlg.apply() and len(applied) == 1 and not dlg.message.isHidden()
+    assert not dlg.apply() and len(applied) == 1 and dlg.range_note.isVisibleTo(dlg)
     dlg.deleteLater()
 
     dock.layer_list.set_scale(ds_id, ColorScale("gray", 50, 500, False))

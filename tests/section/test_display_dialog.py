@@ -832,3 +832,59 @@ def test_a_fill_has_the_columns_switch_and_a_model_has_none(qgis_app):
         assert model.columns_check.isHidden() and model.style().fill_columns
     finally:
         model.close()
+
+
+# -- keyboard order and the range error (usability review of 0.19.0) -----------------------
+def test_tab_follows_the_display_dialog_of_a_model(qgis_app, store_with_model, reading_order):
+    """It opened on OK and Tab visited the buttons before the fields."""
+    from groundwork_geophysics.section.scale_dialog import DisplayDialog
+    _prov, layer = _layer(store_with_model)
+    dlg = DisplayDialog(None, layer)
+    reading_order(dlg)
+    assert qgis_app.focusWidget() is dlg.ramp_button
+    dlg.close()
+
+
+def test_tab_follows_the_display_dialog_of_a_radargram(qgis_app, make_trace_layer,
+                                                       reading_order):
+    """"Clip at" (shown above Minimum) was reached after Maximum."""
+    from groundwork_geophysics.section.scale_dialog import DisplayDialog
+    dlg = DisplayDialog(None, _radar_layer(make_trace_layer))
+    chain = reading_order(dlg)
+    assert chain.index(dlg.clip_check) < chain.index(dlg.min_spin) < chain.index(dlg.max_spin)
+    dlg.close()
+
+
+def test_a_maximum_below_the_minimum_is_said_in_words_beside_them(qgis_app, store_with_model):
+    from qgis.PyQt.QtCore import QLocale
+
+    from groundwork_geophysics.section.scale_dialog import DisplayDialog, RangeError
+    QLocale.setDefault(QLocale(QLocale.Language.German, QLocale.Country.Germany))
+    try:
+        _prov, layer = _layer(store_with_model)
+        dlg = DisplayDialog(None, layer)
+        dlg.min_spin.setValue(500.0)
+        dlg.max_spin.setValue(10.0)
+        assert not dlg.apply()
+        text = dlg.range_note.text()
+        assert text == (f"Maximum must be above minimum ({dlg.max_spin.text()} is not above "
+                        f"{dlg.min_spin.text()}).")
+        assert "10,000 Ω·m" in text and "500,000 Ω·m" in text and "vmax" not in text
+        assert dlg.range_note.isVisibleTo(dlg) and not dlg.message.isVisibleTo(dlg)
+        # beside Minimum and Maximum: the row right under Maximum
+        form = dlg._scale_form
+        assert form.getWidgetPosition(dlg.range_note)[0] == \
+            form.getWidgetPosition(dlg.max_spin)[0] + 1
+        with pytest.raises(RangeError):
+            dlg.scale()
+        dlg.max_spin.setValue(1000.0)                     # put right: the note goes at once
+        assert not dlg.range_note.isVisibleTo(dlg)
+        assert dlg.apply()
+    finally:
+        QLocale.setDefault(QLocale.c())
+
+
+def test_the_colour_scale_keeps_its_own_error_for_code():
+    from groundwork_geophysics.core.colors import ColorScale
+    with pytest.raises(ValueError, match="vmax"):
+        ColorScale("gray", 10, 1)
