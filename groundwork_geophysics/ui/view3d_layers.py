@@ -1824,7 +1824,8 @@ def _borehole_rows(store, provider, project, choice: Choice) -> list[tuple]:
         if profile.id not in choice.boreholes or _is_local(provider, profile.id):
             continue                                # a local section has no place in 3D
         try:
-            items = provider.drawn_context(profile.id)
+            # the columns only: the ties would read the models of every crossing profile
+            items = provider.drawn_context(profile.id, ties=False)
         except Exception as exc:
             _log(f"3D view: boreholes of '{profile.name}' could not be gathered: {exc}")
             continue

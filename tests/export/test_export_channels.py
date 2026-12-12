@@ -108,6 +108,59 @@ def test_profiles_without_heights_say_how_many_pieces_stay_behind(site):
         "Groundwork › Context Layers…, or set Reference Height… in the section panel."]
 
 
+def _flat_profiles_with_radargrams(store, n: int) -> None:
+    """``n`` profiles without heights, each with one radargram (a channel file of the
+    swath again)."""
+    from dataclasses import replace
+    channel = next(d for d in store.datasets() if d.id == "c1")
+    for k in range(n):
+        flat = profile_from_polyline(f"F{k}", store.crs_authid,
+                                     np.array([[0.0, 20.0 + k], [5.0, 20.0 + k]]))
+        store.save_profile(flat)
+        store.save_dataset(replace(channel, id=f"r{k}", profile_id=flat.id, station_set_id=""))
+
+
+def test_the_notes_before_and_after_count_the_radargrams_alike(site):
+    """Radargrams on profiles without heights count too, before the export and after it:
+    the two notes never read as a contradiction."""
+    from groundwork_geophysics.ui.export_dialog import before_notes
+    store, provider, *_ = site
+    _flat_profiles_with_radargrams(store, 2)
+    provider.notify_changed()
+    before = before_notes(store, provider)
+    after = _gather(site).notes
+    assert before[0] == "Radargrams are not part of this export (7 radargrams on 3 profiles)."
+    assert "7 radargrams on 3 profiles are not exported: trace sections are not in this " \
+           "export yet." in after
+
+
+def test_the_export_opens_the_project_file_once_per_profile_and_builds_no_ties(
+        site, monkeypatch):
+    """Each profile's questions (its heights, stations, datasets, context) share one open
+    project file, and the ties of the sections (models of crossing profiles) are not
+    built: on a survey of many lines every profile asked again about all the others."""
+    from groundwork_geophysics.store import gpkg_store
+    from groundwork_geophysics.ui.export_dialog import before_notes
+    store, provider, *_ = site
+    _flat_profiles_with_radargrams(store, 4)
+    provider.notify_changed()
+    monkeypatch.setattr(provider, "ties", lambda *a, **k: pytest.fail("ties are built"))
+    opened = []
+    real = gpkg_store.ogr.Open
+
+    def counting(path, *args):
+        opened.append(path)
+        return real(path, *args)
+    monkeypatch.setattr(gpkg_store.ogr, "Open", counting)
+    scene = _gather(site)
+    profiles = len(store.profiles())
+    assert any(e.group == "Models" or e.group == "Interpretation" for e in scene.elements)
+    assert len(opened) <= 2 * profiles + 6, len(opened)
+    opened.clear()
+    before_notes(store, provider)
+    assert len(opened) <= 3, len(opened)
+
+
 def test_the_export_dialog_says_before_exporting_what_it_leaves_out(site, tmp_path):
     from groundwork_geophysics.ui.export_dialog import ExportDialog, before_notes
     store, provider, *_ = site

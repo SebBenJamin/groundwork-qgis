@@ -46,42 +46,29 @@ def scene_name(project: QgsProject, store) -> str:
     return project.title() or Path(project.fileName() or store.path).stem
 
 
-def _count(n: int, one: str, many: str) -> str:
-    return f"{n} {one if n == 1 else many}"
-
-
 def before_notes(store, provider) -> list[str]:
     """What the export will leave out, said before it runs: the radargrams (and seismic
     sections) and the time slices, which no export holds, with counts; and the profiles that
     have no heights."""
-    from ..core.dataset_types import is_radar_kind, is_trace_kind
-    from ..export.gather import slices_note
+    from ..export.gather import slices_note, trace_counts, trace_text
     from .view3d_dialog import no_heights_text
-    radar: dict = {}
-    seismic: dict = {}
-    for d in store.datasets():
-        if is_trace_kind(d.kind):
-            counts = radar if is_radar_kind(d.kind) else seismic
-            counts[d.profile_id] = counts.get(d.profile_id, 0) + 1
-    slices = bool(slices_note(store))
-    parts = []
-    for counts, one, many in ((radar, "radargram", "radargrams"),
-                              (seismic, "seismic section", "seismic sections")):
-        if counts:
-            parts.append(f"{_count(sum(counts.values()), one, many)} on "
-                         f"{_count(len(counts), 'profile', 'profiles')}")
-    out = []
-    what = [w for w, on in (("radargrams", radar), ("seismic sections", seismic),
-                            ("time slices", slices)) if on]
-    if what:
-        text = ", ".join(what[:-1]) + " and " + what[-1] if len(what) > 1 else what[0]
-        out.append(f"{text[:1].upper()}{text[1:]} are not part of this export"
-                   + (f" ({', '.join(parts)})." if parts else "."))
-    if provider is not None:
-        try:
-            n = sum(1 for p in store.profiles() if provider.is_local(p.id))
-        except Exception:                       # noqa: BLE001 - only a note
-            n = 0
+    with store.reading():                       # one open project file for every profile
+        traces = trace_counts(store.datasets())     # counted as the note after the export
+        slices = bool(slices_note(store))
+        out = []
+        what = [w for w, on in (("radargrams", traces.get(True)),
+                                ("seismic sections", traces.get(False)),
+                                ("time slices", slices)) if on]
+        if what:
+            text = ", ".join(what[:-1]) + " and " + what[-1] if len(what) > 1 else what[0]
+            out.append(f"{text[:1].upper()}{text[1:]} are not part of this export"
+                       + (f" ({trace_text(traces)})." if traces else "."))
+        n = 0
+        if provider is not None:
+            try:
+                n = sum(1 for p in store.profiles() if provider.is_local(p.id))
+            except Exception:                   # noqa: BLE001 - only a note
+                n = 0
         if n:
             out.append(no_heights_text(n, "be exported"))
     return out

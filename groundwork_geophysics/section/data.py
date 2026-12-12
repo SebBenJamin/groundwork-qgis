@@ -3435,17 +3435,19 @@ class SectionDataProvider:
         return profile is not None and self._items(profile).dem is not None
 
     def context(self, profile_id: str, include_hidden: bool = False,
-                defer: bool | None = None) -> ContextItems | None:
+                defer: bool | None = None, ties: bool = True) -> ContextItems | None:
         """Gathered context with the ties, in forward chainage; None for an unknown
         profile. Boreholes hidden in this profile are left out unless ``include_hidden``
-        (the borehole viewer shows them faded). Shares the cached data: read-only."""
+        (the borehole viewer shows them faded). Without ``ties`` the ties are not built
+        (they read the models of every crossing profile). Shares the cached data:
+        read-only."""
         profile = self._profile(profile_id)
         if profile is None:
             return None
         # the part on the profile: a note kept beyond its ends is not drawn
         notes = on_profile([n for n in self.store.field_notes(profile_id) if n.shown],
                            profile.chainage.length) if self.show_field_notes else []
-        items = replace(self._items(profile), ties=self.ties(profile_id, defer),
+        items = replace(self._items(profile), ties=self.ties(profile_id, defer) if ties else [],
                         field_notes=notes)
         if self.note_looks is not None and notes:
             try:
@@ -3509,13 +3511,14 @@ class SectionDataProvider:
                     out.add(profile.id)
         return out
 
-    def drawn_context(self, profile_id: str, include_hidden: bool = False
-                      ) -> ContextItems | None:
+    def drawn_context(self, profile_id: str, include_hidden: bool = False,
+                      ties: bool = True) -> ContextItems | None:
         """``context`` as the section draws it: a local section (``is_local``) leaves out
         the DEM line and the boreholes (``without_heights``), and soundings whose shown fill
         is drawn without their columns are left out (``without_fill_columns``); otherwise
-        unchanged. Used wherever the context is hovered, snapped to, picked or listed."""
-        items = self.context(profile_id, include_hidden)
+        unchanged. Used wherever the context is hovered, snapped to, picked or listed;
+        without ``ties`` by the export, which has no use for them."""
+        items = self.context(profile_id, include_hidden, ties=ties)
         if items is not None and any(p.kind == "sounding" for p in items.points):
             try:
                 items = without_fill_columns(items, self.layers(profile_id))

@@ -49,54 +49,32 @@ def gather(store, provider, name: str, crs_name: str = "", source: str = "",
     contour lines, for their lines in a drawing; ``progress(0..100)`` and ``cancelled()``
     are called between profiles."""
     scene = Scene(name, store.crs_authid, crs_name, source=source)
-    profiles = store.profiles()
+    with store.reading():
+        profiles = store.profiles()
+        datasets = store.datasets()                 # asked once, not per profile
     readings, seen, local = [], set(), []
-    traces: dict = {}                               # radar or not -> {profile id: how many}
+    traces = trace_counts(datasets)                 # radar or not -> {profile id: how many}
     of_profile: dict = {}
-    for d in store.datasets():                      # asked once, not per profile
+    for d in datasets:
         of_profile.setdefault(d.profile_id, []).append(d)
     for i, profile in enumerate(profiles):
         if cancelled is not None and cancelled():
             raise Cancelled()
         if progress is not None:
             progress(100.0 * i / max(1, len(profiles)))
-        label = profile.name or profile.id
-        if provider.is_local(profile.id):
-            local.append(profile)
-            continue
-        surface = provider.surface(profile.id)
-        ground = None if surface is None else surface.line
-        if ground is None:
-            continue
-        scene.elements.append(_profile_line(profile, label, ground))
-        scene.elements += _stations(store, profile, label, ground)
-        datasets = of_profile.get(profile.id, [])
-        for d in datasets:                          # counted from what the project says:
-            if is_trace_kind(d.kind):               # a trace section is not read for this
-                count = traces.setdefault(is_radar_kind(d.kind), {})
-                count[profile.id] = count.get(profile.id, 0) + 1
-        # a profile with nothing but trace sections is not built: nothing of it is exported
-        built = provider.layers(profile.id) if any(
-            not is_trace_kind(d.kind) for d in datasets) else []
-        for layer in built:
-            d = layer.dataset
-            title = _titled(label, d.name or d.id)
-            if d.kind == FILL_KIND or is_trace_kind(d.kind):
-                continue                            # drawn from the soundings, which follow
-            if layer.error:
-                scene.notes.append(NOT_READ.format(name=title, error=layer.error))
-            elif layer.traces is not None or layer.mesh is None:
-                count = traces.setdefault(False, {})
-                count[profile.id] = count.get(profile.id, 0) + 1
-            elif layer.mesh.readings is not None:
-                readings.append(title)
-            else:
-                scene.elements.append(_model(profile, title, layer, ground, contours))
-        scene.elements += _columns(provider, profile, ground, layer_name, seen, scene.notes)
+        # one open project file for the profile's questions (its heights, stations,
+        # datasets, context); the progress above may let the dialog's events run between
+        with store.reading():
+            if provider.is_local(profile.id):
+                local.append(profile)
+                continue
+            _gather_profile(scene, store, provider, profile, of_profile.get(profile.id, []),
+                            (readings, seen, traces), layer_name, contours)
     left_out = _pieces_on(store, {p.id for p in local})
     if scene.elements:                              # with nothing to export, nothing is read
-        scene.elements += _interpretation(store, provider,
-                                          [p for p in profiles if p not in local])
+        with store.reading():
+            scene.elements += _interpretation(store, provider,
+                                              [p for p in profiles if p not in local])
     scene.notes[:0] = _no_heights(local, left_out)
     if traces:
         scene.notes.append(NO_TRACES.format(what=_trace_counts(traces)))
@@ -107,12 +85,53 @@ def gather(store, provider, name: str, crs_name: str = "", source: str = "",
     return scene
 
 
-def _many(n: int, one: str, many: str) -> str:
-    return f"{n} {one if n == 1 else many}"
+def _gather_profile(scene, store, provider, profile, datasets: list, found: tuple,
+                    layer_name, contours: bool) -> None:
+    """Add the profile with heights to ``scene``: its line, stations, models and the
+    columns its section shows. ``found``: (readings, columns seen, trace sections) of all
+    profiles, added to."""
+    readings, seen, traces = found
+    label = profile.name or profile.id
+    surface = provider.surface(profile.id)
+    ground = None if surface is None else surface.line
+    if ground is None:
+        return
+    scene.elements.append(_profile_line(profile, label, ground))
+    scene.elements += _stations(store, profile, label, ground)
+    # a profile with nothing but trace sections is not built: nothing of it is exported
+    built = provider.layers(profile.id) if any(
+        not is_trace_kind(d.kind) for d in datasets) else []
+    for layer in built:
+        d = layer.dataset
+        title = _titled(label, d.name or d.id)
+        if d.kind == FILL_KIND or is_trace_kind(d.kind):
+            continue                                # drawn from the soundings, which follow
+        if layer.error:
+            scene.notes.append(NOT_READ.format(name=title, error=layer.error))
+        elif layer.traces is not None or layer.mesh is None:
+            count = traces.setdefault(False, {})
+            count[profile.id] = count.get(profile.id, 0) + 1
+        elif layer.mesh.readings is not None:
+            readings.append(title)
+        else:
+            scene.elements.append(_model(profile, title, layer, ground, contours))
+    scene.elements += _columns(provider, profile, ground, layer_name, seen, scene.notes)
 
 
-def _trace_counts(traces: dict) -> str:
-    """"7 radargrams on 1 profile and 2 seismic sections on 2 profiles are"."""
+def trace_counts(datasets) -> dict:
+    """radar or not -> {profile id: how many trace sections}, counted from what the project
+    says (a trace section is not read for it), on every profile: with heights or not, they
+    are not exported."""
+    traces: dict = {}
+    for d in datasets:
+        if is_trace_kind(d.kind):
+            count = traces.setdefault(is_radar_kind(d.kind), {})
+            count[d.profile_id] = count.get(d.profile_id, 0) + 1
+    return traces
+
+
+def trace_text(traces: dict) -> str:
+    """"7 radargrams on 1 profile and 2 seismic sections on 2 profiles"."""
     parts = []
     for radar, one, many in ((True, "radargram", "radargrams"),
                              (False, "seismic section", "seismic sections")):
@@ -120,8 +139,17 @@ def _trace_counts(traces: dict) -> str:
         if counts:
             parts.append(_many(sum(counts.values()), one, many) + " on "
                          + _many(len(counts), "profile", "profiles"))
+    return " and ".join(parts)
+
+
+def _many(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def _trace_counts(traces: dict) -> str:
+    """"7 radargrams on 1 profile and 2 seismic sections on 2 profiles are"."""
     total = sum(sum(c.values()) for c in traces.values())
-    return " and ".join(parts) + (" is" if total == 1 else " are")
+    return trace_text(traces) + (" is" if total == 1 else " are")
 
 
 def _pieces_on(store, profile_ids: set) -> dict:
@@ -301,8 +329,8 @@ def _key(point) -> tuple:
 def _columns(provider, profile, ground, layer_name, seen: set, notes: list) -> list:
     """The boreholes and soundings the profile's section shows, each once (a column near
     two profiles is the same column), as vertical segments at their map position."""
-    try:
-        items = provider.drawn_context(profile.id)
+    try:                                    # the ties (other profiles' models) are not needed
+        items = provider.drawn_context(profile.id, ties=False)
     except Exception as exc:                # noqa: BLE001 - said, the rest is exported
         notes.append(NOT_READ.format(name=f"Boreholes and soundings of {profile.name}",
                                      error=exc))

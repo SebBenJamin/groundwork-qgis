@@ -32,7 +32,8 @@ def site(qgis_app, store_with_model):
                              values=np.array([40.0, 15.0, 300.0]), bottom=30.0,
                              bid="4", layer_id="S"),
               ProjectedPoint(12.0, 0.0, "a stone", "point")]
-    provider.drawn_context = lambda pid, include_hidden=False: SimpleNamespace(points=points)
+    provider.drawn_context = lambda pid, include_hidden=False, ties=True: \
+        SimpleNamespace(points=points)
     return store, provider, profile
 
 
