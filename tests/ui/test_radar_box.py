@@ -309,12 +309,14 @@ def test_the_difference_is_said_in_ns_and_as_depth(qgis_app):
     from groundwork_geophysics.ui.radar_box import difference_text
     assert difference_text(6.5 * NS, 3.69 * NS, 1.0e8) == (
         "The file states 6.50 ns; the first arrival is at 3.69 ns. The difference is 14 cm "
-        "at 0.10 m/ns.")
-    assert difference_text(6.5 * NS, 3.87 * NS, 1.0e8).endswith("is 13 cm at 0.10 m/ns.")
+        "at 0.1 m/ns.")
+    assert difference_text(6.5 * NS, 3.87 * NS, 1.0e8).endswith("is 13 cm at 0.1 m/ns.")
+    # the velocity as the Velocity field shows it, not rounded to two decimals
+    assert difference_text(6.5 * NS, 3.87 * NS, 1.12e8).endswith("is 15 cm at 0.112 m/ns.")
     assert difference_text(6.5 * NS, 3.69 * NS) == (
         "The file states 6.50 ns; the first arrival is at 3.69 ns.")     # no velocity yet
     assert difference_text(60 * NS, 20 * NS, 1.2e8).endswith("is 2.40 m at 0.12 m/ns.")
-    assert difference_text(3.0 * NS, 1.9 * NS, 8.0e6).endswith("less than 1 cm at 0.01 m/ns.")
+    assert difference_text(3.0 * NS, 1.9 * NS, 8.0e6).endswith("less than 1 cm at 0.008 m/ns.")
     for same in ((6.5 * NS, 5.6 * NS), (6.5 * NS, 7.4 * NS), (None, 3 * NS), (6.5 * NS, None)):
         assert difference_text(*same, 1.0e8) == ""
 
@@ -328,7 +330,8 @@ def test_the_difference_follows_the_qgis_locale(qgis_app):
     try:
         assert difference_text(6.5 * NS, 3.69 * NS, 1.0e8) == (
             "The file states 6,50 ns; the first arrival is at 3,69 ns. The difference is "
-            "14 cm at 0,10 m/ns.")
+            "14 cm at 0,1 m/ns.")
+        assert difference_text(6.5 * NS, 3.87 * NS, 1.12e8).endswith("15 cm at 0,112 m/ns.")
     finally:
         QLocale.setDefault(before)
 
@@ -386,7 +389,8 @@ def test_a_source_that_is_not_there_says_why(box):
     box.set_info(info(time_zero=6.5 * NS), "ringing.dzt")
     box.set_estimate(0.1 * NS, False)
     assert not _enabled(box, "first_arrival")
-    assert combo.itemData(1, Qt.ItemDataRole.ToolTipRole) == radar_box.NOT_CLEAR
+    assert combo.itemData(1, Qt.ItemDataRole.ToolTipRole) == radar_box.NOT_CLEAR == (
+        "The first arrival cannot be made out clearly in the traces")    # plain, no rule
     assert box.time_zero_note.text() == "from the file"
 
 

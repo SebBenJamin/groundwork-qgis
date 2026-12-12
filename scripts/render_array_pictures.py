@@ -284,7 +284,7 @@ def add(raw: Path, folder: Path, out_dir: Path) -> None:
         for table in dialog.findChildren(QTableWidget):
             heads = [table.horizontalHeaderItem(i).text() for i in range(table.columnCount())
                      if table.horizontalHeaderItem(i) is not None]
-            if "Beside the line (m)" in heads:      # every row of the files in sight
+            if any(h.startswith("Beside the line") for h in heads):     # every file in sight
                 rows = sum(table.rowHeight(r) for r in range(table.rowCount()))
                 table.setFixedHeight(rows + table.horizontalHeader().height() + 6)
         spin(app, 0.3)

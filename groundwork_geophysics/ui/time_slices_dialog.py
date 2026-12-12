@@ -16,6 +16,7 @@ from qgis.PyQt.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QGridLayo
                                  QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from ..core.numbers import fmt_trim
+from ..section.scale_dialog import DEWOW_TEXT
 from ..section.time_slices import (DEWOW_PERIODS, RadarProfile, SliceOptions, radar_profiles,
                                    shared_velocity, shortest_record, suggested_dewow)
 from .help import add_help_button
@@ -36,6 +37,8 @@ MAX_SLICES = 50
 #: without a recorded time to go by, the window first offered (ns)
 DEFAULT_WINDOW = (10.0, 20.0)
 AUTOMATIC = "Automatic"
+#: beside the dewow window, as the Display dialog labels it
+WINDOW_LABEL = "Window"
 NO_THICKNESS = "To must be later than From."
 DEWOW_TIP = ("The slow drift of each trace is taken off as a running mean over this time. "
              f"{AUTOMATIC}: {fmt_trim(DEWOW_PERIODS, 1)} periods of each radargram's antenna "
@@ -259,7 +262,7 @@ class TimeSlicesDialog(QDialog):
         group = QgsCollapsibleGroupBox("Picture")
         group.setObjectName("slice_picture")
         grid = QGridLayout(group)
-        self.dewow_check = QCheckBox("Remove drift (dewow) over")
+        self.dewow_check = QCheckBox(DEWOW_TEXT)            # as in the Display dialog
         self.dewow_check.setObjectName("slice_dewow")
         self.dewow_check.setChecked(saved.dewow)
         self.dewow_check.setToolTip(DEWOW_TIP)
@@ -278,12 +281,15 @@ class TimeSlicesDialog(QDialog):
         self.level_check.setToolTip(LEVEL_TIP)
         self.not_changed = QLabel(NOT_CHANGED)
         self.not_changed.setObjectName("slice_not_changed")
+        self.dewow_label = QLabel(WINDOW_LABEL)
+        self.dewow_label.setBuddy(self.dewow_spin)
         grid.addWidget(self.dewow_check, 0, 0)
-        grid.addWidget(self.dewow_spin, 0, 1)
-        grid.addWidget(self.background_check, 1, 0, 1, 3)
-        grid.addWidget(self.level_check, 2, 0, 1, 3)
-        grid.addWidget(self.not_changed, 3, 0, 1, 3)
-        grid.setColumnStretch(2, 1)
+        grid.addWidget(self.dewow_label, 0, 1)
+        grid.addWidget(self.dewow_spin, 0, 2)
+        grid.addWidget(self.background_check, 1, 0, 1, 4)
+        grid.addWidget(self.level_check, 2, 0, 1, 4)
+        grid.addWidget(self.not_changed, 3, 0, 1, 4)
+        grid.setColumnStretch(3, 1)
         self.dewow_check.toggled.connect(self._sync)
         return group
 
@@ -362,7 +368,8 @@ class TimeSlicesDialog(QDialog):
         return text[:1].upper() + text[1:]
 
     def _sync(self, *_args) -> None:
-        self.dewow_spin.setEnabled(self.dewow_check.isChecked())
+        for w in (self.dewow_label, self.dewow_spin):
+            w.setEnabled(self.dewow_check.isChecked())
         text = self._window_text()
         self.window_note.setText(text)
         self.window_note.setVisible(bool(text))

@@ -57,12 +57,13 @@ Choose several files in **Browse…** (Ctrl or Shift while clicking). The dialog
   coordinates**, named after the file.
 - **Read as cells of**: for a very fine file, the coarser cells proposed for it (see
   [Very fine models](#very-fine-models)); untick to keep every point.
-- **Time Zero** (radar files only): each file's own, from its header or estimated from its
-  traces. The velocity in the dialog is used for all, and so is the
-  [source of time zero](gpr.md#from-the-file-or-the-first-arrival).
-- **Beside the line (m)** (the channels of array radars only): how far each antenna sits beside the
-  line. See [Array radar](array-radar.md#add-the-channel-files), which also covers one
-  coordinate file beside each radar file.
+- **Time Zero** (radar files only): each file's own, from its header *(from the file)* or
+  measured in its traces *(first arrival)*. The velocity in the dialog is used for all, and so
+  is the [source of time zero](gpr.md#from-the-file-or-the-first-arrival).
+- **Beside the line (m, + left)** (the channels of array radars only): how far each antenna sits
+  beside the line, positive to the left of the direction of travel. See
+  [Array radar](array-radar.md#add-the-channel-files), which also covers one coordinate file
+  beside each radar file.
 - **Status** says whether the file is ready: a file with other columns than the first one, or
   without a profile, is not. A file that is already a dataset of the profile chosen for it
   (the same file, or a copy with the same content) reads **Already on this profile** and is

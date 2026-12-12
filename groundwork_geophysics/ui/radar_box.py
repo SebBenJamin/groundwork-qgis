@@ -59,8 +59,7 @@ NO_FILE_VALUE = "The file states no time zero"
 NOT_MEASURED = "The first arrival is measured once the file is read"
 NOT_MEASURABLE = "The first arrival cannot be measured: the file is not found"
 NOT_READABLE = "The first arrival cannot be measured: the file cannot be read"
-NOT_CLEAR = ("No clear first arrival is found in the traces: they are not quiet before the "
-             "strongest wave")
+NOT_CLEAR = "The first arrival cannot be made out clearly in the traces"
 OWN_TIP = "A time zero you typed in the field"
 #: s: the file's time zero and the first arrival are said to differ beyond this
 DIFFERS = 1.0e-9
@@ -140,9 +139,9 @@ def _dielectric_text(eps: float) -> str:
 def difference_text(file_zero, arrival, velocity=None) -> str:
     """One line when the time zero a file states (s) and the measured first arrival (s) lie
     more than ``DIFFERS`` apart, with what that is in depth at ``velocity`` (m/s; left out
-    without one): "The file states 6.50 ns; the first arrival is at 3.69 ns. The difference
-    is 13 cm at 0.10 m/ns." "" when one is not known or they agree. Numbers in the QGIS
-    locale, the depth never finer than 1 cm."""
+    without one): "The file states 6.50 ns; the first arrival is at 3.87 ns. The difference
+    is 15 cm at 0.112 m/ns." "" when one is not known or they agree. Numbers in the QGIS
+    locale, the velocity as the Velocity field shows it, the depth never finer than 1 cm."""
     try:
         f, a = float(file_zero), float(arrival)
     except (TypeError, ValueError):
@@ -157,7 +156,7 @@ def difference_text(file_zero, arrival, velocity=None) -> str:
         depth = "less than 1 cm" if cm < 1 else f"{cm} cm" if cm < 100 else \
             f"{loc.toString(cm / 100.0, 'f', 2)} m"
         text += DIFFERENCE_DEPTH.format(depth=depth,
-                                        velocity=loc.toString(velocity / 1e9, "f", 2))
+                                        velocity=_velocity_text(velocity))
     return text
 
 

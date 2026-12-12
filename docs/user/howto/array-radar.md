@@ -44,7 +44,8 @@ Zenodo record 20817026, CC BY 4.0.*
 1. Type the **Velocity** once: it is used for every file. Groundwork assumes none.
 2. Under **Traces are placed by**, choose **A coordinate file** or **Positions in the file
    (GPS)** when the files have positions ([below](#with-coordinate-files)).
-3. Check the **Profile** and **Beside the line (m)** columns, and the **Status** of each row.
+3. Check the **Profile** and **Beside the line (m, + left)** columns, and the **Status** of each
+   row.
 4. Press **Add**. With five files or more a progress window counts them (*Adding file 37 of
    98…*); **Cancel** stops before the next file, and the files added so far stay.
 
@@ -58,14 +59,15 @@ What the columns say:
   line and sits below the swaths.
 - **Profile**: every channel of a swath proposes the same profile, an existing one named like
   the swath, else **New profile: *swath***. Change any row.
-- **Beside the line (m)**: how far that antenna ran beside the profile's line, **positive to
-  the left** of the direction of travel. It comes from the file's header where the header
+- **Beside the line (m, + left)**: how far that antenna ran beside the profile's line,
+  **positive to the left** of the direction of travel. It comes from the file's header where the header
   states it. IDS GeoRadar states the side; ImpulseRadar gives the position (`CH_X_OFFSET`)
   but not which side is positive, so Groundwork takes it as left and says so above the table:
   check it against a known feature. An empty cell means the file does not say; the radargram
   is then taken to lie on the line.
-- **Time Zero**: each file's own, from its header or measured in its traces. The field above
-  the table shows the first file's value. See [Time zero](#time-zero).
+- **Time Zero**: each file's own, from its header or measured in its traces, marked
+  *(from the file)* or *(first arrival)* as in the **Source** list. The field above the table
+  shows the first file's value. See [Time zero](#time-zero).
 - **Status**: *Ready*, or why not. A file that is already a dataset of the chosen profile (the
   same file, or a copy with the same content) reads *Already on this profile* and is left out,
   so choosing a folder again adds only what is new.
@@ -91,9 +93,10 @@ Many arrays save a table with the position of each trace beside every channel fi
   are added. The line above the table counts both.
 
 Each swath then gets a **new profile along the track of its middle channel**. Every channel is
-placed by its **own** coordinates, and its **Beside the line (m)** is measured from them, to the
-centimetre; it cannot be typed over. When the header states another distance by more than
-5 cm, the row's tooltip says so and the measured one is used.
+placed by its **own** coordinates, and its distance **Beside the line** is measured from them,
+to the centimetre, and shown in words, such as *0.36 m right*; it cannot be typed over. When
+the header states another distance by more than 5 cm, the row's tooltip says so and the
+measured one is used.
 
 On 98 channel files of 14 swaths, a time slice made this way matched a slice made at every
 trace's own GPS position closely (correlation 0.99, positions within 2 cm).

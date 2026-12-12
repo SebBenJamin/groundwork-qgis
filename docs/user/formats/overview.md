@@ -213,9 +213,9 @@ How a section is added, hung in depth and drawn is in
   recorded by time instead of by the wheel needs a trace spacing or a coordinate file.
 - Chosen together, the channels are listed swath by swath (the file's name without its
   channel, such as `_A03`) with each antenna's offset from the header's `CH_X_OFFSET` in
-  **Beside the line (m)**. The header does not say which side is positive: Groundwork takes it as
-  left and says so in the dialog; check it against a known feature and change the sign if
-  needed. See [Array radar](../howto/array-radar.md#add-the-channel-files).
+  **Beside the line (m, + left)**. The header does not say which side is positive: Groundwork
+  takes it as left and says so in the dialog; check it against a known feature and change the
+  sign if needed. See [Array radar](../howto/array-radar.md#add-the-channel-files).
 - No velocity is in the file: you type it.
 - Not read: map positions. Refused with the reason: a missing partner
   file, a header without samples or time window, a data file whose size does not fit whole

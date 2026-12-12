@@ -53,7 +53,7 @@ from ..section.placement_resolve import NO_STATIONS_NOTE, ProfileLayout, resolve
 from ..section.topography import station_line
 from .columns_box import GUESSED_HINT, REMEMBERED_HINT, ModelColumnsBox
 from .lib_install import start_install
-from .radar_box import RadarBox
+from .radar_box import SOURCE_WORDS, RadarBox
 from .segy_box import FIELD_WORDS, SegyBox
 from .fit_line import WARNING_STYLE, fit_line, show_fit
 from ..core.dataset_types import METHODS, READINGS_KINDS, station_words
@@ -1848,7 +1848,8 @@ class AddDataDialog(QDialog):
         return cached[1]
 
     def _time_zero_text(self, path: str) -> str:
-        """A radar file's time zero for its row: "55.18 ns (estimated)"."""
+        """A radar file's time zero for its row, its source in the words of the Source choice
+        (``SOURCE_WORDS``): "55.18 ns (first arrival)", "6.5 ns (from the file)"."""
         try:
             found = self._radar_time_zero(path)
         except OSError:
@@ -1857,11 +1858,8 @@ class AddDataDialog(QDialog):
             return ""
         t, how = found
         text = f"{fmt_trim(t * 1e9, 2)} ns"
-        if how == "estimate" and path == self._path() and self._radar_info is not None \
-                and self._radar_info.time_zero is not None:
-            how = "first_arrival"               # chosen in place of the file's value
-        return {"estimate": f"{text} (estimated)", "file": f"{text} (from the file)",
-                "first_arrival": f"{text} (first arrival)"}.get(how, text)
+        word = SOURCE_WORDS.get("first_arrival" if how == "estimate" else how)
+        return f"{text} ({word})" if word else text
 
     def _cells_offer(self, path: str) -> str:
         """The coarser cells proposed for an over-fine text table ("" for none)."""

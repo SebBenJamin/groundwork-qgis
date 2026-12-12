@@ -129,6 +129,9 @@ def test_the_channels_of_swaths_are_listed_by_swath_then_channel_with_their_offs
         "LA030035.dt", "line.dt"]                                  # swaths first, as chosen after
     assert dlg._path().endswith("LA010034.dt")
     assert not box.table.isColumnHidden(box.BESIDE)
+    header = box.table.horizontalHeaderItem(box.BESIDE)
+    assert header.text() == "Beside the line (m, + left)"     # the sign of a typed number
+    assert "positive to the left of the direction of travel" in header.toolTip()
     assert [box.offset(r) for r in range(7)] == [-0.12, 0.0, 0.12, -0.12, 0.0, 0.12, None]
     assert box.place(0).swath == "LA0034" and box.place(6) is None
     assert not dlg.radar_box._rows["offset"][1].isVisible()         # the files' own, not the box's
@@ -366,6 +369,9 @@ def test_a_new_profile_per_swath_along_its_middle_channel_with_measured_offsets(
     # the measured offsets are shown, and cannot be typed over; the disagreement is said
     assert [box.offset(r) for r in range(6)] == [-0.12, 0.0, 0.12] * 2
     assert box.table.cellWidget(0, box.BESIDE).isReadOnly()
+    # in words, as everywhere else: positive is left of the direction of travel
+    assert [box.table.cellWidget(r, box.BESIDE).text().replace(",", ".") for r in range(3)] == [
+        "0.12 m right", "on the line", "0.12 m left"]
     tip = box.table.item(3, box.STATUS).toolTip()
     assert "states -0.30 m" in tip and "measured value is used" in tip
     assert box.status(3) == "Ready"

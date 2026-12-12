@@ -227,6 +227,9 @@ def test_the_dewow_window_offered_comes_from_the_antenna_or_is_automatic(world, 
     from groundwork_geophysics.ui.time_slices_dialog import TimeSlicesDialog
     store, provider, project, a, b = world
     dialog = TimeSlicesDialog(store, provider, project)
+    # worded as in the Display dialog: the filter, then its window
+    assert dialog.dewow_check.text() == "Remove drift (dewow)"
+    assert dialog.dewow_label.text() == "Window" and dialog.dewow_label.buddy() is dialog.dewow_spin
     # these files state no antenna and their made-up traces have no dominant frequency:
     # a fifteenth of the recorded 90 ns, measured on one file
     assert dialog.dewow_spin.value() == 6.0
@@ -235,6 +238,7 @@ def test_the_dewow_window_offered_comes_from_the_antenna_or_is_automatic(world, 
     assert dialog.dewow_spin.text() == "Automatic" and dialog.options().dewow_window is None
     dialog.dewow_check.setChecked(False)
     assert not dialog.dewow_spin.isEnabled() and not dialog.options().dewow
+    assert not dialog.dewow_label.isEnabled()
     dialog.deleteLater()
     for p in (a, b):
         for d in store.datasets(p.id):

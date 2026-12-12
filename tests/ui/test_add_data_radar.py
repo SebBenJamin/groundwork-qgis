@@ -383,8 +383,8 @@ def test_several_radar_files_each_take_their_own_time_zero(
     _type(dlg.radar_box.velocity_edit, "0,1")
     dlg.radar_box.set_zero("ground")
     assert [box.status(i) for i in range(2)] == [READY, READY]
-    assert [box.time_zero_text(i) for i in range(2)] == ["10 ns (estimated)",
-                                                          "20 ns (estimated)"]
+    assert [box.time_zero_text(i) for i in range(2)] == ["10 ns (first arrival)",
+                                                          "20 ns (first arrival)"]
     assert not box.table.isColumnHidden(box.TIME_ZERO)
     dlg.accept()
     assert dlg.result() == 1, warnings_shown
@@ -415,7 +415,7 @@ def test_adding_several_radar_files_reads_each_file_once(
     dlg.set_files([a, b])
     _type(dlg.radar_box.velocity_edit, "0,1")
     dlg.radar_box.set_zero("ground")
-    assert dlg.files_box.time_zero_text(1) == "20 ns (estimated)"
+    assert dlg.files_box.time_zero_text(1) == "20 ns (first arrival)"
     dlg.accept()
     assert dlg.result() == 1, warnings_shown
     assert sorted(whole) == ["L1.dzt", "L2.dzt"]
@@ -532,7 +532,7 @@ def test_the_file_and_the_first_arrival_are_said_where_they_differ(
     _type(box.velocity_edit, "0,1")
     box.set_zero("ground")
     assert box.time_zero_note.text() == difference_text(19 * NS, 12 * NS, 1.0e8)
-    assert box.time_zero_note.text().endswith("The difference is 35 cm at 0.10 m/ns.")
+    assert box.time_zero_note.text().endswith("The difference is 35 cm at 0.1 m/ns.")
     assert box.time_zero_combo.currentData() == "file"      # the file's stays the default
     assert dlg.height() <= 580
     dlg.accept()

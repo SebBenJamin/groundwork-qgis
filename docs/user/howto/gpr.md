@@ -128,9 +128,9 @@ convention for all radargrams of a survey, and the one your depths are to be com
 
 When a file states a time zero and its first arrival lies more than 1 ns away, one line says
 so, e.g. "The file states 6.50 ns; the first arrival is at 3.69 ns. The difference is 14 cm
-at 0.10 m/ns." A source that is not there cannot be chosen, and its tooltip says why: the
-file states no time zero, or its traces are not quiet before the strongest wave, so that no
-clear first arrival is found.
+at 0.1 m/ns." The velocity is said as the Velocity field shows it. A source that is not there
+cannot be chosen, and its tooltip says why: the file states no time zero, or the first arrival
+cannot be made out clearly in its traces.
 
 The choice is kept with the radargram. **Dataset info…** shows it, changes it, and names it in
 its display line ("time zero 6.5 ns (from the file)"). To give the same source to the
@@ -299,8 +299,8 @@ and its style.
 
 The three steps under **Picture** change only the slice, never the radargrams:
 
-- **Remove drift (dewow) over** a window fitted to the antenna; **Automatic** fits it to each
-  radargram.
+- **Remove drift (dewow)**, with a **Window** fitted to the antenna; **Automatic** fits it to
+  each radargram.
 - **Remove background (mean trace of each line)** takes away the antenna's ringing. A flat layer
   along a whole line goes too: read such a layer in the profile.
 - **Level lines and channels** brings every radargram and every profile to the same median, so
@@ -323,7 +323,7 @@ Reading a slice:
 Slices are made from any radargrams: the channels of an [array radar](array-radar.md), or
 dense parallel lines of a single radar, each line on its own profile. A channel placed by
 coordinates goes in at its own positions; one placed along its profile's line goes in beside
-the line by its **Beside the line (m)**, typed in Add Data or in
+the line by its distance **Beside the line**, typed in Add Data or in
 [Dataset info](dataset-info.md), positive to the left of the direction of travel.
 
 ## In Dataset info, on plates and in 3D

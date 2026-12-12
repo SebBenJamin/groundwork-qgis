@@ -34,11 +34,19 @@ NEW_SWATH_TIP = ("A new profile along the middle channel of the swath, from its 
                  "file; the other channels of the swath are placed on it by their own "
                  "coordinates")
 READY = "Ready"
-COLUMNS = ("File", "Profile", "Beside the line (m)", "Read as cells of", "Time Zero", "Status")
+#: the Beside the line column says which sign is which: a typed number is positive to the left
+COLUMNS = ("File", "Profile", "Beside the line (m, + left)", "Read as cells of", "Time Zero",
+           "Status")
 BESIDE_TIP = ("How far this antenna sits beside the line, in m: positive to the left of the "
               "direction of travel. Empty: not known, the radargram is taken to lie on the line")
+#: the tooltip of the column's header
+BESIDE_HEADER_TIP = ("How far each antenna sits beside the line, in m: positive to the left of "
+                     "the direction of travel. A distance measured from the file's own "
+                     "coordinates is shown as left or right of the line")
 BESIDE_PLACEHOLDER = "not known"
 MAX_TABLE_HEIGHT = 200
+#: px: the Beside the line cell while a number is typed in it
+BESIDE_WIDTH = 80
 
 
 #: statuses said in a few words in the cell (the full sentence is in its tooltip)
@@ -75,6 +83,7 @@ class FilesBox(QGroupBox):
         self._on_map = False
         self._places: dict[str, ArrayPlace] = {}
         self._typed: list[str] = []                 # the text each Beside line cell was given
+        self._measured: dict[int, float] = {}       # row -> offset measured (m), shown in words
         self.hint_label = hint = QLabel(FILES_HINT)
         hint.setWordWrap(True)
         self.summary_label = QLabel()
@@ -86,6 +95,7 @@ class FilesBox(QGroupBox):
         self.table = QTableWidget(0, len(COLUMNS))
         self.table.setObjectName("files_table")
         self.table.setHorizontalHeaderLabels(COLUMNS)
+        self.table.horizontalHeaderItem(self.BESIDE).setToolTip(BESIDE_HEADER_TIP)
         self.table.verticalHeader().hide()
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -115,7 +125,7 @@ class FilesBox(QGroupBox):
         self._paths, self._profiles, self._on_map = [str(p) for p in paths], list(profiles), \
             on_map
         self._places = dict(places or {})
-        self._typed = []
+        self._typed, self._measured = [], {}
         self.table.setRowCount(len(self._paths))
         labels = self._labels()
         for row, path in enumerate(self._paths):
@@ -139,8 +149,8 @@ class FilesBox(QGroupBox):
         self._fit()
 
     def _labels(self) -> dict[str, str]:
-        """What the table adds to the name of each file whose pass holds files that differ in
-        it (``ArrayPlace.label``: the antennas' separation): every file of that pass."""
+        """What the table adds to the name of each file whose swath holds files that differ in
+        it (``ArrayPlace.label``: the antennas' separation): every file of that swath."""
         by_group: dict[str, set] = {}
         for place in self._places.values():
             by_group.setdefault(place.group, set()).add(place.label)
@@ -152,7 +162,7 @@ class FilesBox(QGroupBox):
         edit = QLineEdit()
         edit.setPlaceholderText(BESIDE_PLACEHOLDER)
         edit.setToolTip(BESIDE_TIP)
-        edit.setMaximumWidth(80)
+        edit.setMaximumWidth(BESIDE_WIDTH)
         text = "" if place is None or place.offset is None else fmt(round(place.offset, 2), 2)
         edit.setText(text)
         self._typed.append(text)
@@ -310,10 +320,15 @@ class FilesBox(QGroupBox):
 
     # -- beside the line ---------------------------------------------------------------------
     def offset(self, row: int) -> float | None:
-        """The offset the Beside line cell gives (m, to 1 cm), None when it is empty or not a
-        number; None for a file that is not an array channel."""
+        """The offset the Beside line cell gives (m, to 1 cm): the one measured from the
+        file's coordinates while it is shown, else the number typed; None when it is empty or
+        not a number; None for a file that is not an array channel."""
         edit = self._beside(row)
-        if self._paths[row] not in self._places or not edit.text().strip():
+        if self._paths[row] not in self._places:
+            return None
+        if edit.isReadOnly() and row in self._measured:
+            return round(self._measured[row], 2) + 0.0
+        if not edit.text().strip():
             return None
         try:
             return round(parse(edit.text()), 2) + 0.0
@@ -329,24 +344,30 @@ class FilesBox(QGroupBox):
         return ""
 
     def set_measured(self, row: int, value: float | None, tip: str = "") -> None:
-        """Show the offset measured from the file's coordinates (cannot be typed over), or
-        ``None``: the cell goes back to what the file states or the user typed."""
+        """Show the offset measured from the file's coordinates (cannot be typed over) in
+        words, "0.36 m right" (``beside_text``), or ``None``: the cell goes back to what the
+        file states or the user typed."""
+        from ..section.layer_list import beside_text
         edit = self._beside(row)
         if self._paths[row] not in self._places:
             return
         if value is None:
+            self._measured.pop(row, None)
             if edit.isReadOnly():
                 edit.setReadOnly(False)
                 edit.setFrame(True)
+                edit.setMaximumWidth(BESIDE_WIDTH)
                 edit.setText(self._typed[row])
                 edit.setToolTip(BESIDE_TIP)
             return
-        text = fmt(round(value, 2), 2)
+        self._measured[row] = float(value)
+        text = beside_text(value)
         if edit.isReadOnly() and edit.text() == text and edit.toolTip() == tip:
             return
         edit.setReadOnly(True)
         edit.setFrame(False)                        # plain text: it cannot be typed over
         edit.setText(text)
+        edit.setMaximumWidth(max(BESIDE_WIDTH, edit.fontMetrics().horizontalAdvance(text) + 12))
         edit.setToolTip(tip)
 
     def set_summary(self, text: str) -> None:
