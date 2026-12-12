@@ -1125,6 +1125,9 @@ class SectionDataProvider:
         self._unkept: dict[str, dict] = {}
         self._drawn: tuple | None = None        # the panel's last snapshot (``snapshot_for``)
         self._tracks: dict[str, tuple] = {}     # dataset id -> (read key, ``ChannelTrack``)
+        #: dataset id -> (what it was made of, its way or None): where a radargram with
+        #: coordinates of its own ran, from those alone, for a click on the map (``_pick_way``)
+        self._pick_ways: dict[str, tuple] = {}
         #: dataset id -> (what it was made of, (xmin, ymin, xmax, ymax)): where the traces of
         #: a radargram with coordinates of its own lie on the map, kept in the cache folder
         #: so that a click on the map need not read every file (``channel_at``)
@@ -1722,18 +1725,14 @@ class SectionDataProvider:
         except OSError:
             pass
 
-    def _track_extent(self, d: Dataset, read: bool = False) -> tuple | None:
+    def _track_extent(self, d: Dataset) -> tuple | None:
         """The box on the map of ``d``'s own trace positions when it is known (from this
-        session or the cache folder); with ``read`` it is found from the positions alone
-        (the coordinate file or the file's GPS, no samples) when it is not. None for a
-        radargram not placed by positions of its own, and when they cannot be read."""
+        session or the cache folder; ``_pick_way`` finds it from the positions alone); None
+        when it is not, and for a radargram not placed by positions of its own."""
         kept = self._known_extents().get(d.id)
         if kept is not None and kept[0] == self._extent_key(d):
             return kept[1]
-        if not read:
-            return None
-        xy = self._own_xy(d)
-        return None if xy is None else self._keep_extent(d, xy)
+        return None
 
     def _own_xy(self, d: Dataset):
         """The map positions of ``d``'s traces (the store's CRS) when the radargram is placed
@@ -1802,8 +1801,47 @@ class SectionDataProvider:
         the next; a channel placed by the line by its distance beside it. Where a track's
         extent is not known yet, the swath is looked at when the position lies within its
         channels' distances from the line, and, only if nothing is found at all, the
-        extents still missing are read once (the positions alone) and those swaths asked."""
-        xy = np.asarray(xy, dtype=float).reshape(2)
+        extents still missing are read once (the positions alone) and those swaths asked.
+        A channel's way is that of its positions alone (``_pick_way``): no radargram is read,
+        and the project file is opened once."""
+        with self.store.reading():
+            return self._channel_at(np.asarray(xy, dtype=float).reshape(2), tolerance)
+
+    def _pick_way(self, d: Dataset, profile: Profile):
+        """Where the channel ``d`` of ``profile`` ran, for finding the channel nearest to a
+        click (``channel_at``): for a radargram with coordinates of its own the way through
+        them as recorded (the coordinate file or the file's GPS: its samples are not read
+        when the dataset says how many traces it has), kept while its file and options stay;
+        else, as ``_channel_place``, the line moved sideways by its distance beside it."""
+        if _own_placed(d):
+            try:
+                key = (self._extent_key(d),
+                       _companion_mtime(self.source_path(d), d.reader_options or {}))
+            except OSError:
+                key = None
+            kept = self._pick_ways.get(d.id)
+            if key is not None and kept is not None and kept[0] == key:
+                way = kept[1]
+            else:
+                way, xy = None, self._own_xy(d)
+                if xy is not None:
+                    xy = np.asarray(xy, dtype=float).reshape(-1, 2)
+                    xy = xy[np.isfinite(xy).all(axis=1)]
+                    if len(xy):
+                        self._keep_extent(d, xy)
+                    if len(xy) > 1:
+                        along = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+                        try:
+                            way = ChannelTrack(along, xy)    # as few points, to 1 cm
+                        except ValueError:      # all at one place
+                            way = None
+                if key is not None:
+                    self._pick_ways[d.id] = (key, way)
+            if way is not None:
+                return way
+        return ChannelLine(profile.chainage, lateral_offset(d.reader_options))
+
+    def _channel_at(self, xy: np.ndarray, tolerance: float) -> tuple[str, str, float] | None:
         best, later = None, []
         of_profile: dict[str, list[Dataset]] = {}
         for d in self.store.datasets():
@@ -1817,7 +1855,7 @@ class SectionDataProvider:
             nonlocal best
             group, by_id = self._channel_info(profile.id, datasets, keep=False)
             for channel in (group.channels if group is not None else ()):
-                dist = self._channel_place(by_id[channel.dataset_id], profile).distance(xy)
+                dist = self._pick_way(by_id[channel.dataset_id], profile).distance(xy)
                 if dist <= tolerance and (best is None or dist < best[2]):
                     best = (profile.id, channel.dataset_id, dist)
 
@@ -1845,7 +1883,9 @@ class SectionDataProvider:
                 later.append((profile, datasets, unknown))
         if best is None:
             for profile, datasets, unknown in later:
-                found = [self._track_extent(d, read=True) for d in unknown]
+                for d in unknown:
+                    self._pick_way(d, profile)      # its positions read once: extent kept
+                found = [self._track_extent(d) for d in unknown]
                 if any(box is not None and inside(box) for box in found):
                     ask(profile, datasets)
         self._save_extents()
@@ -1997,6 +2037,7 @@ class SectionDataProvider:
         self.store.delete_dataset(dataset_id)
         _forget_files(self.store, dataset_id)
         self._tracks.pop(dataset_id, None)
+        self._pick_ways.pop(dataset_id, None)
         self._groups.clear()
         if on_channel:      # its pieces stay, as pieces without a channel: back on the line
             self._rebuild_and_tell()
@@ -3247,11 +3288,14 @@ class SectionDataProvider:
             return plain_error(OSError(f"cannot read the file ({exc.strerror or exc})"), src)
         return plain_error(exc, src)
 
-    def _assemble(self, profile_id: str):
+    def _assemble(self, profile_id: str, settle: bool = True):
         """(layers, station sets, surface): every dataset placed in chainage first, then the
         surface worked out from the placed meshes, then depth and local models hung from it.
         The placement and the surface are the profile's cached ones (``_build``); the layers
-        come in the user's drawing order (``ordered``), which never changes the surface."""
+        come in the user's drawing order (``ordered``), which never changes the surface.
+        Without ``settle`` the shown channel of an array whose other channels are not read
+        gets no colour limits of its swath (``_settle_clip`` reads them all): for the ties,
+        which take no picture of a radargram."""
         built = self._build(profile_id)
         placed = {**self._placed_of(built), **self._fills_of(built)}
         surface = self._surface_of(built)
@@ -3278,7 +3322,8 @@ class SectionDataProvider:
             layers.append(made[d.id] if d.id in made
                           else self._layer(d, placed[d.id], surface))
         if unread:
-            self._settle_clip(built, group, by_id, made, surface)
+            if settle:
+                self._settle_clip(built, group, by_id, made, surface)
         else:
             self._share_clip(group, by_id, made)
         return layers, built.sets, surface
@@ -3415,10 +3460,14 @@ class SectionDataProvider:
         waiting: list[str] = []
 
         def layers_of(pid: str) -> list:
+            # a radargram or reflection section gives no ground column (``build_ties`` takes
+            # meshes only): a profile with nothing else is neither read nor assembled
+            if all(is_trace_kind(d.kind) for d in self.store.datasets(pid)):
+                return []
             if defer and self.unread([pid]):
                 waiting.append(pid)
                 return []
-            return self._assemble(pid)[0]
+            return self._assemble(pid, settle=False)[0]
         # a profile without heights is not compared: its z means nothing next to another's
         ties = [] if self.is_local(profile_id) else [
             t for t in build_ties(profile_id, self.store.profiles(), self.near_miss, layers_of)

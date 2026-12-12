@@ -4,6 +4,7 @@ swath) by clicking them and moves the section guide line on hover."""
 from __future__ import annotations
 
 import math
+from contextlib import nullcontext
 
 import numpy as np
 from qgis.core import (Qgis, QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsGeometry,
@@ -165,11 +166,13 @@ class ProfilePickTool(QgsMapTool):
     def canvasReleaseEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton:
             return
-        hit = self.column_at(event.mapPoint())
+        reading = getattr(getattr(self.dock.provider, "store", None), "reading", None)
+        with nullcontext() if reading is None else reading():   # the file opened once
+            hit = self.column_at(event.mapPoint())
+            target = None if hit is not None else self.target_at(event.mapPoint())
         if hit is not None:
             self.dock.column_clicked(*hit)
             return
-        target = self.target_at(event.mapPoint())
         if target is None:                          # said, not silent: the user zooms in
             say = getattr(getattr(self.dock, "layer_list", None), "say", None)
             if say is not None:
