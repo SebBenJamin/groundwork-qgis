@@ -54,6 +54,14 @@ def _q(v: str) -> str:
     return "'" + str(v).replace("'", "''") + "'"
 
 
+def _among(ids, feature_ids, id_column: str = "id") -> str | None:
+    """A filter for the rows whose ``id_column`` is among ``ids`` or whose ``feature_id``
+    is among ``feature_ids``; None when both are empty."""
+    parts = [f"{column} IN ({', '.join(_q(i) for i in sorted(set(values)))})"
+             for column, values in ((id_column, ids), ("feature_id", feature_ids)) if values]
+    return " OR ".join(parts) if parts else None
+
+
 class InterpStoreMixin:
     # -- schema ------------------------------------------------------------------------------
     def has_interpretation(self) -> bool:
@@ -163,6 +171,27 @@ class InterpStoreMixin:
             return [self._piece_from(f) for f in
                     self._select(ds.GetLayerByName("interp_pieces"), where)]
 
+    def pieces_on(self, version_id: str, profile_ids) -> list[InterpPiece]:
+        """The pieces of ``version_id`` on any of ``profile_ids``, in one question."""
+        if not profile_ids:
+            return []
+        where = (f"version_id = {_q(version_id)} AND profile_id IN "
+                 f"({', '.join(_q(i) for i in sorted(set(profile_ids)))})")
+        with self._ds() as ds:
+            return [self._piece_from(f) for f in
+                    self._select(ds.GetLayerByName("interp_pieces"), where)]
+
+    def pieces_of(self, version_id: str, piece_ids=(), feature_ids=()) -> list[InterpPiece]:
+        """The pieces of ``version_id`` with an id in ``piece_ids`` or of a feature in
+        ``feature_ids``, asked of the store as such (not every piece read and sorted out)."""
+        where = _among(piece_ids, feature_ids)
+        if where is None:
+            return []
+        with self._ds() as ds:
+            return [self._piece_from(f) for f in self._select(
+                ds.GetLayerByName("interp_pieces"),
+                f"version_id = {_q(version_id)} AND ({where})")]
+
     def _write_piece(self, lyr, p: InterpPiece) -> None:
         self._delete_where(lyr, f"id = {_q(p.id)}")
         defn = lyr.GetLayerDefn()
@@ -205,11 +234,15 @@ class InterpStoreMixin:
             if profile is not None:
                 self._write_profile(ds, profile)
 
-    def write_interp(self, features=(), pieces=(), deleted=(), profile=None) -> None:
+    def write_interp(self, features=(), pieces=(), deleted=(), profile=None,
+                     derived=None) -> None:
         """One undo step's rows in ONE transaction: delete the pieces ``deleted`` (ids; a
         feature left without pieces goes with its last one), save ``features`` and
-        ``pieces`` (of writable versions) and, when given, ``profile``. A failure leaves all
-        of them as they were."""
+        ``pieces`` (of writable versions) and, when given, ``profile``. ``derived``
+        (chainage by profile id, channel places), when given: the map and 3D rows of these
+        pieces and of every piece of these features are written anew in the same
+        transaction (``update_derived``), so they never lag behind the pieces. A failure
+        leaves all of them as they were."""
         for row in (*features, *pieces):
             self._writable(row.version_id)
         stamp = now()
@@ -236,6 +269,10 @@ class InterpStoreMixin:
                 piece.vertices = p.vertices
             if profile is not None:
                 self._write_profile(ds, profile)
+            if derived is not None:
+                chainages, places = derived
+                self._derive(ds, {p.id for p in pieces} | set(deleted),
+                             {f.id for f in features}, chainages, places)
 
     def delete_piece(self, piece_id: str) -> None:
         with self._tx() as ds:
@@ -441,45 +478,76 @@ class InterpStoreMixin:
         when the first piece needs it."""
         feats = {f.id: f for f in self.features(version_id)}
         pieces = self.pieces(version_id)
+        with self._tx() as ds:
+            for name in DERIVED:
+                ds.ExecuteSQL(f"DELETE FROM {name}")
+            self._derived_rows(ds, pieces, feats, chainage_by_profile, places)
+
+    def update_derived(self, version_id: str, piece_ids, feature_ids, chainage_by_profile: dict,
+                       places: dict | None = None) -> None:
+        """``rebuild_derived`` for only the pieces ``piece_ids`` and every piece of the
+        features ``feature_ids``: their map and 3D rows are written anew as a full rebuild
+        would write them (a piece no longer stored loses its rows), every other row stays.
+        ``chainage_by_profile`` and ``places`` need to know only those pieces' profiles and
+        channels."""
+        if _among(piece_ids, feature_ids) is None:
+            return
+        with self._tx() as ds:
+            self._derive(ds, piece_ids, feature_ids, chainage_by_profile, places)
+
+    def _derive(self, ds, piece_ids, feature_ids, chainage_by_profile: dict,
+                places: dict | None) -> None:
+        """Inside a write transaction on ``ds``: the derived rows of the pieces ``piece_ids``
+        and of the features ``feature_ids`` deleted, then written from those pieces as
+        ``ds`` holds them now (a piece deleted in the transaction stays without rows)."""
+        where = _among(piece_ids, feature_ids, "piece_id")
+        if where is None:
+            return
+        for name in DERIVED:
+            ds.ExecuteSQL(f"DELETE FROM {name} WHERE {where}")
+        pieces = [self._piece_from(f) for f in self._select(
+            ds.GetLayerByName("interp_pieces"), _among(piece_ids, feature_ids))]
+        ids = {p.feature_id for p in pieces if p.feature_id}
+        feats = {} if not ids else {
+            f.id: f for f in (self._feature_from(row) for row in self._select(
+                ds.GetLayerByName("interp_features"), _among(ids, ())))}
+        self._derived_rows(ds, pieces, feats, chainage_by_profile, places)
+
+    def _derived_rows(self, ds, pieces: list, feats: dict, chainage_by_profile: dict,
+                      places: dict | None) -> None:
+        """Write the derived rows of ``pieces`` (features by id in ``feats``) into ``ds``;
+        the layers get the ``channel`` column when the first piece needs it, and every
+        column the user added to the features."""
         channels = {p.id: channel_of(p, places) for p in pieces}
-        with self._ds(write=True) as ds:
-            if any(channels.values()):
-                for name in DERIVED:
-                    lyr = ds.GetLayerByName(name)
-                    if lyr.GetLayerDefn().GetFieldIndex(CHANNEL_COLUMN) < 0:
-                        lyr.CreateField(ogr.FieldDefn(CHANNEL_COLUMN, _S))
-            src = ds.GetLayerByName("interp_features").GetLayerDefn()
-            extra = [src.GetFieldDefn(i) for i in range(src.GetFieldCount())
-                     if src.GetFieldDefn(i).GetName() not in _BASE]
-            for name in DERIVED:                               # keep columns in step
+        if any(channels.values()):
+            for name in DERIVED:
                 lyr = ds.GetLayerByName(name)
-                for fd in extra:
-                    if lyr.GetLayerDefn().GetFieldIndex(fd.GetName()) < 0:
-                        lyr.CreateField(ogr.FieldDefn(fd.GetName(), fd.GetType()))
-            ds.StartTransaction()
-            try:
-                for name in DERIVED:
-                    ds.ExecuteSQL(f"DELETE FROM {name}")
-                for p in pieces:
-                    if p.profile_id not in chainage_by_profile:
-                        continue
-                    ch = place_of(p, chainage_by_profile, places)
-                    if ch is None:
-                        continue
-                    target = {"line": "interp_lines_3d", "polygon": "interp_polygons_3d",
-                              "point": "interp_points_3d"}[p.kind]
-                    self._derived_row(ds.GetLayerByName(target), p, feats.get(p.feature_id),
-                                      _geom3d(p, ch), channels[p.id])
-                    if p.kind != "point":
-                        line = ogr.Geometry(ogr.wkbLineString)
-                        for x, y in footprint(p, ch):
-                            line.AddPoint_2D(x, y)
-                        self._derived_row(ds.GetLayerByName("interp_footprints"), p,
-                                          feats.get(p.feature_id), line, channels[p.id])
-            except BaseException:
-                ds.RollbackTransaction()
-                raise
-            ds.CommitTransaction()
+                if lyr.GetLayerDefn().GetFieldIndex(CHANNEL_COLUMN) < 0:
+                    lyr.CreateField(ogr.FieldDefn(CHANNEL_COLUMN, _S))
+        src = ds.GetLayerByName("interp_features").GetLayerDefn()
+        extra = [src.GetFieldDefn(i) for i in range(src.GetFieldCount())
+                 if src.GetFieldDefn(i).GetName() not in _BASE]
+        for name in DERIVED:                                   # keep columns in step
+            lyr = ds.GetLayerByName(name)
+            for fd in extra:
+                if lyr.GetLayerDefn().GetFieldIndex(fd.GetName()) < 0:
+                    lyr.CreateField(ogr.FieldDefn(fd.GetName(), fd.GetType()))
+        for p in pieces:
+            if p.profile_id not in chainage_by_profile:
+                continue
+            ch = place_of(p, chainage_by_profile, places)
+            if ch is None:
+                continue
+            target = {"line": "interp_lines_3d", "polygon": "interp_polygons_3d",
+                      "point": "interp_points_3d"}[p.kind]
+            self._derived_row(ds.GetLayerByName(target), p, feats.get(p.feature_id),
+                              _geom3d(p, ch), channels[p.id])
+            if p.kind != "point":
+                line = ogr.Geometry(ogr.wkbLineString)
+                for x, y in footprint(p, ch):
+                    line.AddPoint_2D(x, y)
+                self._derived_row(ds.GetLayerByName("interp_footprints"), p,
+                                  feats.get(p.feature_id), line, channels[p.id])
 
     @staticmethod
     def _derived_row(lyr, p: InterpPiece, feat: InterpFeature | None, geom,

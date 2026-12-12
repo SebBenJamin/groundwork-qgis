@@ -1114,6 +1114,8 @@ class SectionDataProvider:
         #: called after the interpretation's map and 3D shapes were written anew because a
         #: channel was removed or moved beside the line (the map's layers read them again)
         self.on_interp_rebuilt: list[Callable[[], None]] = []
+        #: told by ``notify_interp``: only the interpretation changed (an edit in the panel)
+        self.on_interp_change: list[Callable[[], None]] = []
         #: counts the change notices (``notify_changed``, ``notify_redraw``): what is
         #: remembered for stepping through channels holds only while it stands
         self._epoch = 0
@@ -1254,6 +1256,19 @@ class SectionDataProvider:
         for callback in list(self.on_data_change):
             callback()
 
+    def notify_interp(self) -> None:
+        """Only the interpretation changed (pieces or their features): the next snapshot
+        reads it afresh, and only the listeners that draw it are told (``on_interp_change``:
+        the section, the 3D pictures), not those of ``on_change`` (ties, boreholes, the
+        map's track, the profile list), which nothing of it changes. Inside ``held``: one
+        ``notify_redraw`` when the block ends."""
+        self._epoch += 1
+        if self._held is not None:
+            self._held["redraw"] = True
+            return
+        for callback in list(self.on_interp_change):
+            callback()
+
     def set_borehole_views(self, views: dict) -> None:
         """Only the boreholes' look changed (the viewer): patch the cached context and
         redraw, without gathering every profile again."""
@@ -1286,6 +1301,11 @@ class SectionDataProvider:
         """(profile, reversed) whose end points and length match ``xy`` within ``tol``.
         When several profiles match (e.g. two profiles on the same line), the active
         profile wins; otherwise the closest match."""
+        if self.active_profile_id is not None:  # the usual case: the open profile, read alone
+            here = self._profile(self.active_profile_id)
+            hit = matching_profiles([here], xy, tol) if here is not None else []
+            if hit:
+                return hit[0][1], hit[0][2]
         matches = matching_profiles(self.store.profiles(), xy, tol)
         if not matches:
             return None
@@ -1892,20 +1912,21 @@ class SectionDataProvider:
         self._keep_array_places()
         return best
 
-    def channel_places(self, version_id: str | None = None, profile_ids=None) -> dict:
+    def channel_places(self, version_id: str | None = None, profile_ids=None,
+                       pieces=None) -> dict:
         """channel dataset id -> where that channel ran on the map, for the channels the
         pieces of ``version_id`` (None: the current version) were drawn on (``profile_ids``:
-        only those on these profiles). A channel is one while its radargram is on the
-        piece's profile and the profile has channels; a piece of any other dataset lies on
-        its profile's line as before. Each place carries the channel's ``label`` ("Channel
-        4, LA040034") for tables and attribute columns."""
+        only those on these profiles; ``pieces``: only these pieces). A channel is one while
+        its radargram is on the piece's profile and the profile has channels; a piece of any
+        other dataset lies on its profile's line as before. Each place carries the channel's
+        ``label`` ("Channel 4, LA040034") for tables and attribute columns."""
         from ..core.channel_group import channel_label
         if version_id is None:
             version_id = self._current_version()
         if version_id is None:
             return {}
         wanted: dict[str, set] = {}
-        for piece in self.store.pieces(version_id):
+        for piece in self.store.pieces(version_id) if pieces is None else pieces:
             if piece.channel_dataset and (profile_ids is None
                                           or piece.profile_id in profile_ids):
                 wanted.setdefault(piece.profile_id, set()).add(piece.channel_dataset)
@@ -1934,6 +1955,46 @@ class SectionDataProvider:
         if version_id is not None:
             self.store.rebuild_derived(version_id, self._chainages(),
                                        self.channel_places(version_id))
+
+    def update_interpretation(self, piece_ids, feature_ids=(),
+                              version_id: str | None = None) -> None:
+        """``rebuild_interpretation`` for an edit: only the map and 3D shapes of the pieces
+        ``piece_ids`` and of every piece of the features ``feature_ids`` are written anew
+        (``ProjectStore.update_derived``), so that one edit reads neither every profile nor
+        the radargram of every channel something was drawn on. Inside ``held`` the whole
+        version is rebuilt once when the block ends."""
+        if version_id is None:
+            version_id = self._current_version()
+        if version_id is None:
+            return
+        if self._held is not None:
+            self._held["rebuild"].append(version_id)
+            return
+        piece_ids, feature_ids = set(piece_ids), set(feature_ids)
+        if not piece_ids and not feature_ids:
+            return
+        with self.store.reading():
+            inputs = self.derived_inputs(
+                self.store.pieces_of(version_id, piece_ids, feature_ids), (), version_id)
+        self.store.update_derived(version_id, piece_ids, feature_ids, *inputs)
+
+    def derived_inputs(self, pieces, feature_ids=(), version_id: str | None = None) -> tuple:
+        """(chainage by profile id, channel places) that writing the map and 3D shapes of
+        ``pieces`` and of every stored piece of the features ``feature_ids`` needs
+        (``ProjectStore.update_derived``, ``write_interp``): only their profiles are read,
+        only their channels placed."""
+        if version_id is None:
+            version_id = self._current_version()
+        pieces = [p for p in pieces if p is not None]
+        if feature_ids and version_id is not None:
+            pieces += self.store.pieces_of(version_id, (), feature_ids)
+        chainages = {}
+        for pid in {p.profile_id for p in pieces}:
+            profile = self._profile(pid)
+            if profile is not None:
+                chainages[pid] = profile.chainage
+        places = self.channel_places(version_id, pieces=pieces) if version_id else {}
+        return chainages, places
 
     def _rebuild_and_tell(self) -> None:
         self.rebuild_interpretation()
@@ -3687,9 +3748,11 @@ class SectionDataProvider:
             ties = self.ties(profile_id)
         except Exception:                       # ties must never block the section
             ties = []
+        if ties:                                # the crossing profiles' pieces in one question
+            others = {tie.other_id: [] for tie in ties}
+            for p in self.store.pieces_on(version, others):
+                others[p.profile_id].append(p)
         for tie in ties:
-            if tie.other_id not in others:
-                others[tie.other_id] = self.store.pieces(version, tie.other_id)
             marks = crossing_marks(others[tie.other_id], tie.s_other, self.near_miss)
             if marks:
                 crossings.append((tie.s, marks))
@@ -3708,8 +3771,8 @@ class SectionDataProvider:
             features.update({f.id: f for f in self.store.features(compare_id)})
         layers = self.interp_layers() if self.interp_layers is not None else {}
         current_id = self.store.current_version().id
-        twins = twin_features([f for f in features.values() if f.version_id != current_id],
-                              self.store.features(current_id))
+        frozen = [f for f in features.values() if f.version_id != current_id]
+        twins = twin_features(frozen, self.store.features(current_id)) if frozen else {}
         snap.interp_symbols = piece_symbols(pieces + other_pieces + compare, features, layers,
                                             twins)
         if reverse:

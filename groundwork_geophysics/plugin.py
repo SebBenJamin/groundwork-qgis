@@ -358,6 +358,7 @@ class WorkbenchPlugin:
             self.provider.on_data_change.append(self._radar_may_differ)  # a first radargram
             self._sync_derived(create=True, keep=from_project)
             self.provider.on_change.append(self._schedule_3d)
+            self.provider.on_interp_change.append(self._interp_changed_3d)
             self.provider.on_channel.append(self._channel_shown)
             self.provider.on_data_change.append(lambda: self._schedule_3d(boreholes=True))
             try:        # pictures saved before they shared one budget: never loaded again
@@ -470,6 +471,16 @@ class WorkbenchPlugin:
             self._view3d_timer.timeout.connect(
                 lambda: self._sync_3d(boreholes=self._view3d_boreholes))
         self._view3d_timer.start(300)
+
+    def _interp_changed_3d(self) -> None:
+        """The interpretation was edited: the 3D view's section pictures draw it, so they
+        are refilled when a 3D map view is open; otherwise they are only noted as out of date
+        (as ``_fill_3d`` does), since an edit takes no model or profile out of the 3D
+        layers."""
+        if view3d_view.views_open(self.iface):
+            self._schedule_3d()
+        else:
+            self._view3d_stale = True
 
     def _sync_3d(self, create: bool = False, boreholes: bool = True, then=None) -> dict:
         """Refill the Show in 3D layers (created only when the user asks); never raises out

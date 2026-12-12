@@ -479,6 +479,16 @@ def add_interp_layers(store: ProjectStore, project: QgsProject) -> dict[str, Qgs
     return have
 
 
+def sync_interp_categories(store: ProjectStore, project: QgsProject) -> None:
+    """Only the legend entries of the derived layers (``sync_categories``), without reading
+    their data again: what the section's symbols of a new or renamed feature need at once
+    (``reload_interp_layers`` reads the data and does this too)."""
+    features = store.features(store.current_version().id) if store.has_interpretation() else []
+    for name, layer in interp_layers(store, project).items():
+        if name != "interp_features":
+            sync_categories(layer, features)
+
+
 def reload_interp_layers(store: ProjectStore, project: QgsProject) -> None:
     features = store.features(store.current_version().id) if store.has_interpretation() else []
     for name, layer in interp_layers(store, project).items():
