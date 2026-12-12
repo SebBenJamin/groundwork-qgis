@@ -153,6 +153,48 @@ def test_no_path_of_this_computer_travels(spread, tmp_path):
     assert not any("stay as they are" in note for note in result.notes)
 
 
+#: a path of some computer anywhere in a text: a drive, a network share, a home folder
+ANY_ABSOLUTE = r'(?<![\w.:/\\])(?:[A-Za-z]:[\\/]|\\\\\w|/(?:home|Users)/)'
+
+
+def test_no_path_of_this_computer_is_left_anywhere_in_the_project_file(spread, tmp_path):
+    """Not only the layers' sources: the GPS tools' layer (by its source), a picture in a
+    layout. A file in the package is named by its place there; one that is not is named
+    without its folder, and the result names it."""
+    import re
+
+    from qgis.core import QgsLayoutItemPicture, QgsPrintLayout
+
+    from groundwork_geophysics.ui.package_project import layer_sources, make_plan, write_package
+    project, st, provider, (work, _inv, gis) = spread
+    store_layer = next(layer for layer in project.mapLayers().values()
+                       if str(st.path) in layer.source())
+    project.gpsSettings().setDestinationLayer(store_layer)
+    (gis / "north.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+    layout = QgsPrintLayout(project)
+    layout.initializeDefaults()
+    layout.setName("Plate")
+    picture = QgsLayoutItemPicture(layout)
+    picture.setPicturePath(str(gis / "north.svg"))
+    layout.addLayoutItem(picture)
+    project.layoutManager().addLayout(layout)
+    assert project.write()
+    before = _xml(work)
+    assert str(st.path.as_posix()) in before.replace("\\", "/")          # the GPS layer
+    plan = make_plan(project, st, provider)
+    out = tmp_path / "pkg"
+    result = write_package(plan, out, layer_sources(plan, out))
+    xml = _xml(out)
+    assert not re.findall(ANY_ABSOLUTE, xml)
+    assert not [w for w in ("gis data", "inversions", "/work/", str(tmp_path)) if w in xml], \
+        [xml[max(0, xml.find(w) - 80):xml.find(w) + 40] for w in ("gis data", "/work/") if w in xml]
+    assert 'destinationLayerSource="./site_groundwork.gpkg|layername=' in xml
+    assert "./north.svg" in xml
+    [note] = [n for n in result.notes if "north.svg" in n]
+    assert note == ("1 file the project file names is not in the package: north.svg. It is "
+                    "named without its folder now: put it beside the project file to use it.")
+
+
 def test_a_layer_left_out_keeps_its_place_and_a_zip_is_written(spread, tmp_path):
     from groundwork_geophysics.ui.package_project import layer_sources, make_plan, write_package
     project, st, provider, _folders = spread

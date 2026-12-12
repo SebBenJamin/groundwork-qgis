@@ -44,7 +44,8 @@ opens on another computer:
 
 - the QGIS project and the Groundwork file;
 - every model and data file the profiles link to, with the files read along with it (a
-  model's response, a coordinate file, a radar header file), under `data/`, by profile;
+  model's response, a coordinate file, a radar header file, ResIPy's `electrodes.dat` and
+  `R2.out` beside a misfit), under `data/`, by profile;
 - every layer of the QGIS project that is a file on your computer, under `layers/`. A
   layer's whole file is copied: a GeoPackage with ten layers travels complete.
 - the [time slices](gpr.md#time-slices), in their folder beside the Groundwork file (named
@@ -64,7 +65,9 @@ and a box says what was written when it is done. **Also write a zip file** adds 
 send.
 
 In the copy every link points inside the folder, and no folder name of your computer is left
-in the project file or the Groundwork file. Your own project and files are not changed. The
+in the project file or the Groundwork file. A file the project file names that is not packed
+(a picture in a layout kept in another folder, say) is named without its folder, and the
+box at the end names it: put it beside the project file. Your own project and files are not changed. The
 remembered models (the `_cache` folder) and the 3D tiles are not packed: they are made again
 where the package is opened.
 

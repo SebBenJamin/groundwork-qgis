@@ -4,8 +4,9 @@ on another computer. The user's own project and files are only read.
 
 ``make_plan`` (main thread) lists what goes in; ``write_package`` (any thread: file copies,
 SQLite, the project file's XML) writes it. No path of the source computer is left in the
-copies this module rewrites: links become relative, anything else that is an absolute path
-in the Groundwork file is cut to its file name.
+copies this module rewrites: links become relative, a path in the project file or the
+Groundwork file points to its file's place in the package, and one whose file is not packed
+is cut to its file name.
 """
 from __future__ import annotations
 
@@ -33,6 +34,8 @@ MISSING = "its file is not found"
 MISSING_MANY = "their files are not found"
 #: more files of one profile than this that are not found are counted, not named
 NAMED = 3
+#: of the files the project file names that are not packed, this many are named
+NAMED_FILES = 5
 LEFT_OUT = "left out"
 
 
@@ -498,12 +501,48 @@ def _set_text(doc, element, text: str) -> None:
     element.appendChild(doc.createTextNode(text))
 
 
+#: a path of some computer in the project file's text: absolute (a drive, a network share,
+#: a home folder; also as a file URL) or relative and leaving the project's folder; it ends
+#: where a layer source's options or the XML's quoting begin
+PATH_IN_TEXT = re.compile(r"(?<![\w.:/\\])(?:file:///)?(?:[A-Za-z]:[\\/]|\\\\(?=\w)|\.\./|\.\.\\"
+                          r"|/(?:home|Users|mnt|media|tmp|var|opt|srv|Volumes)/)"
+                          r"(?:(?!&quot;|&apos;|&lt;|&gt;)[^|?\"'<>*\r\n])*")
+
+
+def _paths_in_text(text: str, home: Path | None, packed: dict, cut: set) -> str:
+    """``text`` (the project file's XML) with every path of this computer in it
+    (``PATH_IN_TEXT``) replaced: by its place in the package when ``packed`` (key ->
+    target) holds it, else by its file name alone (beside the project file), which is
+    added to ``cut``. A relative path is read against ``home``, the project's folder."""
+    import html
+
+    def one(match) -> str:
+        found = match.group(0)
+        raw = html.unescape(found[len("file:///"):] if found.startswith("file:///") else found)
+        if raw.startswith(".."):
+            if home is None:
+                return found
+            raw = str(home / raw)
+        target = packed.get(_key(raw))
+        if target is None:
+            target = re.split(r"[\\/]", raw.rstrip("\\/ "))[-1]
+            if not target:
+                return found
+            cut.add(target)
+        return html.escape("./" + target, quote=True)
+    return PATH_IN_TEXT.sub(one, text)
+
+
 def rewrite_project_xml(xml: bytes, sources: dict, store_target: str,
-                        logo: tuple | None = None) -> tuple[bytes, int]:
+                        logo: tuple | None = None, home: Path | None = None,
+                        packed: dict | None = None) -> tuple[bytes, list]:
     """The project file's XML for the package: the layers' sources as ``sources`` gives
     them, paths saved relative, the Groundwork file's entry, the plates' logo, and without
-    the name of who saved it. Returns it with the number of absolute paths it still holds
-    (pictures in layouts, for example)."""
+    the name of who saved it. Any other path of this computer in it (the GPS tools' layer,
+    a picture in a layout, …) points to its file's place in the package (``packed``: key ->
+    target) or, when that file is not packed, names it without its folder. Returns it with
+    the names of those files that are not packed. ``home``: the project's folder, against
+    which a relative path is read."""
     from qgis.PyQt.QtXml import QDomDocument
 
     from .project_actions import SCOPE, STORE_KEY
@@ -513,6 +552,9 @@ def rewrite_project_xml(xml: bytes, sources: dict, store_target: str,
     root = doc.documentElement()
     for attribute in ("saveUser", "saveUserFull"):
         root.removeAttribute(attribute)
+    home_path = root.firstChildElement("homePath")
+    if not home_path.isNull():
+        home_path.setAttribute("path", "")        # the package's folder is its home
     nodes = root.elementsByTagName("maplayer")
     for i in range(nodes.count()):
         layer = nodes.at(i).toElement()
@@ -545,29 +587,48 @@ def rewrite_project_xml(xml: bytes, sources: dict, store_target: str,
             if node.text() == logo[0]:
                 _set_text(doc, node, logo[1])
             node = node.nextSiblingElement("value")
-    out = bytes(doc.toByteArray(2))
-    left = len(set(re.findall(rb'"((?:[A-Za-z]:[\\/]|/(?:home|Users)/)[^"]*)"', out)))
-    return out, left
+    cut: set = set()
+    text = _paths_in_text(bytes(doc.toByteArray(2)).decode("utf-8"), home, packed or {}, cut)
+    return text.encode("utf-8"), sorted(cut, key=str.lower)
 
 
-def _write_project(plan: Plan, folder: Path, sources: dict) -> int:
+def _write_project(plan: Plan, folder: Path, sources: dict) -> list:
+    """Write the package's project file; the names of the files it names that are not
+    packed (``rewrite_project_xml``)."""
     source = plan.project_file
     target = folder / source.name
     store_target = next(i.target for i in plan.items if i.kind == "store")
     logo = None if plan.logo is None else (plan.logo[0], plan.logo[1].target)
+    packed = {}                                 # also a file left out: it keeps its place
+    for item in plan.items:
+        packed[item.key] = item.target
+        packed.update((_key(p), t) for p, t in item.parts)
+    args = (sources, store_target, logo, source.parent, packed)
     if source.suffix.lower() != ".qgz":
-        xml, left = rewrite_project_xml(source.read_bytes(), sources, store_target, logo)
+        xml, left = rewrite_project_xml(source.read_bytes(), *args)
         target.write_bytes(xml)
         return left
-    left = 0
+    left = []
     with zipfile.ZipFile(source) as zin, \
             zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
             data = zin.read(info.filename)
             if info.filename.lower().endswith(".qgs"):
-                data, left = rewrite_project_xml(data, sources, store_target, logo)
+                data, left = rewrite_project_xml(data, *args)
             zout.writestr(info, data)
     return left
+
+
+def _not_packed_note(names: list) -> str:
+    """"2 files the project file names are not in the package: a.png, b.svg. …"."""
+    shown = ", ".join(names[:NAMED_FILES]) + (f" and {len(names) - NAMED_FILES} more"
+                                              if len(names) > NAMED_FILES else "")
+    if len(names) == 1:
+        return (f"1 file the project file names is not in the package: {shown}. It is named "
+                "without its folder now: put it beside the project file to use it.")
+    return (f"{len(names)} files the project file names are not in the package: {shown}. "
+            "They are named without their folder now: put them beside the project file to "
+            "use them.")
 
 
 def write_package(plan: Plan, folder: Path, sources: dict, left_out=frozenset(),
@@ -623,8 +684,7 @@ def write_package(plan: Plan, folder: Path, sources: dict, left_out=frozenset(),
             result.notes.append(f"{item.label}: {LEFT_OUT} (put its file at {item.target})")
     result.notes += [f"{label}: {reason}" for label, reason in skipped_lines(plan)]
     if left:
-        result.notes.append(f"{left} other file reference(s) in the project file stay as "
-                            "they are (pictures in layouts, for example).")
+        result.notes.append(_not_packed_note(left))
     if as_zip:
         result.zip_path = Path(shutil.make_archive(str(folder), "zip", root_dir=folder.parent,
                                                    base_dir=folder.name))
