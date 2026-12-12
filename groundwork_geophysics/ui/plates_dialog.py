@@ -19,6 +19,7 @@ from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialo
                                  QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout,
                                  QWidget)
 
+from .focus_order import no_auto_default, set_reading_order
 from .help import add_help_button
 from ..core.plates import FrameLook, FrameSpec, PlateSpec
 from ..plates.build import DETAILS, STALE_PROPERTY, TEMPLATES, create_or_update_plate, \
@@ -151,6 +152,7 @@ class PlateDetailsDialog(QDialog):
         layout.addWidget(QLabel("Shown in the title block of every plate of this project."))
         layout.addLayout(form)
         layout.addWidget(buttons)
+        set_reading_order(self)
 
     def accept(self):
         set_plate_details(self.project, **{k: e.text().strip() for k, e in self.fields.items()})
@@ -271,6 +273,8 @@ class PlatesDialog(QDialog):
         layout.addWidget(split, 1)
         layout.addWidget(self.message)
         layout.addLayout(bottom)
+        # Enter in Number or Title only finishes the edit: no button is pressed by it
+        no_auto_default(self)
         self._fill_list()
 
     # -- helpers ---------------------------------------------------------------------------
@@ -359,8 +363,9 @@ class PlatesDialog(QDialog):
                 combo.currentIndexChanged.connect(
                     lambda _i, c=combo, frame=f: self._profile_changed(frame, c.currentData()))
                 self.frames.setCellWidget(r, 0, combo)
-                look = QTableWidgetItem(look_summary(f.look, names, traces,
-                                                     self._columns_word(f.profile_id)))
+                summary = look_summary(f.look, names, traces, self._columns_word(f.profile_id))
+                look = QTableWidgetItem(summary)
+                look.setToolTip(summary)            # the column cuts it with "…"
                 look.setFlags(look.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 self.frames.setItem(r, 1, look)
                 for c, attr in ((2, "s_from"), (3, "s_to"), (4, "scale"), (5, "ve")):
@@ -368,6 +373,7 @@ class PlatesDialog(QDialog):
                                                                          getattr(f, attr))))
         finally:
             self._filling = was
+            set_reading_order(self)                 # the rows' profile combos where they stand
 
     # -- plates ------------------------------------------------------------------------------
     def add_plate(self) -> PlateSpec:
@@ -402,7 +408,7 @@ class PlatesDialog(QDialog):
 
     def delete_plate(self) -> None:
         row = self.plate_list.currentRow()
-        if not 0 <= row < len(self.plates):
+        if not 0 <= row < len(self.plates) or not self.confirm_delete(self.plates[row]):
             return
         name = plate_name(self.plates.pop(row))
         self._save()
@@ -459,6 +465,33 @@ class PlatesDialog(QDialog):
         plate.template = key
         self._save()
 
+    def confirm_delete(self, plate: PlateSpec) -> bool:
+        """Ask before a plate is deleted (it cannot be undone); No is the default."""
+        n = len(plate.frames)
+        frames = "" if not n else " and its frame" if n == 1 else f" and its {n} frames"
+        answer = QMessageBox.question(
+            self, "Delete Plate",
+            f"Delete {plate_name(plate)}{frames}?\n\nIts layout stays in the project. This "
+            "cannot be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        return answer == QMessageBox.StandardButton.Yes
+
+    def confirm_remove_frame(self, plate: PlateSpec, row: int) -> bool:
+        """Ask before a frame is removed: its profile, look, range, scale and VE go with it
+        (it cannot be undone); No is the default."""
+        frame = plate.frames[row]
+        profile = next((p.name for p in self._profiles() if p.id == frame.profile_id),
+                       "a missing profile")
+        answer = QMessageBox.question(
+            self, "Remove Frame",
+            f"Remove frame {row + 1} ({profile}) from {plate_name(plate)}?\n\nIts look, "
+            "range, scale and VE are lost; the layout changes at the next Create / Update "
+            "Plates. This cannot be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        return answer == QMessageBox.StandardButton.Yes
+
     def confirm_remake(self, plate: PlateSpec) -> bool:
         """Ask before a new template replaces a plate's existing layout."""
         answer = QMessageBox.question(
@@ -484,7 +517,8 @@ class PlatesDialog(QDialog):
 
     def remove_frame(self, row: int) -> None:
         plate = self.current_plate()
-        if plate is None or not 0 <= row < len(plate.frames):
+        if plate is None or not 0 <= row < len(plate.frames) or \
+                not self.confirm_remove_frame(plate, row):
             return
         plate.frames.pop(row)
         self._save()
