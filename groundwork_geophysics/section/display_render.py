@@ -28,7 +28,7 @@ from ..core.gridding import (FADE_ALPHA, contour_levels, contour_lines, coverage
                              grid_shape,
                              next_to_empty, soft_coverage_alpha)
 from ..core.trace_section import (color_limits, limit_sample, muted_mask, placed_values,
-                                  pooled_sample, reduce_image)
+                                  pooled_sample, reduce_image, time_power_unit)
 
 CONTOUR_PEN_MM = 0.25
 CONTOUR_MINOR_PEN_MM = 0.13          # typed minor levels: thinner, no label
@@ -506,8 +506,11 @@ def _level_path(layer) -> Path | None:
         return None
     folder, read = layer.level_cache
     gain = json.dumps(layer.style.gain.to_dict(), sort_keys=True)
+    # a radargram's gain with time once counted in seconds: its older level files are not used
+    sec = layer.traces.section
+    ns = layer.style.gain.time_power and time_power_unit(sec.step, sec.domain == "time") != 1
     digest = _digest(read, _placement(layer.traces), gain, LEVEL_CAP, LEVEL_FORMAT,
-                     ("show_muted", layer.style.gain.show_muted))
+                     ("show_muted", layer.style.gain.show_muted), *(("ns",) if ns else ()))
     return Path(folder) / f"{layer.dataset.id}.{digest}.levels.npz"
 
 

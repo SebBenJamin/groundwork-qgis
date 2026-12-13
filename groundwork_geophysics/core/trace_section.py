@@ -985,7 +985,8 @@ def display_values(section: TraceSection, gain: DisplayGain, *, time_zero: float
 
     ``skip``: the leading samples of every trace that are not data; in the copy they are NaN
     and no filter sees them. ``time_zero`` (s): the time power counts from it (``t -
-    time_zero``, 0 before it); the other options do not depend on it."""
+    time_zero``, 0 before it; in ns for a radargram, ``time_power_unit``); the other options
+    do not depend on it."""
     if not gain.active():
         return section.amplitudes
     copy = section.amplitudes.astype(np.float32)
@@ -997,6 +998,19 @@ def display_values(section: TraceSection, gain: DisplayGain, *, time_zero: float
         _gain_into(out, section.sample_axis()[skip:], section.step, gain, float(time_zero),
                    section.domain == "time")
     return copy
+
+
+#: a time section sampled finer than this (s) is a radar record: the gain with time counts its
+#: time in nanoseconds. In seconds, t ** 2 of a radargram is some 1e-16, and the values shown
+#: (and the clip's limits) fell below what the Display dialog's fields can hold
+RADAR_STEP = 1e-6
+
+
+def time_power_unit(step: float, time: bool = True) -> float:
+    """The time (or depth) the gain with time counts in, in the section's own unit: 1 ns for
+    a time section sampled finer than ``RADAR_STEP`` (radar), else 1 s (1 m for a depth
+    section, ``time`` False)."""
+    return 1e-9 if time and float(step) < RADAR_STEP else 1.0
 
 
 def _gain_into(out: np.ndarray, axis: np.ndarray, step: float, gain: DisplayGain,
@@ -1012,7 +1026,7 @@ def _gain_into(out: np.ndarray, axis: np.ndarray, step: float, gain: DisplayGain
     elif gain.background == "window":
         _background_window_into(out, _odd(gain.background_traces))
     if gain.time_power is not None and gain.time_power != 0:
-        t = axis - time_zero
+        t = (axis - time_zero) / time_power_unit(step, time)
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             f = np.abs(t) ** gain.time_power
         if time_zero:

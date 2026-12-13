@@ -198,12 +198,16 @@ class ColorScaleDialog(QDialog):
         """What is wrong with Minimum and Maximum, in the words and numbers the fields show
         ("Maximum must be above minimum (10 Ω·m is not above 500 Ω·m)."); "" when nothing.
         ``ColorScale`` checks the same for code; this says it to the user."""
-        lo, hi = self.min_spin.value(), self.max_spin.value()
+        lo, hi = self._range_values()
         if not hi > lo:
             return RANGE_ORDER.format(max=self.max_spin.text(), min=self.min_spin.text())
         if self.log_check.isChecked() and not lo > 0:
             return RANGE_LOG
         return ""
+
+    def _range_values(self) -> tuple[float, float]:
+        """(minimum, maximum) of the scale: the fields."""
+        return self.min_spin.value(), self.max_spin.value()
 
     def _recheck_range(self, *_args) -> None:
         """A range error goes as soon as the fields are put right."""
@@ -219,8 +223,8 @@ class ColorScaleDialog(QDialog):
         if problem:
             raise RangeError(problem)
         old = self._scale
-        scale = ColorScale(old.cmap, self.min_spin.value(), self.max_spin.value(),
-                           self.log_check.isChecked(), old.ramp, old.lut)
+        scale = ColorScale(old.cmap, *self._range_values(), self.log_check.isChecked(),
+                           old.ramp, old.lut)
         if self._ramp_changed and self.ramp_button.colorRamp() is not None:
             scale = with_ramp(scale, self.ramp_button.colorRamp())
         return scale
@@ -1037,6 +1041,8 @@ class DisplayDialog(ColorScaleDialog):
         try:
             for spin, v in ((self.min_spin, lo), (self.max_spin, hi)):
                 spin.setDecimals(decimals)
+                if c > spin.maximum():              # strong gains: the field holds them
+                    spin.setRange(-c, c)
                 spin.setValue(v)
         finally:
             self._syncing = False
@@ -1056,16 +1062,22 @@ class DisplayDialog(ColorScaleDialog):
             self._syncing = False
         self._limits = (self.min_spin.value(), self.max_spin.value())
 
+    def _range_values(self) -> tuple[float, float]:
+        """With Clip at, the exact limits worked out from the values shown, not the rounded
+        fields: values far below the fields' decimals (a strong gain, a file of tiny
+        amplitudes) would read as 0 to 0 there."""
+        if self._traces is not None and self.clip_check.isChecked():
+            lo, hi = self._limits
+            if hi > lo:
+                return float(lo), float(hi)
+        return super()._range_values()
+
     def _trace_style(self):
         from dataclasses import replace
         self._check_band()
         max_depth = self._max_depth()
         clip = self.clip_spin.value() if self.clip_check.isChecked() else None
-        scale = self.scale()
-        if clip is not None:                        # the exact limits, not the rounded spins
-            lo, hi = self._limits
-            if hi > lo:
-                scale = replace(scale, vmin=float(lo), vmax=float(hi))
+        scale = self.scale()                        # with Clip at: the exact limits
         return replace(self._style, scale=scale, clip_percent=clip, gain=self.gain(),
                        max_depth=max_depth)
 

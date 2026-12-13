@@ -191,7 +191,7 @@ def test_gain_with_time_counts_from_time_zero_in_the_drawing(make, monkeypatch):
     (shown,) = seen
     a = layer.traces.section.amplitudes
     assert shown[0, 4] == 0.0                                    # at time zero
-    assert shown[0, 6] == pytest.approx(a[0, 6] * 2 * NS, rel=1e-5)
+    assert shown[0, 6] == pytest.approx(a[0, 6] * 2, rel=1e-5)  # 2 ns after it, in ns
     assert np.isnan(shown[:, :2]).all()
     path = display_render._level_path(replace(gained, level_cache=("folder", "read")))
     _change(provider, store, pid, time_zero=5 * NS)
