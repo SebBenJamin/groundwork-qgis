@@ -44,6 +44,7 @@ from ..core.roles import VERTICAL_KINDS, ModelColumns, guess_model_columns
 from ..ids import LEGACY_ID
 from ..readers import coordinate_files, segy
 from ..readers.errors import plain_error
+from ..readers.radar_info import shown_name
 from ..readers.sounding_base import detect_soundings
 from ..core.coarsen import proposed_block
 from ..readers.text_columns import grid_of_file, map_points
@@ -100,7 +101,11 @@ OUTSIDE_CRS = ("These positions lie outside the area where {crs} is used. Check 
 ADD_ANYWAY = " Add it anyway?"
 SEGY = "segy"
 #: readers of radar files (``radar_box.RadarBox``)
-RADAR_READERS = ("gssi_dzt", "gssi_nx", "pulseekko", "impulseradar", "ids_dt")
+RADAR_READERS = ("gssi_dzt", "gssi_nx", "pulseekko", "impulseradar", "ids_dt", "segy_radar")
+#: SEG-Y read as a radargram: the method chosen (GPR or seismic reflection) decides which of
+#: the two SEG-Y readers reads it
+SEGY_RADAR = "segy_radar"
+SEGY_BY_METHOD = {"gpr": SEGY_RADAR, "refl": SEGY}
 #: the last radar settings that are not about one file: where time zero lies, how the traces
 #: are placed; and the velocity the user gave, offered (marked so) only to a file that states
 #: none (never time zero or a height)
@@ -181,6 +186,7 @@ SWATH_NO_LINE = "No line for the swath {swath}: {why}"
 STATED_DISAGREES = ("The file states {stated} m beside the line; its coordinates put it "
                     "{measured} m beside the line. The measured value is used.")
 MEASURED_TIP = "Measured from the file's coordinates: its usual distance from the line."
+NO_CRS_YET = "Choose the CRS of the positions (above)."
 
 
 def _holds_soundings(path) -> bool:
@@ -388,6 +394,13 @@ def _remember_radar(options: dict) -> None:
         {k: options[k] for k in RADAR_KEPT if k in options}))
 
 
+def on_disk(path) -> Path:
+    """The file a row or the file field stands for: a radar source naming one channel of a
+    file ("…004.sgy|channel=3") is that file."""
+    from ..readers.radar_info import file_of
+    return file_of(path)
+
+
 def radar_file(path: str) -> str:
     """The file a radar dataset is read from: a pulseEKKO header (.hd) stands for the trace
     file (.dt1) and an ImpulseRadar header (.iprh) for the data file (.iprb) of the same name
@@ -484,6 +497,9 @@ class AddDataDialog(QDialog):
         self._confirm: list[str] = []               # asked before saving
         self._busy = False
         self._files: list[str] = []                 # several files chosen: all of them
+        self._chosen: list[str] = []                # the files as chosen (before channels)
+        self._segy_reader = None                    # the SEG-Y reader the method chose
+        self._segy_now = None                       # the reader the file field was read with
         self._file_grids: dict = {}                 # path -> (key, grid) of the coarse check
         self._file_blocks: dict = {}                # path -> proposed block or None
         self.added: list = []                       # (profile, dataset) per file added
@@ -710,9 +726,13 @@ class AddDataDialog(QDialog):
         """The radar box's options for ``path`` (the fit is a placement, not an option); a
         pulseEKKO line or an ImpulseRadar channel names its header file, which is read with
         it."""
-        from ..readers.radar_info import partner
+        from ..readers.radar_info import partner, split_source
         options = {k: v for k, v in self.radar_box.options().items()
                    if k not in ("fit_length", "span")}
+        path, named = split_source(path)            # one channel of a file: its number
+        if "channel" in named:
+            options["channel"] = named["channel"]
+        path = str(path)
         header_suffix = {"pulseekko": ".HD", "impulseradar": ".IPRH"}.get(self._reader())
         if header_suffix:
             header = partner(Path(path), header_suffix)
@@ -830,12 +850,35 @@ class AddDataDialog(QDialog):
 
     def set_files(self, paths) -> None:
         """One file: the dialog as always. Several: the first file's settings for all, and a
-        row per file saying which profile it goes to."""
+        row per file saying which profile it goes to. A SEG-Y radar file that holds every
+        channel of a swath is one row per channel."""
+        self._segy_reader = None                    # each choice of files is detected anew
         with wait_cursor():                         # many files take seconds to look at
             self._set_files(paths)
 
+    def _detected(self, path: str) -> str | None:
+        """The reader proposed for ``path``: for a SEG-Y file the one the method chose, else
+        the first that takes it (None: none)."""
+        if self._segy_reader and on_disk(path).suffix.lower() in segy.SUFFIXES:
+            return self._segy_reader
+        return (readers.detect(path) or [None])[0]
+
+    def _channel_sources(self, paths: list[str]) -> list[str]:
+        """``paths`` with each SEG-Y radar file that holds the channels of a swath replaced
+        by one radar source per channel (``segy_radar.channel_sources``)."""
+        out = []
+        for path in paths:
+            if self._detected(path) == SEGY_RADAR and libs.available(SEGYIO):
+                from ..readers import segy_radar
+                out += segy_radar.channel_sources(path)
+            else:
+                out.append(path)
+        return out
+
     def _set_files(self, paths) -> None:
         paths = list(dict.fromkeys(radar_file(str(p)) for p in paths))   # a pair is one line
+        self._chosen = paths
+        paths = self._channel_sources(paths)
         places = {}
         if len(paths) > 1:
             paths, places = self._arranged(paths)
@@ -858,7 +901,7 @@ class AddDataDialog(QDialog):
         from ..readers.radar_info import array_place
         found = {}
         for path in paths:
-            reader = (readers.detect(path) or [None])[0]
+            reader = self._detected(path)
             found[path] = array_place(reader, path) if reader in RADAR_READERS else None
         return array_swaths.arrange(found)
 
@@ -883,11 +926,14 @@ class AddDataDialog(QDialog):
         self._soundings_file = False
         if path:
             found = readers.detect(path)
+            if found and self._detected(path) != found[0]:
+                found = [self._detected(path)] + [f for f in found if f != self._detected(path)]
             self._soundings_file = not found and _holds_soundings(path)
             self.format_combo.blockSignals(True)
             self.format_combo.setCurrentIndex(
                 self.format_combo.findData(found[0] if found else readers.FALLBACK))
             self.format_combo.blockSignals(False)
+            self._segy_now = self._reader()         # how a SEG-Y file is read now
             self._format_settings(path)
             if self.name_edit.text() in ("", self._auto_name):
                 self._auto_name = readers.default_name(path, found[0] if found else None)
@@ -897,6 +943,8 @@ class AddDataDialog(QDialog):
     @_guarded
     def _format_changed(self, *_args) -> None:
         self._result = self._read_key = self._z_preset = None
+        if self._switch_segy(self._reader()):
+            return
         if self._path():
             self._format_settings(self._path())
         self._refresh()
@@ -904,10 +952,29 @@ class AddDataDialog(QDialog):
     @_guarded
     def _method_changed(self, *_args) -> None:
         """ERT and IP have their own response files: a guessed one follows the method, a
-        chosen one stays."""
+        chosen one stays. For a SEG-Y file the method chooses how it is read: GPR as a
+        radargram, seismic reflection as a section."""
+        if self._switch_segy(SEGY_BY_METHOD.get(self.method_combo.currentData())):
+            return
         if self._path() and self.response_edit.text() == self._auto_response:
             self._guess_response(self._path())
         self._refresh()
+
+    def _switch_segy(self, reader: str | None) -> bool:
+        """Read the SEG-Y files chosen with ``reader`` (``SEGY`` or ``SEGY_RADAR``) when that
+        is not how they are read now: the files are taken again, a file holding the channels
+        of a swath as one row per channel for a radargram and as one file for a section.
+        True when it did so."""
+        if reader not in (SEGY, SEGY_RADAR) or not self._path() or \
+                self._reader() not in (SEGY, SEGY_RADAR) or \
+                on_disk(self._path()).suffix.lower() not in segy.SUFFIXES or \
+                reader == self._segy_now:
+            return False
+        self._segy_reader = reader
+        self._result = self._read_key = None
+        with wait_cursor():
+            self._set_files(self._chosen or [self._path()])
+        return True
 
     def _guess_response(self, path: str) -> None:
         self._auto_response = guess_response(path, self.method_combo.currentData() == "ip") \
@@ -1117,7 +1184,8 @@ class AddDataDialog(QDialog):
             problems = self.segy_box.read_problems()  # velocity etc. only hang it
         elif radar and self._path():
             self.radar_box.set_several(bool(self._files), bool(self.files_box.places()))
-            self._radar_headers()
+            if not self._radar_headers():           # segyio missing
+                return
             self._sync_rule()
             self._coordinate_preview()
             problems = self.radar_box.read_problems()  # velocity, time zero only hang it
@@ -1175,7 +1243,7 @@ class AddDataDialog(QDialog):
         if result.traces is not None and self._trace_box().hang_problems():
             self.missing_label.setText(" ".join(self._trace_box().hang_problems()))
         if several:                                 # the summary is the first file's
-            self.summary_label.setText(f"{Path(self._path()).name}: "
+            self.summary_label.setText(f"{shown_name(self._path())}: "
                                        f"{self.summary_label.text()}")
             return
         if result.traces is not None:
@@ -1220,19 +1288,8 @@ class AddDataDialog(QDialog):
         if self._method_for != (self._path(), SEGY):     # proposed once per file
             self._preset_method({"method": "refl"}, "amplitude")
             self._method_for = (self._path(), SEGY)
-        if not libs.available(SEGYIO):
-            text = SEGYIO_MISSING
-            if self._install_message:
-                text += "\n\n" + self._install_message
-            self.summary_label.setText(text)
-            button = self.install_button
-            button.setVisible(True)
-            busy = self._install_task is not None
-            button.setEnabled(not busy)
-            button.setText("Installing…" if busy else "Install segyio")
-            self._set_addable(False, NO_SEGYIO_TIP)
+        if self._segyio_missing():
             return False
-        self._install_message = ""
         path = Path(self._path())
         key = (str(path), path.stat().st_mtime if path.is_file() else None)
         if key != self._segy_key:
@@ -1251,20 +1308,59 @@ class AddDataDialog(QDialog):
             return False
         return True
 
-    def _radar_headers(self) -> None:
+    def _segyio_missing(self) -> bool:
+        """True (with the Install segyio button and Add greyed out) while segyio is not
+        installed."""
+        if libs.available(SEGYIO):
+            self._install_message = ""
+            return False
+        text = SEGYIO_MISSING
+        if self._install_message:
+            text += "\n\n" + self._install_message
+        self.summary_label.setText(text)
+        button = self.install_button
+        button.setVisible(True)
+        busy = self._install_task is not None
+        button.setEnabled(not busy)
+        button.setText("Installing…" if busy else "Install segyio")
+        self._set_addable(False, NO_SEGYIO_TIP)
+        return True
+
+    def _inspect(self, path: str):
+        """What the header of the radar file (or radar source) ``path`` says, read with the
+        reading of the sample interval the user chose (SEG-Y)."""
+        from ..readers.radar_info import module_of
+        radar = module_of(self._reader())
+        if self._reader() == SEGY_RADAR:
+            return radar.inspect(path, self.radar_box.interval_unit())
+        return radar.inspect(Path(path))
+
+    def _sample_traces(self, path: str):
+        """The stride of traces of the radar file (or source) ``path`` the time zero estimate
+        takes, read with the sample interval chosen (SEG-Y)."""
+        from ..readers.radar_info import module_of, radar_source
+        radar = module_of(self._reader())
+        unit = self.radar_box.interval_unit() if self._reader() == SEGY_RADAR else None
+        return radar.sample_traces(radar_source(path, {"interval_unit": unit}) if unit
+                                   else Path(path))
+
+    def _radar_headers(self) -> bool:
         """Read the radar file's header into the box (once per file and change), the method
         GPR proposed once per file, the last radar settings offered once per dialog. A file
-        that cannot be read raises (the preview says why)."""
+        that cannot be read raises (the preview says why). False when it cannot be read as
+        it is: a SEG-Y radargram without segyio."""
         if self._method_for != (self._path(), "gpr"):
             self._preset_method({"method": "gpr"}, "amplitude")
             self._method_for = (self._path(), "gpr")
-        path = Path(self._path())
-        key = (str(path), path.stat().st_mtime if path.is_file() else None, self._reader())
+        if self._reader() == SEGY_RADAR and self._segyio_missing():
+            return False
+        path = self._path()
+        disk = on_disk(path)
+        key = (str(path), disk.stat().st_mtime if disk.is_file() else None, self._reader(),
+               self.radar_box.interval_unit())
         if key != self._radar_key:
             self._radar_key = self._radar_info = None
-            from ..readers.radar_info import module_of
-            inspect = module_of(self._reader()).inspect
-            info = inspect(path)
+            info = self._inspect(path)
             self.radar_box.set_info(info, str(path))
             if not self._radar_remembered:          # the last file's choices, once
                 self._radar_remembered = True
@@ -1274,11 +1370,14 @@ class AddDataDialog(QDialog):
                 if last.get("position") == "table" and self._files and \
                         not self._tables_beside():
                     del last["position"]            # no coordinate files here: the box's own
+                if info.positions_crs is not None and info.positions.get("gps"):
+                    last.pop("position", None)      # the file's own positions: nothing to set
                 self.radar_box.set_options(last)
                 # the user's own last velocity, marked so, for a file that states none
                 self.radar_box.set_remembered_velocity(velocity)
             self._radar_key, self._radar_info = key, info
         self.radar_box.setVisible(True)
+        return True
 
     def _tables_beside(self, most: int = 5) -> bool:
         """Whether one of the first files chosen has a coordinate file beside it (a table
@@ -1488,7 +1587,10 @@ class AddDataDialog(QDialog):
     def _installed(self, ok: bool, message: str) -> None:
         self._install_task = None
         self._install_message = "" if ok else message
-        self._segy_key = None                       # read the headers now
+        self._segy_key = self._radar_key = None     # read the headers now
+        if ok and self._reader() == SEGY_RADAR and self._chosen:
+            self._set_files(self._chosen)           # a file of all channels: one row each
+            return
         self._refresh()
 
     # -- coordinate files beside several radar files ------------------------------------------
@@ -1543,12 +1645,11 @@ class AddDataDialog(QDialog):
     def _trace_count(self, path: str):
         """The number of traces of the radar file, or why it cannot be read."""
         path = str(path)
-        mtime = Path(path).stat().st_mtime
+        mtime = on_disk(path).stat().st_mtime
         cached = self._n_traces.get(path)
         if cached is None or cached[0] != mtime:
             try:
-                from ..readers.radar_info import module_of
-                cached = (mtime, module_of(self._reader()).inspect(Path(path)).n_traces)
+                cached = (mtime, self._inspect(path).n_traces)
             except (OSError, ValueError) as exc:
                 cached = (mtime, str(exc))
             self._n_traces[path] = cached
@@ -1562,9 +1663,9 @@ class AddDataDialog(QDialog):
         if o.get("position") == "gps":
             return self._gps_coordinates(path)
         rule = self.radar_box.rule()
-        table = coordinate_files.find(rule, Path(path))
+        table = coordinate_files.find(rule, on_disk(path))
         if table is None:
-            name = coordinate_files.file_name(rule, path)
+            name = coordinate_files.file_name(rule, on_disk(path))
             return None, (NO_COORDINATE_FILE.format(name=name) if name else NO_RULE)
         layout = {k: o.get(k) for k in ("positions_table", "positions_columns", "crs")}
         n = self._trace_count(path)
@@ -1587,11 +1688,13 @@ class AddDataDialog(QDialog):
 
     def _gps_coordinates(self, path: str):
         """``(positions, "")`` of each trace of the radar file in the store's CRS, from the
-        GPS positions its trace headers hold (WGS84, reprojected); ``(None, why)`` when it has
-        none. Kept per file and project CRS."""
+        GPS positions its trace headers hold (WGS84, reprojected), or the map positions of a
+        SEG-Y radargram's trace headers (in the CRS of the box); ``(None, why)`` when it has
+        none. Kept per file, its CRS and the project CRS."""
         from ..readers.radar_info import GPS_CRS, module_of
+        crs = self.radar_box.options().get("crs") if self._reader() == SEGY_RADAR else GPS_CRS
         try:
-            key = (Path(path).stat().st_mtime, self.store.crs_authid)
+            key = (on_disk(path).stat().st_mtime, self.store.crs_authid, crs)
             cached = self._gps.get(path)
             if cached is None or cached[0] != key:
                 gps_positions = getattr(module_of(self._reader()), "gps_positions", None)
@@ -1599,8 +1702,11 @@ class AddDataDialog(QDialog):
                     if gps_positions is None:
                         raise ValueError(f"{Path(path).name}: files of this format hold no GPS "
                                          "positions.")
-                    lonlat, _missing = gps_positions(Path(path))
-                    cached = (key, (xy_to_store(lonlat, GPS_CRS, self.store.crs_authid,
+                    if not crs:
+                        raise ValueError(NO_CRS_YET)
+                    lonlat, _missing = gps_positions(path if self._reader() == SEGY_RADAR
+                                                     else Path(path))
+                    cached = (key, (xy_to_store(lonlat, crs, self.store.crs_authid,
                                                 self.project), ""))
                 except ValueError as exc:
                     cached = (key, (None, str(exc)))
@@ -1706,7 +1812,8 @@ class AddDataDialog(QDialog):
         coords = ""
         if position in ("table", "gps"):            # counted honestly, file by file
             placed = {rows[i][0] for i in grouped if self._coordinates(rows[i][0])[0] is not None}
-            what = "GPS positions" if position == "gps" else "a coordinate file"
+            what = ("positions in the file" if self._reader() == SEGY_RADAR else
+                    "GPS positions") if position == "gps" else "a coordinate file"
             if len(placed) < len(grouped):          # said only when some have none
                 coords = f"{len(placed)} with {what}, {len(grouped) - len(placed)} without"
             new = {places[rows[i][0]].group for i in grouped
@@ -1717,7 +1824,8 @@ class AddDataDialog(QDialog):
             box.set_note(" ".join(dict.fromkeys(p.note for p in places.values() if p.note)))
             return
         if new:
-            source = "the files' GPS positions" if position == "gps" else "the coordinate files"
+            source = ("the positions in the files" if self._reader() == SEGY_RADAR else
+                      "the files' GPS positions") if position == "gps" else "the coordinate files"
             parts.append(f"{_count(len(new), 'new profile')} from {source}")
         if existing:
             parts.append(("all" if len(existing) == len(grouped) else str(len(existing)))
@@ -1744,30 +1852,35 @@ class AddDataDialog(QDialog):
 
     def _already_there(self, path: str, target) -> bool:
         """Whether ``path`` is already a dataset of the profile ``target``: the same path,
-        or a file of the same name and size with the same content (a copy elsewhere)."""
+        or a file of the same name and size with the same content (a copy elsewhere); for one
+        channel of a file (a radar source), the same channel of it."""
         if target in (None, FilesBox.NEW):
             return False
+        from ..readers.radar_info import split_source
         there = self._on_profile.get(target)
         if there is None:
             folder = str(Path(self.store.path).parent)   # paths under it are kept relative
             there = self._on_profile[target] = [
                 (os.path.normcase(os.path.normpath(os.path.join(folder, d.source_path))),
-                 d.source_sha1)
+                 d.source_sha1, (d.reader_options or {}).get("channel"))
                 for d in self.store.datasets(target) if d.source_path]
-        mine = os.path.normcase(os.path.abspath(path))
+        disk, named = split_source(path)
+        channel = named.get("channel")
+        there = [(p, sha) for p, sha, c in there if c == channel]
+        mine = os.path.normcase(os.path.abspath(disk))
         if any(p == mine for p, _sha in there):
             return True
         same_name = [sha for p, sha in there if os.path.basename(p) == os.path.basename(mine)]
         if not same_name:
             return False
-        mtime = Path(path).stat().st_mtime
-        known = self._sha1s.get(path)
+        mtime = disk.stat().st_mtime
+        known = self._sha1s.get(str(disk))
         if known is None or known[0] != mtime:
-            known = self._sha1s[path] = (mtime, file_fingerprint(path)[1])
+            known = self._sha1s[str(disk)] = (mtime, file_fingerprint(str(disk))[1])
         return known[1] in same_name
 
     def _file_problem(self, path: str, target, names, columns_ok: bool) -> str:
-        if not Path(path).is_file():
+        if not on_disk(path).is_file():
             return "File not found"
         if self._already_there(path, target):
             return ALREADY_THERE
@@ -1827,7 +1940,7 @@ class AddDataDialog(QDialog):
         can). Every file takes the box's velocity, and its own time zero."""
         table = self.radar_box.position() == "table"
         gps = self.radar_box.position() == "gps"
-        if table and coordinate_files.find(self.radar_box.rule(), Path(path)) is None:
+        if table and coordinate_files.find(self.radar_box.rule(), on_disk(path)) is None:
             return self._coordinates(path)[1]       # no coordinate file for this file
         if not settings_ok or self.radar_box.problems():
             return "Complete the radargram settings first (above)"
@@ -1837,13 +1950,12 @@ class AddDataDialog(QDialog):
                 return why
         if self.radar_box.position() == "file":
             try:
-                from ..readers.radar_info import module_of
-                inspect = module_of(self._reader()).inspect
-                info = inspect(Path(path))
+                info = self._inspect(path)
             except (OSError, ValueError) as exc:
                 return str(exc)
             if info.length is None and info.trace_step is None:
-                return "Recorded without a distance wheel: add it on its own"
+                return ("No distances in the file: add it on its own" if info.no_distance
+                        else "Recorded without a distance wheel: add it on its own")
         found = self._radar_time_zero(path)
         return found if isinstance(found, str) else ""
 
@@ -1861,15 +1973,13 @@ class AddDataDialog(QDialog):
             return t, self.radar_box.time_zero_source()
         options = {k: v for k, v in self._radar_options(path).items() if k not in HANG_KEYS}
         measure = self.radar_box.source_chosen() == "first_arrival"
-        key = (Path(path).stat().st_mtime, self._reader(), json.dumps(options, sort_keys=True),
-               measure)
+        key = (on_disk(path).stat().st_mtime, self._reader(),
+               json.dumps(options, sort_keys=True), measure)
         cached = self._radar_zeros.get(path)
         if cached is None or cached[0] != key:
             try:
-                from ..readers.radar_info import module_of
-                radar = module_of(self._reader())
-                inspect, sample_traces = radar.inspect, radar.sample_traces
-                info = inspect(Path(path))
+                sample_traces = self._sample_traces
+                info = self._inspect(path)
                 found = None
                 if info.time_zero is not None and measure:  # its own, when it is a clear one
                     t, clear = measured_arrival(sample_traces(Path(path)), skip=info.reserved)
@@ -1979,7 +2089,8 @@ class AddDataDialog(QDialog):
         rows = box.targets()
         ready = [i for i in range(len(rows)) if box.status(i) == READY]
         out = [i for i in range(len(rows)) if i not in ready]
-        left = [f"{Path(rows[i][0]).name} ({box.status(i)[:1].lower()}{box.status(i)[1:]})"
+        from ..readers.radar_info import shown_name
+        left = [f"{shown_name(rows[i][0])} ({box.status(i)[:1].lower()}{box.status(i)[1:]})"
                 for i in out]
         reasons = [left_out_reason(box.status(i), rows[i][0]) for i in out]
         there = sum(1 for i in range(len(rows)) if box.status(i) == ALREADY_THERE)
@@ -2070,7 +2181,7 @@ class AddDataDialog(QDialog):
                     self._check_ip(path)
                 try:
                     profile, dataset = add_data(
-                        self.store, placement, Path(path), self._reader(),
+                        self.store, placement, on_disk(path), self._reader(),
                         self._file_options(path, box.cells_checked(i), place is not None,
                                            offset),
                         readers.default_name(path, self._reader() or None),
@@ -2369,7 +2480,7 @@ class AddDataDialog(QDialog):
                 self._check_ip(path, self._draft()[0] if self._on_map() else None)
             try:
                 self.profile, self.dataset = add_data(
-                    self.store, placement, Path(path), self._reader(),
+                    self.store, placement, on_disk(path), self._reader(),
                     self._reader_options(), self._name(), self._method(),
                     self.project, self.provider,
                     self.station_set_combo.currentData() if self._sets else None,

@@ -19,7 +19,7 @@ from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QGroup
 
 from ..core.file_profiles import guess_profile
 from ..core.numbers import fmt, parse
-from ..readers.radar_info import ArrayPlace
+from ..readers.radar_info import ArrayPlace, file_of, shown_name
 from .focus_order import set_reading_order
 
 FILES_HINT = ("Format, columns and method are read from the first file and used for every "
@@ -130,9 +130,9 @@ class FilesBox(QGroupBox):
         self.table.setRowCount(len(self._paths))
         labels = self._labels()
         for row, path in enumerate(self._paths):
-            item = QTableWidgetItem(Path(path).name + (f"  ({labels[path]})"
-                                                       if path in labels else ""))
-            item.setToolTip(path)
+            item = QTableWidgetItem(shown_name(path) + (f"  ({labels[path]})"
+                                                        if path in labels else ""))
+            item.setToolTip(str(file_of(path)))
             self.table.setItem(row, 0, item)
             place = self._places.get(path)
             combo = QComboBox()

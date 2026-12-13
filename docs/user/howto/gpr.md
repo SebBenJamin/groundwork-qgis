@@ -24,7 +24,8 @@ depth below the ground.
   `.iprh` and IDS GeoRadar `.dt` / `.d00`. See [What is covered](#what-is-covered).
 - The channel files of an array radar each come in as a radargram of their own, one profile
   per swath: see [Array radar](array-radar.md).
-- Radar exported as SEG-Y also loads, as a [reflection section](reflection-sections.md).
+- Radar exported as SEG-Y loads as a radargram too, with the library segyio: see
+  [SEG-Y radargrams](#seg-y-radargrams).
 
 ## Add a radargram
 
@@ -60,6 +61,31 @@ then has a **Time Zero** column: each file gets its own, from its header or meas
 own traces. The velocity is the same for all, and so is the **Source** of time zero: with
 **First arrival** chosen every file gets its own first arrival. See
 [Several files at once](add-data.md#c-several-files-at-once).
+
+### SEG-Y radargrams
+
+Radar exported as SEG-Y (`.sgy`, `.segy`) is read with the library segyio, which Groundwork
+installs when you ask ([segyio](reflection-sections.md#segyio)). A file whose text header
+names radar, or gives its sample interval in picoseconds, or that has a text file of the same
+name beside it stating the interval in ns, gets **Format** *SEG-Y radargram* and **Method**
+GPR. Any other SEG-Y file comes in as a [reflection section](reflection-sections.md); choose
+**Method: GPR** to read it as a radargram, or **Seismic reflection** to read a radar file as a
+section.
+
+The **Radargram** part then has two more rows:
+
+- **Sample interval**: SEG-Y keeps the interval in microseconds, which no radar interval fits,
+  so exporters write picoseconds, tenths of a picosecond or nanoseconds. The row shows the
+  reading taken, such as *0.097 ns (97 read as picoseconds)*, and the line below says why: the
+  file's text header, the text file beside it, or, when nothing states it, the reading that
+  gives a radar time window (check that one). Choose another reading in the list when the
+  time window or the depth reached looks wrong.
+- **Traces are placed by** offers **Positions in the file** when the trace headers hold
+  positions, and takes it: no coordinate file is needed. The **CRS** below is the one the
+  file's text header names, else the project's, for you to check.
+
+The file states no time zero: it is measured as the first arrival. Files that hold the channels
+of an array are described in [Array radar](array-radar.md#seg-y-from-array-radars).
 
 ## Velocity and dielectric constant
 
@@ -355,6 +381,7 @@ file and says why; it never guesses a layout.
 | pulseEKKO `.DT1` + `.HD` | The pair of files with the same name (choose either); 2-byte integer or 4-byte floating-point samples (the trace headers and the file's size decide); positions in metres, or the GPS fixes in the trace headers; time zero from the header; the combinations of an array as radargrams of their own | A missing partner file, a header without traces, points or time window, other sample sizes or a size the file does not fit, positions in other units |
 | ImpulseRadar `.iprb` + `.iprh` | The pair of files with the same name (choose either); one channel of an array as a radargram of its own; 16-bit samples; distance, antenna and time zero from the header | A missing partner file, a header without samples or time window, a data file whose size does not fit whole traces, other sample sizes |
 | IDS GeoRadar `.dt`, `.d00` | One channel of an array as a radargram of its own; 512 16-bit samples per trace; time window and distance from the file; a processed copy's start time as time zero | Files that are not in this layout, without a time window, with blocks among the traces that are not traces, fewer than two traces |
+| SEG-Y `.sgy`, `.segy` (with segyio) | A file that says it holds radar, or any SEG-Y file with **Method: GPR**; the sample interval read as the file states (picoseconds, tenths of a picosecond, nanoseconds); positions from the trace headers; one file per channel or every channel of a pass in one file | 3D volumes, a file without a sample interval, fewer than two traces |
 
 Good to know:
 
@@ -363,15 +390,16 @@ Good to know:
 - The first two samples of each GSSI scan are a scan counter and marks, not radar data. They
   lie before time zero.
 - Not read: GPS files beside GSSI files (`.DZG`), marks, GSSI files with several channels,
-  and other makers' formats (MALÅ `.rd3`/`.rd7`, 3D-Radar). Export these as SEG-Y to load
-  them as a [reflection section](reflection-sections.md).
+  and other makers' formats (MALÅ `.rd3`/`.rd7`, 3D-Radar `.3dra`). Export these as SEG-Y to
+  load them as [radargrams](#seg-y-radargrams).
 - No migration, no velocity analysis and no processing that changes data. The display
   options, the band-pass among them, change only the picture; the traces in the file stay as
   recorded.
 - One velocity per radargram.
 
 Tested: GSSI `.DZT` and Flex NX `.nx` (NX15 scans) for single radargrams; IDS GeoRadar
-Stream-X, ImpulseRadar and pulseEKKO arrays for [array radar](array-radar.md#which-instruments).
+Stream-X, ImpulseRadar and pulseEKKO arrays and SEG-Y exports of a MALÅ MIRA and a 3D-Radar
+array for [array radar](array-radar.md#which-instruments).
 Files of other instruments have not been tried.
 
 The readers were checked against 150 real GSSI files (16-bit, 100, 270 and 400 MHz) and four

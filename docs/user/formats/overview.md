@@ -10,12 +10,13 @@ Which methods Groundwork works with, which files it reads, and what it writes.
 | **IP** (induced polarization) | the IP values of the same files: chargeability, phase or polarizability models; measured IP readings; their misfit | section in the file's unit (mV/V, mrad, %); readings and misfit as pseudosections |
 | **Seismic refraction** | velocity models, from any program that writes one of the formats below | Vp section (m/s), with its ray coverage if the file has one |
 | **Seismic reflection** | processed sections (stack, migrated or depth section) as SEG-Y | the section in depth, in grey or any colour ramp |
-| **GPR** (ground-penetrating radar) | radargrams in GSSI, pulseEKKO, ImpulseRadar and IDS GeoRadar files, also the channels of array radars | the radargram in depth, hung from the ground line |
+| **GPR** (ground-penetrating radar) | radargrams in GSSI, pulseEKKO, ImpulseRadar and IDS GeoRadar files and as SEG-Y, also the channels of array radars | the radargram in depth, hung from the ground line |
 | **TEM** (transient electromagnetics) | inverted sounding models | resistivity columns on every profile nearby; filled between on request |
 | **VES** (vertical electrical soundings) | inverted sounding models | resistivity columns on every profile nearby; filled between on request |
 | any other method | a model or grid as a text table | a section of the value you name, with its unit |
 
-Radar in other makers' formats loads when exported as SEG-Y, as a reflection section.
+Radar in other makers' formats loads when exported as SEG-Y: as a radargram when the file says
+it holds radar, or when you choose **Method: GPR** ([SEG-Y radargram](#seg-y-radargram)).
 
 Everything is 2D: one section along one profile line. 3D models and 3D electrode layouts are refused with a message. Soundings are the exception: they are points on the map, imported once and shown on every profile near them ([Soundings](../howto/soundings.md)).
 
@@ -34,6 +35,7 @@ Everything is 2D: one section along one profile line. 3D models and 3D electrode
 | [pyGIMLi / BERT data](#pygimli-bert-data) | `*.data`, `*.ohm`, `*.dat` | ERT, IP | measured readings; with a response file, the misfit |
 | [R2 / ResIPy misfit](#r2-resipy-misfit) | `f001_err.dat` | ERT, IP | misfit, observed and calculated readings |
 | [SEG-Y](#seg-y) | `*.sgy`, `*.segy` | seismic reflection | processed section, with the trace positions when the file has them |
+| [SEG-Y radargram](#seg-y-radargram) | `*.sgy`, `*.segy` | GPR | radargram, or each channel of an array pass, with the trace positions from the headers |
 | [GSSI radar](#gssi-radar) | `*.DZT` | GPR | radargram, with the distances from the survey wheel |
 | [GSSI Flex NX radar](#gssi-flex-nx-radar) | `*.nx` | GPR | radargram, with the distances, the dielectric constant and time zero from the file |
 | [pulseEKKO radar](#pulseekko-radar) | `*.DT1` with `*.HD` | GPR | radargram, with the positions and time zero from the header |
@@ -41,7 +43,7 @@ Everything is 2D: one section along one profile line. 3D models and 3D electrode
 | [IDS GeoRadar array file](#ids-georadar-array-file) | `*.dt`, `*.d00` | GPR | one channel as a radargram, with the distances from the file |
 | [Any text table](#any-text-table) | `*.csv`, `*.txt`, `*.xyz`, … | any | model, with the columns you assign |
 
-The **Method** row in Add Data is preselected from the file (a velocity file proposes Seismic refraction, a SEG-Y file Seismic reflection, a radar file GPR). Choose **IP** to read a file's IP values in place of its resistivity ([IP values](#ip-values)). How the file is placed on its profile line is in [Add data](../howto/add-data.md#where-the-line-runs).
+The **Method** row in Add Data is preselected from the file (a velocity file proposes Seismic refraction, a SEG-Y file Seismic reflection or, when it says it holds radar, GPR, a radar file GPR). Choose **IP** to read a file's IP values in place of its resistivity ([IP values](#ip-values)). How the file is placed on its profile line is in [Add data](../howto/add-data.md#where-the-line-runs).
 
 ### IP values
 
@@ -142,6 +144,37 @@ A file with IP values gives two datasets on the same profile: its resistivity an
 
 How a section is added, hung in depth and drawn is in
 [Reflection sections](../howto/reflection-sections.md).
+
+### SEG-Y radargram
+
+- Radar exported as SEG-Y, read with segyio like a [SEG-Y](#seg-y) section. A file counts as
+  radar when its text header names radar (GPR, georadar, radar) or gives its sample interval
+  in picoseconds or nanoseconds, or when a text file of the same name beside it states the
+  sample interval or time window in ns or ps. **Method** then proposes GPR; choose **Seismic
+  reflection** to read it as a section, or **GPR** for a SEG-Y file that says nothing.
+- **Sample interval**: SEG-Y keeps it in microseconds, which no radar interval fits, so
+  exporters write picoseconds (Kontur), tenths of a picosecond (MultichannelGPR: 967 for
+  0.0967 ns) or nanoseconds. Groundwork takes the reading the file states, in its text header
+  or the text file beside it; when nothing states it, the reading that gives a radar time
+  window. Add Data shows the reading and why, and you can choose another.
+- Trace positions from the CDP, source or receiver X/Y of the trace headers, the first pair
+  that changes along the traces, with the coordinate scalar applied (a scalar of 2 to 9, which
+  the standard does not have, counts as a power of ten: −2 is centimetres). **Positions in the
+  file** places the traces by them, no coordinate file needed; Dataset info says which pair
+  was taken. Repeated positions are kept as they are. A pair whose Y is 0 throughout and whose
+  X runs from 0 is a distance along the line (**Distance in the file**).
+- CRS: the one the text header names (an EPSG code or a UTM zone); otherwise the **CRS** field
+  proposes the project's for you to check.
+- One file with every channel of a pass (Kontur Examiner: in-line = channel, cross-line = scan)
+  comes in as one radargram per channel, each read from that file by its traces; nothing is
+  split or copied. Channel files of a swath (`…_C1.sgy`, `…_C8.sgy`) are grouped by their
+  trace and sample counts, their sample interval and their names. See
+  [Array radar](../howto/array-radar.md#seg-y-from-array-radars).
+- Time zero: the file states none; each channel gets its own first arrival. The elevations
+  in the headers are shown in Dataset info, not used.
+- Not read: 3D volumes (binned grids), Seismic Unix `.su` files, vendor raw files (`.3dra`)
+  and their navigation (`.3drnav`). Tested with MultichannelGPR exports of a 16-channel MALÅ
+  MIRA and Kontur Examiner exports of a 20-channel 3D-Radar array.
 
 ### GSSI radar
 

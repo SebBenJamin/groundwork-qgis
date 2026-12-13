@@ -272,9 +272,9 @@ class DatasetInfoDialog(QDialog):
         info, path = None, self._path()
         if os.path.isfile(path):
             try:
-                from ..readers.radar_info import module_of
+                from ..readers.radar_info import module_of, radar_source
                 inspect = module_of(self.dataset.reader).inspect
-                info = inspect(path)
+                info = inspect(radar_source(path, self.dataset.reader_options or {}))
             except (OSError, ValueError):
                 info = None
         info = info or _stored_radar_info(self.dataset)
@@ -317,12 +317,14 @@ class DatasetInfoDialog(QDialog):
     def _measure(self, box, path: str, info) -> None:
         """The radargram's first arrival, measured in its file, for the choice beside time
         zero and the line that says where it differs from the file's value."""
+        from ..readers.radar_info import radar_source
         from .radar_box import NOT_CLEAR, NOT_READABLE, measured_first_arrival
         if not os.path.isfile(path):
             box.set_no_estimate()
             return
         reserved = (self.dataset.provenance or {}).get("reserved_samples")
-        found = measured_first_arrival(self.dataset.reader, path, reserved)
+        found = measured_first_arrival(
+            self.dataset.reader, radar_source(path, self.dataset.reader_options or {}), reserved)
         if found is None or not found[1]:
             box.set_no_estimate(NOT_READABLE if found is None else NOT_CLEAR)
         else:

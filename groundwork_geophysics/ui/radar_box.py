@@ -26,10 +26,10 @@ from qgis.PyQt.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QGridLayout
                                  QLabel, QRadioButton, QSizePolicy, QWidget)
 
 from ..core.dataset_info import radar_dielectric_text, radar_velocity_text
-from ..core.numbers import fmt_count
+from ..core.numbers import fmt_count, fmt_trim
 from ..core.trace_section import (BAD_DIELECTRIC, BAD_RADAR_VELOCITY, BEYOND_RECORD,
                                   C_M_PER_NS, NOT_A_TIME_ZERO)
-from ..readers.radar_info import RadarInfo
+from ..readers.radar_info import INTERVAL_UNITS, INTERVAL_WORDS, RadarInfo, radar_source
 from .trace_fields import (NO_CRS, NO_DATUM, NO_SPACING, CoordinateFile, line_edit, note,
                            number, positive, row, show, zero_combo)
 
@@ -79,6 +79,23 @@ GPS_TIP = ("The GPS positions the trace headers hold (longitude and latitude, WG
            "into the project's CRS; a trace without a fix lies between the fixes by trace "
            "number")
 GPS_NOTE = "The file holds GPS positions: choose {text} to place the traces by them."
+#: the same choice for the map positions a SEG-Y radargram's trace headers hold
+OWN_TEXT = "Positions in the file"
+OWN_TIP = ("The trace positions in the file's trace headers ({fields}), in the CRS below; "
+           "repeated positions are kept as they are")
+OWN_NOTE = "The file holds trace positions: choose {text} to place the traces by them."
+CRS_NAMED = "Named in the file's text header."
+CRS_ASKED = "The file names no CRS for its positions: the project's is proposed. Check it."
+#: the sample interval of a file that does not state its unit (SEG-Y): the reading chosen
+INTERVAL_TIP = ("The file's sample interval field is meant in microseconds, which no radar "
+                "interval fits; choose how its number is read")
+INTERVAL_ITEM = "{step} ns ({raw} read as {words})"
+INTERVAL_WHY = {
+    "text": "The file states {raw}; its text header says the unit is {words}.",
+    "side": "The file states {raw}; {source} beside it gives {stated}.",
+    "window": ("The file states {raw} and names no unit: read as {words}, the time window is "
+               "{window} ns. Check it."),
+    "chosen": "The file states {raw}; read as {words}, as you chose."}
 NO_VELOCITY = "Enter the velocity or the dielectric constant."
 NO_TIME_ZERO = "Enter time zero in ns."
 #: the length the file's own trace positions give: a distance wheel's, or the nominal steps
@@ -163,7 +180,8 @@ def difference_text(file_zero, arrival, velocity=None) -> str:
 
 def measured_first_arrival(reader: str, path, reserved: int | None = None):
     """(the first arrival in s, whether it is a clear one: ``measured_arrival``) of the radar
-    file ``path`` of the reader ``reader``, from the stride of traces the estimate takes
+    file ``path`` (a radar source: ``radar_info.radar_source``) of the reader ``reader``,
+    from the stride of traces the estimate takes
     (``sample_traces``: the whole file is not kept), its leading samples that are not data
     left out (``reserved``; None: as the file's header says). None when the file cannot be
     read."""
@@ -199,7 +217,9 @@ def own_time_zero(dataset, path: str, source: str) -> tuple[float | None, str]:
         return (value, "") if math.isfinite(value) else (None, NO_VALUE)
     if not os.path.isfile(path):
         return None, NOT_FOUND
-    found = measured_first_arrival(dataset.reader, path, p.get("reserved_samples"))
+    found = measured_first_arrival(dataset.reader,
+                                   radar_source(path, dataset.reader_options or {}),
+                                   p.get("reserved_samples"))
     if found is None:
         return None, UNREADABLE
     return (found[0], "") if found[1] else (None, UNCLEAR)
@@ -245,6 +265,7 @@ class RadarBox(QGroupBox):
         self._span = None                           # (file length, From, To) offered, m
         self._span_typed = False                    # From or To typed by the user
         self._crs_chosen: QgsCoordinateReferenceSystem | None = None
+        self._interval_chosen: str | None = None    # the reading of the interval the user chose
         self._several = self._array = False         # several files: a coordinate file beside each
         self._rule_problem = ""                     # why no coordinate file is found, "" if one is
         prj = QgsProject.instance().crs()
@@ -256,6 +277,13 @@ class RadarBox(QGroupBox):
     # -- building ----------------------------------------------------------------------------
     def _build(self) -> None:
         self.facts_label = note("radar_facts")
+        self.interval_combo = QComboBox()
+        self.interval_combo.setObjectName("interval_combo")
+        self.interval_combo.setToolTip(INTERVAL_TIP)
+        self.interval_combo.setAccessibleName("Sample interval")
+        self.interval_combo.activated.connect(self._interval_picked)
+        self.interval_note = note("interval_note")
+        self.crs_note = note("crs_note")
         self.velocity_edit = line_edit("velocity_edit", VELOCITY_TIP, self._velocity_typed)
         self.velocity_edit.setPlaceholderText("m/ns")
         self.dielectric_edit = line_edit("dielectric_edit", DIELECTRIC_TIP,
@@ -329,6 +357,8 @@ class RadarBox(QGroupBox):
         self.crs_widget.crsChanged.connect(self._crs_edited)
 
         rows = (("facts", "", self.facts_label),
+                ("interval", "Sample interval", row(self.interval_combo)),
+                ("interval_note", "", self.interval_note),
                 ("velocity", "Velocity (m/ns)",
                  row(self.velocity_edit, QLabel("Dielectric constant"), self.dielectric_edit)),
                 ("velocity_note", "", self.velocity_note),
@@ -354,7 +384,8 @@ class RadarBox(QGroupBox):
                 ("table_options", "", self.coords.options_box),
                 ("columns", "", self.coords.columns_row),
                 ("table_note", "", self.coords.note),
-                ("crs", "CRS", self.crs_widget))
+                ("crs", "CRS", self.crs_widget),
+                ("crs_note", "", self.crs_note))
         grid = QGridLayout(self)
         grid.setColumnStretch(1, 1)
         self._rows: dict[str, tuple[QLabel, QWidget]] = {}
@@ -366,7 +397,7 @@ class RadarBox(QGroupBox):
                 grid.addWidget(label, r, 0)
                 grid.addWidget(widget, r, 1)
             self._rows[name] = (label, widget)
-        chain = (self.velocity_edit, self.dielectric_edit, self.time_zero_edit,
+        chain = (self.interval_combo, self.velocity_edit, self.dielectric_edit, self.time_zero_edit,
                  self.time_zero_combo, self.all_channels_check, self.zero_combo,
                  self.datum_edit, self.smoothing_edit, self.offset_spin, self.by_file, self.by_spacing,
                  self.by_table, self.by_gps, self.from_edit, self.to_edit, self.fit_check, self.spacing_edit,
@@ -383,8 +414,20 @@ class RadarBox(QGroupBox):
 
     def _preset_crs(self) -> None:
         was, self._busy = self._busy, True
-        self.crs_widget.setCrs(self._crs_chosen or self._default_crs)
+        named = self._named_crs()
+        self.crs_widget.setCrs(self._crs_chosen or (
+            QgsCoordinateReferenceSystem(named) if named else self._default_crs))
         self._busy = was
+
+    def _named_crs(self) -> str:
+        """The CRS the file names for its own positions ("" when none)."""
+        return (self.info.positions_crs or "") if self.info is not None else ""
+
+    def _own_positions(self) -> bool:
+        """Whether the file's positions are map positions in a CRS of their own (a SEG-Y
+        radargram's trace headers), not WGS84 GPS fixes."""
+        return self.info is not None and self.info.positions_crs is not None and \
+            bool(self.info.positions.get("gps"))
 
     def set_info(self, info: RadarInfo, path: str | None = None) -> None:
         """Show what the header of ``path`` says. Another file starts afresh: its velocity
@@ -392,11 +435,20 @@ class RadarBox(QGroupBox):
         estimate comes later, ``set_estimate``), its height and CRS; the user's choices of
         where time zero lies and how the traces are placed stay. Silent."""
         new_file = self.info is None or str(path or "") != self.path
+        # the same file read with another sample interval: its times start afresh
+        rescaled = not new_file and self.info is not None and \
+            not math.isclose(self.info.step, info.step)
         self.info, self.path = info, str(path or "")
         self.coords.forget()
         self._busy = True
         try:
             self.facts_label.setText(self._facts())
+            self._fill_interval(new_file)
+            if rescaled:
+                self._first_arrival, self._arrival_missing = None, NOT_MEASURED
+                self._source_chosen = None
+                self._fill_time_zero(info.time_zero, FROM_FILE)
+                self._time_zero_from = "file" if info.time_zero is not None else None
             if new_file:
                 self._crs_chosen = None
                 self.datum_edit.clear()
@@ -424,18 +476,61 @@ class RadarBox(QGroupBox):
             self.by_file.setToolTip("" if wheel else NO_WHEEL_TIP)
             gps = bool(info.positions.get("gps"))
             self.by_gps.setEnabled(gps)
+            own = self._own_positions()
+            self.by_gps.setText(OWN_TEXT if own else GPS_TEXT)
+            self.by_gps.setToolTip(OWN_TIP.format(fields=info.positions_from) if own
+                                   else GPS_TIP)
             if not gps and self.by_gps.isChecked():
                 self.by_file.setChecked(True)
-            if not wheel and self.by_file.isChecked():
+            if own and not self._position_chosen:   # nothing to set up: the file says where
+                self.by_gps.setChecked(True)
+            elif not wheel and self.by_file.isChecked():
                 self.by_spacing.setChecked(True)
             elif wheel and not self._position_chosen:
                 self.by_file.setChecked(True)
+            self.by_file.setToolTip("" if wheel else (info.no_distance or NO_WHEEL_TIP))
             self._preset_crs()
             if self.coords.path_text():
                 self.coords.read_columns(keep=True)
         finally:
             self._busy = False
         self._sync()
+
+    def _fill_interval(self, new_file: bool) -> None:
+        """The readings of the sample interval of a file that does not state its unit, the
+        one used chosen; a new file forgets the reading the user chose for the last one."""
+        combo, interval = self.interval_combo, self.info.interval if self.info else None
+        if new_file:
+            self._interval_chosen = None
+        combo.clear()
+        if interval is None:
+            self.interval_note.setText("")
+            return
+        for unit, factor in INTERVAL_UNITS.items():
+            combo.addItem(INTERVAL_ITEM.format(step=fmt_trim(interval.raw * factor / NS, 5),
+                                               raw=fmt_trim(interval.raw, 3),
+                                               words=INTERVAL_WORDS[unit]), unit)
+        combo.setCurrentIndex(max(0, combo.findData(interval.unit)))
+        stated = "" if interval.stated is None else \
+            f"a sample interval of {fmt_trim(interval.stated / NS, 5)} ns"
+        self.interval_note.setText(INTERVAL_WHY[interval.why].format(
+            raw=fmt_trim(interval.raw, 3), words=INTERVAL_WORDS[interval.unit],
+            source=interval.source, stated=stated or "the time window",
+            window=fmt_trim(self.info.window / NS, 1)))
+
+    def interval_unit(self) -> str | None:
+        """The reading of the sample interval the user chose (None: the file's proposal)."""
+        return self._interval_chosen
+
+    def _interval_picked(self, index: int) -> None:
+        if self._busy:
+            return
+        unit = self.interval_combo.itemData(index)
+        if self.info is not None and self.info.interval is not None and \
+                unit == self.info.interval.unit:
+            return
+        self._interval_chosen = unit
+        self._edited()
 
     def set_estimate(self, time_zero: float, clear: bool = True) -> None:
         """The first arrival measured in the samples (s): kept for the choice beside the
@@ -774,10 +869,16 @@ class RadarBox(QGroupBox):
     def _placement_options(self) -> dict:
         position = self.position()
         o: dict = {"position": position}
+        if self.info is not None and self.info.interval is not None:
+            o["interval_unit"] = self.info.interval.unit    # the reading used, always kept
         if position == "spacing":
             spacing = positive(self.spacing_edit.text())
             if spacing is not None:
                 o["spacing"] = spacing
+        elif position == "gps" and self._own_positions():
+            crs = self.crs_widget.crs()
+            if crs.isValid():
+                o["crs"] = crs.authid() or "WKT:" + crs.toWkt()
         elif position == "table":
             o.update(self.coords.options())
             crs = self.crs_widget.crs()
@@ -807,6 +908,8 @@ class RadarBox(QGroupBox):
         position = self.position()
         if position == "spacing":
             return [] if positive(self.spacing_edit.text()) is not None else [NO_SPACING]
+        if position == "gps" and self._own_positions():
+            return [] if self.crs_widget.crs().isValid() else [NO_CRS]
         if position == "table" and self._several:       # each file's row says its own
             return self.coords.problems() + ([] if self.crs_widget.crs().isValid() else
                                              [NO_CRS])
@@ -1018,10 +1121,16 @@ class RadarBox(QGroupBox):
         position = self.position()
         no_wheel = self.info is not None and not self.by_file.isEnabled()
         gps_offered = self.info is not None and bool(self.info.positions.get("gps"))
+        own = self._own_positions()
+        offer = (OWN_NOTE.format(text=OWN_TEXT) if own else GPS_NOTE.format(text=GPS_TEXT)) \
+            if place and gps_offered and position != "gps" else ""
         self.position_note.setText(
-            NO_WHEEL if place and no_wheel else
-            GPS_NOTE.format(text=GPS_TEXT) if place and gps_offered and position != "gps"
-            else "")
+            offer if own else (self.info.no_distance or NO_WHEEL) if place and no_wheel
+            else offer)
+        own_crs = place and own and position == "gps"
+        self.crs_note.setText((CRS_NAMED if self._named_crs() and self._crs_chosen is None
+                               else CRS_ASKED if not self._named_crs() else "")
+                              if own_crs else "")
         self._sync_source()
         self.time_zero_note.setText(self._time_zero_line())
         fit = self._fit_shown()
@@ -1029,8 +1138,10 @@ class RadarBox(QGroupBox):
         span = self.span() if fit else None
         self.direction_note.setText(AGAINST_NOTE if span is not None and span[1] < span[0]
                                     else "")
+        interval = place and self.info is not None and self.info.interval is not None
         shown = {
             "facts": place and bool(self.facts_label.text()),     # Dataset Info has its own
+            "interval": interval, "interval_note": interval and bool(self.interval_note.text()),
             "velocity": True, "velocity_note": bool(self.velocity_note.text()),
             "time_zero": True, "time_zero_note": bool(self.time_zero_note.text()),
             "time_zero_all": self.vertical_only and self._channels > 1,
@@ -1048,7 +1159,8 @@ class RadarBox(QGroupBox):
             "table_options": place and position == "table",
             "columns": place and position == "table",
             "table_note": place and position == "table",
-            "crs": place and position == "table"}
+            "crs": place and position == "table" or own_crs,
+            "crs_note": own_crs and bool(self.crs_note.text())}
         for name, on in shown.items():
             label, widget = self._rows[name]
             label.setVisible(on and bool(label.text()))
