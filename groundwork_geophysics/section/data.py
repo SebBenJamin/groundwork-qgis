@@ -566,6 +566,9 @@ class SectionSnapshot:
     #: drawn on (only pieces that belong to one of its channels); ``pale_pieces`` says which
     #: of them are drawn paler
     interp_channels: dict = field(default_factory=dict)
+    #: piece id -> why it is not drawn in the panel: switched off in QGIS's Layers panel
+    #: (``interp_render.hidden_reasons``; the panel's snapshot only, current version only)
+    interp_hidden: dict = field(default_factory=dict)
     #: the channel the profile's group shows (None: no group, or separate layers)
     channel_shown: str | None = None
     #: where ``stations`` come from: "imported" (a station set), "readings", "spacing",
@@ -1196,6 +1199,14 @@ class SectionDataProvider:
         self.interp_compare_version_id: str | None = None
         #: returns the derived interpretation layers (name -> layer) whose styles are used
         self.interp_layers: Callable[[], dict] | None = None
+        #: profile id -> {piece id: why} of its pieces the panel leaves out as last drawn,
+        #: switched off in QGIS's Layers panel (``SectionSnapshot.interp_hidden``)
+        self._interp_hidden: dict[str, dict] = {}
+        #: called as (profile id) when what of a profile's interpretation is left out changed
+        self.on_interp_hidden: list[Callable[[str], None]] = []
+        #: told when only the Layers panel's ticks of the interpretation layers changed: the
+        #: section draws the interpretation again, nothing else follows
+        self.on_interp_shown: list[Callable[[], None]] = []
         #: note id -> NoteLook from the field-note layers (main thread); None: default look
         self.note_looks: Callable[[], dict] | None = None
         #: whether a layer is in the project (a fill's soundings); None: taken as there
@@ -1268,6 +1279,26 @@ class SectionDataProvider:
             return
         for callback in list(self.on_interp_change):
             callback()
+
+    def notify_interp_shown(self) -> None:
+        """An interpretation layer, a group above it or one of its legend entries was ticked
+        or unticked in QGIS's Layers panel: only the section draws the interpretation again
+        (``on_interp_shown``); a view state, nothing stored changes."""
+        self._epoch += 1
+        for callback in list(self.on_interp_shown):
+            callback()
+
+    def hidden_pieces(self, profile_id: str | None) -> dict:
+        """piece id -> why, of ``profile_id``'s pieces the section leaves out as last drawn
+        (switched off in QGIS's Layers panel)."""
+        return dict(self._interp_hidden.get(profile_id, {}))
+
+    def _note_hidden(self, profile_id: str, hidden: dict) -> None:
+        if self._interp_hidden.get(profile_id, {}) == hidden:
+            return
+        self._interp_hidden[profile_id] = hidden
+        for callback in list(self.on_interp_hidden):
+            callback(profile_id)
 
     def set_borehole_views(self, views: dict) -> None:
         """Only the boreholes' look changed (the viewer): patch the cached context and
@@ -3740,6 +3771,8 @@ class SectionDataProvider:
         panel = compare
         version = version or self.shown_interp_version()
         if version is None:
+            if panel:
+                self._note_hidden(profile_id, {})
             return
         from ..core.interp_cross import crossing_marks
         pieces = self.store.pieces(version, profile_id)
@@ -3762,15 +3795,29 @@ class SectionDataProvider:
                 v.id == compare_id for v in self.store.versions()):
             compare = self.store.pieces(compare_id, profile_id)
         if not pieces and not crossings and not compare:
+            if panel:
+                self._note_hidden(profile_id, {})
             return
         marked = {m.piece_id for _s, marks in crossings for m in marks}
         other_pieces = [p for ps in others.values() for p in ps if p.id in marked]
-        from .interp_render import piece_symbols, twin_features
+        from .interp_render import hidden_reasons, piece_symbols, twin_features
         features = {f.id: f for f in self.store.features(version)}
         if compare:
             features.update({f.id: f for f in self.store.features(compare_id)})
         layers = self.interp_layers() if self.interp_layers is not None else {}
         current_id = self.store.current_version().id
+        if panel:
+            # the panel leaves out what is switched off in QGIS's Layers panel: the layers
+            # hold the current version only, so a frozen one shows as it is
+            hidden = {}
+            if version == current_id and layers:
+                try:
+                    hidden = hidden_reasons(pieces + other_pieces, features, layers)
+                except Exception:               # never blocks the section: all drawn
+                    hidden = {}
+            snap.interp_hidden = hidden
+            own = {p.id for p in pieces}
+            self._note_hidden(profile_id, {k: v for k, v in hidden.items() if k in own})
         frozen = [f for f in features.values() if f.version_id != current_id]
         twins = twin_features(frozen, self.store.features(current_id)) if frozen else {}
         snap.interp_symbols = piece_symbols(pieces + other_pieces + compare, features, layers,

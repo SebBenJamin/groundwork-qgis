@@ -190,7 +190,8 @@ def click_details(dock, s: float, z: float) -> list[str]:
     store = dock.provider.store
     version = dock.provider.shown_interp_version()
     if version is not None:
-        pieces = store.pieces(version, dock._profile.id)
+        hidden = dock.provider.hidden_pieces(dock._profile.id)    # not drawn: not hit
+        pieces = [p for p in store.pieces(version, dock._profile.id) if p.id not in hidden]
         hit = pick_piece(pieces, s, z, 3 * per_px * dock.logicalDpiX() / 25.4,
                          3 * per_px_z * dock.logicalDpiX() / 25.4)
         if hit is not None:

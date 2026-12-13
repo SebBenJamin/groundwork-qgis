@@ -250,7 +250,7 @@ class InterpController(QObject):
         from ..core.interp_snap import SnapTargets
         if self._targets is not None and self._targets[0] == exclude:
             return self._targets[1]
-        verts = [v for p in self.current_pieces() if p.id != exclude for v in p.vertices]
+        verts = [v for p in self.shown_pieces() if p.id != exclude for v in p.vertices]
         bounds = []
         try:
             ctx = self.dock.provider.drawn_context(self.dock.current_profile_id())
@@ -334,6 +334,12 @@ class InterpController(QObject):
         if not store.has_interpretation():
             return []
         return store.pieces(store.current_version().id, self.dock.current_profile_id())
+
+    def shown_pieces(self) -> list:
+        """``current_pieces`` without those switched off in QGIS's Layers panel: what the
+        section draws, and all that can be picked or snapped to."""
+        hidden = self.dock.provider.hidden_pieces(self.dock.current_profile_id())
+        return [p for p in self.current_pieces() if p.id not in hidden]
 
     def start(self, kind: str) -> None:
         self._targets = None
@@ -485,6 +491,8 @@ class InterpController(QObject):
             return
         if states is not None:
             self.undo.push("Add piece", (None, None, states[0]), (edited, piece, states[1]))
+            from .interp_visibility import say_if_hidden
+            say_if_hidden(self, piece, edited)
 
     def changed(self, _version_id: str | None = None, pieces=None, features=(),
                 written: bool = False) -> None:

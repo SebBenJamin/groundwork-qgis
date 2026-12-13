@@ -203,6 +203,14 @@ style, so restyle a layer in **Layer Properties → Symbology** and the section 
 In the [3D view](3d-view.md#stations-and-the-interpretation-in-3d) the pieces take the same
 colours and outlines.
 
+To hide pieces without deleting them, untick their layer, the **Interpretation** group or a
+single legend entry (one feature) in QGIS's **Layers** panel: the section leaves them out at
+once, as the map does, and they can no longer be clicked, selected or snapped to. The line
+under the section counts them, e.g. *3 interpretation pieces hidden by layer visibility*. Tick
+them again to bring them back; nothing is deleted. A piece you draw while its layer or legend
+entry is unticked is saved, and the panel says *Saved, but hidden: …* with what to tick. A
+frozen version you look at or compare with is not affected.
+
 ### Your own fields
 
 Open the attribute table of **Interpretation features (attributes)** and add a field, for

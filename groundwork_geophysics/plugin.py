@@ -36,6 +36,13 @@ def _own_styled_layers(store, project) -> list:
     return [*interp_layers(store, project).values(),
             *field_note_layers(store, project).values()]
 
+
+def _drawn_interp_layers(store, project) -> list:
+    """The interpretation layers whose ticks in the Layers panel the section follows."""
+    from .section.interp_render import LAYER_BY_KIND
+    layers = interp_layers(store, project)
+    return [layers[name] for name in LAYER_BY_KIND.values() if name in layers]
+
 MENU_TITLE = NAME
 _ICON_DIR = Path(__file__).parent / "icons"
 
@@ -351,7 +358,10 @@ class WorkbenchPlugin:
             self.provider.layer_exists = lambda layer_id: project.mapLayer(layer_id) is not None
             self.provider.interp_layers = lambda: interp_layers(store, project)
             self.style_watch = StyleWatch(project, partial(_own_styled_layers, store, project),
-                                          self.provider.notify_redraw)
+                                          self.provider.notify_redraw,
+                                          on_shown=self.provider.notify_interp_shown,
+                                          shown_layers=partial(_drawn_interp_layers, store,
+                                                               project))
             self.provider.near_miss = read_settings(project).near_miss
             self.provider.on_context_error = self._log_context_error
             self.provider.on_data_change.append(self._schedule_derived)

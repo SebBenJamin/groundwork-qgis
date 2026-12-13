@@ -293,7 +293,7 @@ class EditTool(QgsPlotTool):
         from qgis.PyQt.QtWidgets import QMenu
 
         from .interp_edit import pick_piece
-        hit = pick_piece(self.ctl.current_pieces(), *xy, *self._tolerance(event.pos()))
+        hit = pick_piece(self.ctl.shown_pieces(), *xy, *self._tolerance(event.pos()))
         if hit is None:
             return
         self.select(hit.piece)
@@ -330,7 +330,7 @@ class EditTool(QgsPlotTool):
         if xy is None:
             return
         event.accept()
-        pieces = self.ctl.current_pieces()
+        pieces = self.ctl.shown_pieces()        # a piece switched off is never picked
         if self.selected is not None:
             pieces = [p for p in pieces if p.id == self.selected.id] + \
                      [p for p in pieces if p.id != self.selected.id]
