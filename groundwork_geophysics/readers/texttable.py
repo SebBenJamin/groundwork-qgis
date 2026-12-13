@@ -11,6 +11,7 @@ is a comma). With an explicit delimiter a comma is a decimal point only when
 """
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -206,6 +207,44 @@ def read_numbers(path, options: TableOptions = TableOptions()) -> NumericTable |
         return None                                     # named columns with no cells
     names = [n or f"column {i}" for i, n in enumerate(names + [""] * (width - len(names)), 1)]
     return NumericTable(names, values, decimal)
+
+
+#: what ``is_text_table`` looks at: the start of the file
+_SNIFF_BYTES = 256 * 1024
+_NUMBER_SEPARATORS = re.compile(r"[\s,;]+")
+
+
+def is_text_table(path) -> bool:
+    """Whether ``path`` can be a text table of numbers, by its content (never its name): text
+    (no NUL byte, hardly any control characters) with at least two lines that hold two or
+    more numbers each, however they are separated (blanks, tabs, commas, semicolons; a
+    decimal comma splits a number in two, which still counts). A picture, a binary file or
+    prose is not; every table a section can be read from is (its rows hold a distance, a
+    height and a value)."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(_SNIFF_BYTES)
+    except OSError:
+        return False
+    if not raw or b"\x00" in raw:
+        return False
+    text = decode_bytes(raw)
+    control = sum(1 for c in text if (ord(c) < 32 and c not in "\t\n\r\f\v\x1a")
+                  or 127 <= ord(c) < 160)
+    if control * 100 > len(text):              # binary bytes read as Latin-1
+        return False
+    rows = 0
+    for line in text.splitlines():
+        numbers = 0
+        for token in _NUMBER_SEPARATORS.split(line.strip()):
+            if token and np.isfinite(_number(token, False)):
+                numbers += 1
+                if numbers >= 2:
+                    rows += 1
+                    break
+        if rows >= 2:
+            return True
+    return False
 
 
 def _content_lines(text: str, skip: int) -> list[tuple[int, str]]:

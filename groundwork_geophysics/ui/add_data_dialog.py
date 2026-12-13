@@ -47,7 +47,8 @@ from ..readers.errors import plain_error
 from ..readers.sounding_base import detect_soundings
 from ..core.coarsen import proposed_block
 from ..readers.text_columns import grid_of_file, map_points
-from ..readers.texttable import TableOptions, TextTable, guess_options, read_table
+from ..readers.texttable import (TableOptions, TextTable, guess_options, is_text_table,
+                                 read_table)
 from ..section.data import HANG_KEYS
 from ..section.placement_resolve import NO_STATIONS_NOTE, ProfileLayout, resolve
 from ..section.topography import station_line
@@ -70,6 +71,13 @@ CHOOSE_OTHER = "Choose another file, or another format above."
 SOUNDINGS_HINT = ("This file holds soundings. Import it under Groundwork › Context Layers… › "
                   "Soundings › Import Soundings…")
 MISSING_FILE = "Check the path, or choose another file."
+#: a file no reader takes that is no text table of numbers either (a picture, a binary file):
+#: said instead of asking for its columns, and Add stays greyed out
+NOT_READ = "“{name}” is not a format Groundwork reads: choose another file, or another format above."
+#: a file of a format Groundwork reads, with Text table chosen for it
+NOT_A_TABLE = "“{name}” is not a text table: choose its format above."
+#: the same, short, in the Status column of several files
+NOT_READ_SHORT = "Not a format Groundwork reads"
 Z_ITEMS = [("Choose…", None)] + list(VERTICAL_KINDS)
 FILE_FILTER = ("Model and data files (*.dat *.txt *.csv *.xyz *.vtk *.inv *.z2d *.data *.ohm "
                "*.sgy *.segy *.dzt *.nx *.dt1 *.hd *.iprb *.iprh *.dt *.d00);;All files (*)")
@@ -1085,6 +1093,19 @@ class AddDataDialog(QDialog):
             self._set_addable(False, hint)
             self.summary_label.setText(hint)
             return
+        if table and self._path() and Path(self._path()).is_file() and \
+                not self._text_table(self._path()):
+            # said first, instead of asking for the columns of a picture or a binary file
+            for w in (self.table_options, self.columns_group, self._preview_group,
+                      self.placement):
+                w.setVisible(False)
+            self._sync_coarse(False)
+            name = Path(self._path()).name
+            text = (NOT_A_TABLE if readers.detect(self._path()) else NOT_READ).format(name=name)
+            self._set_addable(False, text)
+            self.summary_label.set_kind(ERROR)
+            self.summary_label.setText(text)
+            return
         if table and self._path():
             tab = self._preview()
             self.preview_table.show(tab, self.columns_group.roles_for(tab.n_columns),
@@ -1161,6 +1182,18 @@ class AddDataDialog(QDialog):
             self._show_trace_placement(result)
         else:
             self._show_placement(result, z_kind)
+
+    def _text_table(self, path: str) -> bool:
+        """Whether ``path`` can be a text table by its content (``is_text_table``), asked
+        once per file and change."""
+        try:
+            key = (path, Path(path).stat().st_mtime)
+        except OSError:
+            return True                             # not found: the reading says so
+        cache = self.__dict__.setdefault("_text_tables", {})
+        if key not in cache:
+            cache[key] = is_text_table(path)
+        return cache[key]
 
     # -- SEG-Y -------------------------------------------------------------------------------
     def _set_addable(self, ok: bool, why: str = "") -> None:
@@ -1746,6 +1779,8 @@ class AddDataDialog(QDialog):
             if target is None and path in self.files_box.places() and not self._on_map():
                 return MAKE_PROFILE_FIRST           # no coordinates: no line to make one from
             return "" if target is not None else "Choose a profile"
+        if self._is_table() and not self._text_table(path):
+            return NOT_READ_SHORT
         if not columns_ok:
             return "Assign the columns first (above)"
         if names is not None and path != self._path():

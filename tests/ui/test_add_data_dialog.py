@@ -866,3 +866,37 @@ def test_the_depth_reached_rounds_half_up(qgis_app):
     assert depth_reached(12.5) == "13"              # from 10 m: whole metres
     assert depth_reached(6744.5) == "6 745"
     assert depth_reached(25.45, whole_from=None) == "25.5"   # radar: always one decimal
+
+
+@pytest.mark.parametrize("content", [
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + bytes(range(256)) * 4,    # a picture
+    bytes((i * 37) % 256 for i in range(4000)),                         # binary junk
+    "This is not a model.\nJust a few words of prose,\nand nothing to read.\n".encode(),
+])
+def test_a_file_no_reader_takes_is_said_first(qgis_app, make_dialog, project_store, tmp_path,
+                                              content):
+    from groundwork_geophysics.ui.add_data_dialog import NOT_READ
+    st, prj = project_store
+    path = tmp_path / "picture.dat"
+    path.write_bytes(content)
+    dlg = make_dialog(st, project=prj)
+    dlg.set_file(path)
+    qgis_app.processEvents()
+    assert dlg.summary_label.text() == NOT_READ.format(name="picture.dat")
+    assert not dlg.add_button.isEnabled() and dlg.add_button.toolTip() == \
+        NOT_READ.format(name="picture.dat")
+    assert dlg.columns_group.isHidden() and dlg._preview_group.isHidden()
+
+
+def test_a_text_table_is_still_offered_for_its_columns(qgis_app, make_dialog, project_store,
+                                                       tmp_path):
+    from groundwork_geophysics.ui.add_data_dialog import NOT_READ
+    st, prj = project_store
+    path = tmp_path / "odd.dat"
+    path.write_text("x;z;rho\n1,5;99,5;120,3\n2,5;99,0;130,1\n3,5;98,5;140,0\n",
+                    encoding="cp1252")
+    dlg = make_dialog(st, project=prj)
+    dlg.set_file(path)
+    qgis_app.processEvents()
+    assert not dlg.columns_group.isHidden()
+    assert NOT_READ.format(name="odd.dat") != dlg.summary_label.text()
