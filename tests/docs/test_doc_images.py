@@ -240,7 +240,8 @@ ARRAY_PAGE = REPO / "docs" / "user" / "howto" / "array-radar.md"
 ARRAY_CREDIT = "Data: Santoro et al. 2026, Archaeological"
 #: picture -> its page: the Time Slices dialog is on the radar page its Help button opens
 ARRAY_PICTURES = {"array-section.jpg": ARRAY_PAGE, "array-add-data.png": ARRAY_PAGE,
-                  "array-map.jpg": ARRAY_PAGE, "array-channels.jpg": ARRAY_PAGE,
+                  "array-map.jpg": ARRAY_PAGE, "array-linked.jpg": ARRAY_PAGE,
+                  "array-channels.jpg": ARRAY_PAGE,
                   "array-dataset-info.png": ARRAY_PAGE, "array-apply.png": ARRAY_PAGE,
                   "array-time-slices.png": GPR_PAGE}
 

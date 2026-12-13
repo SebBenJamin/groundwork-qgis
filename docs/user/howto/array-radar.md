@@ -41,6 +41,11 @@ profiles from the coordinate files*.
 *Data: Santoro et al. 2026, Archaeological Prospection, <https://doi.org/10.1002/arp.70066>;
 Zenodo record 20817026, CC BY 4.0.*
 
+In the picture, channel 3 of each swath has a time zero of 12.83 ns, the others 3.69 to
+4.04 ns. This is no fault: that antenna records about 9 ns later, the direct wave and the
+reflections alike, and the survey software shifts it by the same amount. This is why each
+channel gets its own time zero.
+
 1. Type the **Velocity** once: it is used for every file. Groundwork assumes none.
 2. Under **Traces are placed by**, choose **A coordinate file** or **Positions in the file
    (GPS)** when the files have positions ([below](#with-coordinate-files)).
@@ -176,17 +181,23 @@ line in QGIS's selection colour along the channel's own positions. The marker th
 mouse over the section lies on that line. Both follow each step to another channel. They are
 only drawn on the map: they are not a layer and are not saved.
 
-![A time slice in grey over the orthophoto of the Palestra Grande, the track of the channel shown as a yellow line across it and the red marker of the mouse position on it](../../images/howto/array-map.jpg)
+![Above, the map turned along swath LA0030: a time slice in grey over the orthophoto, the track of channel 4 as a yellow line and a red marker where it crosses a long dark line. Below, the section panel with the radargram of channel 4: a red guide line at 39.5 m through a hyperbola, and the readout of that point](../../images/howto/array-linked.jpg)
 
-*Time slice 10–16 ns over the orthophoto, the shown channel's track and the marker.
-Data: Santoro et al. 2026, Archaeological Prospection, <https://doi.org/10.1002/arp.70066>;
-Zenodo record 20817026, CC BY 4.0.*
+*The radargram of channel 4 below, its track on the map above (turned along the swath), and
+the marker where the guide line stands. Data: Santoro et al. 2026, Archaeological Prospection,
+<https://doi.org/10.1002/arp.70066>; Zenodo record 20817026, CC BY 4.0.*
 
 The other way round: switch on **Pick Profile on Map** (the button next to the **Profile**
 list) and click an anomaly on the map. The swath opens with the channel that ran nearest to
 the click; on the swath already open only the channel changes and the view stays. The click
 must be within ten pixels of a channel's way, so zoom in where swaths lie close. **Esc** ends
 picking.
+
+![A time slice in grey over the orthophoto of the Palestra Grande, the track of the channel shown as a yellow line across it and the red marker of the mouse position on it](../../images/howto/array-map.jpg)
+
+*Time slice 10–16 ns over the orthophoto, the shown channel's track and the marker.
+Data: Santoro et al. 2026, Archaeological Prospection, <https://doi.org/10.1002/arp.70066>;
+Zenodo record 20817026, CC BY 4.0.*
 
 When you move a profile's line, channels placed by their own coordinates stay where they were
 recorded, and their distance beside the new line is measured again.
