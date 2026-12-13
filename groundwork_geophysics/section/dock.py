@@ -701,6 +701,9 @@ class SectionDock(QDockWidget):
         self.hidden_note.setText("" if not n else HIDDEN_NOTE_ONE if n == 1
                                  else HIDDEN_NOTE.format(n=QLocale().toString(n)))
         self.hidden_note.setVisible(bool(n))
+        # the tooltip names what is switched off, as the Layers panel names it
+        why = [f"{w[:1].upper()}{w[1:]}." for w in sorted(set(hidden.values()))]
+        self.hidden_note.setToolTip("\n".join([HIDDEN_TIP] + why) if why else HIDDEN_TIP)
         interp = getattr(self, "interp", None)
         if interp is None:
             return
