@@ -30,6 +30,7 @@ from ..core.numbers import fmt_count, fmt_trim
 from ..core.trace_section import (BAD_DIELECTRIC, BAD_RADAR_VELOCITY, BEYOND_RECORD,
                                   C_M_PER_NS, NOT_A_TIME_ZERO)
 from ..readers.radar_info import INTERVAL_UNITS, INTERVAL_WORDS, RadarInfo, radar_source
+from .notes import WARNING, NoteLabel
 from .trace_fields import (NO_CRS, NO_DATUM, NO_SPACING, CoordinateFile, line_edit, note,
                            number, positive, row, show, zero_combo)
 
@@ -90,13 +91,15 @@ CRS_ASKED = "The file names no CRS for its positions: the project's is proposed.
 INTERVAL_TIP = ("The file's sample interval field is meant in microseconds, which no radar "
                 "interval fits; choose how its number is read")
 INTERVAL_ITEM = "{step} ns ({raw} read as {words})"
+#: decimals of a sample interval in ns wherever it is shown (trailing zeros dropped): 0.0967
+INTERVAL_DECIMALS = 5
 INTERVAL_WHY = {
     "text": "The file states {raw}; its text header says the unit is {words}.",
     "side": "The file states {raw}; {source} beside it gives {stated}.",
     "window": ("The file states {raw} and names no unit: read as {words}, the time window is "
                "{window} ns. Check it."),
     "chosen": "The file states {raw}; read as {words}, as you chose."}
-NO_VELOCITY = "Enter the velocity or the dielectric constant."
+NO_VELOCITY = "Type a velocity or a dielectric constant."
 NO_TIME_ZERO = "Enter time zero in ns."
 #: the length the file's own trace positions give: a distance wheel's, or the nominal steps
 #: of a header (an array's files have no wheel)
@@ -144,6 +147,21 @@ TIME_ZERO_TIP = "Samples before time zero are above the ground and are not drawn
 ZEROS = ("ground", "datum")
 #: metres: lengths closer than this are the same
 SAME = 0.005
+
+
+#: what is missing or wrong -> the note row under its field that says so (as a warning)
+MISSING_ROWS = {NO_VELOCITY: "velocity_note", BAD_DIELECTRIC: "velocity_note",
+                BAD_RADAR_VELOCITY: "velocity_note", NO_TIME_ZERO: "time_zero_note",
+                NOT_A_TIME_ZERO: "time_zero_note", BEYOND_RECORD: "time_zero_note",
+                NO_DATUM: "datum_note", NO_SPACING: "spacing_note", NO_CRS: "crs_note"}
+
+
+def _note_label(name: str) -> NoteLabel:
+    """A note row under a field: its own note, or as a warning what the field still needs."""
+    label = NoteLabel(kind=None)
+    label.setObjectName(name)
+    label.setWordWrap(True)
+    return label
 
 
 def _velocity_text(v_m_s: float) -> str:
@@ -283,12 +301,14 @@ class RadarBox(QGroupBox):
         self.interval_combo.setAccessibleName("Sample interval")
         self.interval_combo.activated.connect(self._interval_picked)
         self.interval_note = note("interval_note")
-        self.crs_note = note("crs_note")
+        self.crs_note = _note_label("crs_note")
         self.velocity_edit = line_edit("velocity_edit", VELOCITY_TIP, self._velocity_typed)
         self.velocity_edit.setPlaceholderText("m/ns")
         self.dielectric_edit = line_edit("dielectric_edit", DIELECTRIC_TIP,
                                          self._dielectric_typed)
-        self.velocity_note = note("velocity_note")
+        self.velocity_note = _note_label("velocity_note")
+        self.spacing_note = _note_label("spacing_note")
+        self.datum_note = _note_label("datum_note")
         self.time_zero_edit = line_edit("time_zero_edit", TIME_ZERO_TIP, self._time_zero_typed)
         self.time_zero_edit.setPlaceholderText("ns")
         self.time_zero_combo = QComboBox()
@@ -300,7 +320,7 @@ class RadarBox(QGroupBox):
         self.time_zero_combo.activated.connect(self._source_picked)
         self.source_label = QLabel(SOURCE_LABEL)
         self.source_label.setBuddy(self.time_zero_combo)
-        self.time_zero_note = note("time_zero_note")
+        self.time_zero_note = _note_label("time_zero_note")
         self.all_channels_check = QCheckBox()
         self.all_channels_check.setObjectName("all_channels_check")
         self.all_channels_check.toggled.connect(lambda _on: self._edited())
@@ -368,6 +388,7 @@ class RadarBox(QGroupBox):
                 ("time_zero_note", "", self.time_zero_note),
                 ("zero", "Time zero is", row(self.zero_combo)),
                 ("datum", "Height of time zero (m)", row(self.datum_edit)),
+                ("datum_note", "", self.datum_note),
                 ("smoothing", "Smooth the ground over (m)", row(self.smoothing_edit)),
                 ("offset", "Beside the line (m)", row(self.offset_spin, self.offset_note)),
                 ("position", "Traces are placed by",
@@ -378,6 +399,7 @@ class RadarBox(QGroupBox):
                 ("length", "", self.length_label),
                 ("fit", "", self.fit_check),
                 ("spacing", "Trace spacing (m)", row(self.spacing_edit)),
+                ("spacing_note", "", self.spacing_note),
                 ("table_file", "Coordinate file", self.coords.file),
                 ("rule", "Each file's coordinate file", self.rule_edit),
                 ("rule_note", "", self.rule_note),
@@ -507,12 +529,13 @@ class RadarBox(QGroupBox):
             self.interval_note.setText("")
             return
         for unit, factor in INTERVAL_UNITS.items():
-            combo.addItem(INTERVAL_ITEM.format(step=fmt_trim(interval.raw * factor / NS, 5),
+            combo.addItem(INTERVAL_ITEM.format(step=fmt_trim(interval.raw * factor / NS,
+                                                             INTERVAL_DECIMALS),
                                                raw=fmt_trim(interval.raw, 3),
                                                words=INTERVAL_WORDS[unit]), unit)
         combo.setCurrentIndex(max(0, combo.findData(interval.unit)))
         stated = "" if interval.stated is None else \
-            f"a sample interval of {fmt_trim(interval.stated / NS, 5)} ns"
+            f"a sample interval of {fmt_trim(interval.stated / NS, INTERVAL_DECIMALS)} ns"
         self.interval_note.setText(INTERVAL_WHY[interval.why].format(
             raw=fmt_trim(interval.raw, 3), words=INTERVAL_WORDS[interval.unit],
             source=interval.source, stated=stated or "the time window",
@@ -1139,6 +1162,7 @@ class RadarBox(QGroupBox):
         self.direction_note.setText(AGAINST_NOTE if span is not None and span[1] < span[0]
                                     else "")
         interval = place and self.info is not None and self.info.interval is not None
+        self._say_missing()
         shown = {
             "facts": place and bool(self.facts_label.text()),     # Dataset Info has its own
             "interval": interval, "interval_note": interval and bool(self.interval_note.text()),
@@ -1146,12 +1170,14 @@ class RadarBox(QGroupBox):
             "time_zero": True, "time_zero_note": bool(self.time_zero_note.text()),
             "time_zero_all": self.vertical_only and self._channels > 1,
             "zero": True, "datum": self.zero() != "ground",
+            "datum_note": self.zero() != "ground" and bool(self.datum_note.text()),
             "smoothing": self.zero() == "ground", "offset": not self._array,
             "position": place, "position_note": bool(self.position_note.text()),
             "span": fit, "length": fit and bool(self.length_label.text()),
             "direction": fit and bool(self.direction_note.text()),
             "fit": fit,
             "spacing": place and position == "spacing",
+            "spacing_note": place and position == "spacing" and bool(self.spacing_note.text()),
             "table_file": place and position == "table" and not self._several,
             "rule": place and position == "table" and self._several,
             "rule_note": place and position == "table" and self._several
@@ -1160,7 +1186,8 @@ class RadarBox(QGroupBox):
             "columns": place and position == "table",
             "table_note": place and position == "table",
             "crs": place and position == "table" or own_crs,
-            "crs_note": own_crs and bool(self.crs_note.text())}
+            "crs_note": (place and position == "table" or own_crs)
+            and bool(self.crs_note.text())}
         for name, on in shown.items():
             label, widget = self._rows[name]
             label.setVisible(on and bool(label.text()))
@@ -1168,7 +1195,28 @@ class RadarBox(QGroupBox):
         for w in (self.by_file, self.by_spacing, self.by_table):
             w.setVisible(place)
         self.by_gps.setVisible(place and gps_offered)
-        self.coords.note.setText(self.coords.note_text(
-            self.info.n_traces if self.info is not None else None)
-            if shown["table_note"] else "")
+        text = self.coords.note_text(self.info.n_traces if self.info is not None else None) \
+            if shown["table_note"] else ""
+        # what the coordinate file still needs (several files: the rule's note says it)
+        wanted = self.coords.problems() if shown["table_note"] and not text and not (
+            self._several and not self.coords.path_text()) else []
+        self.coords.note.setText(text or (wanted[0] if wanted else ""))
+        self.coords.note.set_kind(WARNING if wanted and not text else None)
         self.coords.note.setVisible(bool(self.coords.note.text()))
+
+    def _say_missing(self) -> None:
+        """Under each field that is still missing or wrong, what to enter, as a warning
+        (``MISSING_ROWS``); a field that is fine again shows its own note, or none."""
+        missing: dict[str, str] = {}
+        for text in self.problems():
+            missing.setdefault(MISSING_ROWS.get(text, ""), text)
+        for name in ("velocity_note", "time_zero_note", "datum_note", "spacing_note",
+                     "crs_note"):
+            label = getattr(self, name)
+            if name in missing:
+                label.setText(missing[name])
+                label.set_kind(WARNING)
+            elif label.kind() == WARNING:
+                label.set_kind(None)
+                if label.text() in MISSING_ROWS:    # not a note given since (a "why")
+                    label.setText("")

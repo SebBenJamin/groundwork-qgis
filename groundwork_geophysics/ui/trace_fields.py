@@ -19,6 +19,7 @@ from qgis.PyQt.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QWidg
 
 from ..core.numbers import fmt_count, fmt_trim, parse
 from ..readers.texttable import TableOptions, guess_options, read_table, select_rows
+from .notes import NoteLabel
 from .table_widgets import TableOptionsBox
 
 ZERO_ITEMS = (("On the ground line", "ground"), ("At a fixed height", "datum"),
@@ -207,7 +208,10 @@ class CoordinateFile(QObject):
         self.options_box.changed.connect(self._layout_changed)
         self.number_combo, self.easting_combo, self.northing_combo = (
             self._combo(n) for n in ("number_combo", "easting_combo", "northing_combo"))
-        self.note = note("table_note")
+        # a note, or as a warning what the coordinate file still needs (``NoteLabel.set_kind``)
+        self.note = NoteLabel(kind=None)
+        self.note.setObjectName("table_note")
+        self.note.setWordWrap(True)
         self.columns_row = row(QLabel("Trace or CDP number"), self.number_combo, QLabel("Easting"),
                                self.easting_combo, QLabel("Northing"), self.northing_combo)
 
