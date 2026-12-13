@@ -121,6 +121,10 @@ def test_an_unticked_layer_leaves_its_pieces_out(vis, qgis_app, monkeypatch):
     assert _painted(dock, monkeypatch) == [poly.id]
     assert dock.hidden_note.isVisible()
     assert dock.hidden_note.text() == "1 interpretation piece hidden by layer visibility"
+    # named as the Layers panel names it, without the "(3D)" of the layers with heights
+    assert "The layer 'Interpretation lines' is switched off in the Layers panel." in \
+        dock.hidden_note.toolTip()
+    assert "(3D)" not in dock.hidden_note.toolTip()
     assert [p.id for p in store.pieces(line.version_id)].count(line.id) == 1   # kept
 
 
@@ -146,7 +150,7 @@ def test_an_unticked_symbol_leaves_only_its_pieces_out_without_an_outline(
     painted = _painted(dock, monkeypatch)
     assert painted == [line.id]                 # no thin black fallback outline for A
     assert dock.provider.hidden_pieces(dock.current_profile_id()) == {
-        poly.id: "the symbol 'A · clay' of the layer 'Interpretation polygons (3D)' is "
+        poly.id: "the symbol 'A · clay' of the layer 'Interpretation polygons' is "
                  "switched off in the Layers panel"}
 
 
@@ -206,7 +210,7 @@ def test_a_piece_drawn_while_its_layer_is_off_is_saved_and_said(vis, qgis_app, m
     before = len(store.pieces(store.current_version().id))
     c._finished("line", [(5.0, 99.0), (15.0, 97.0)])
     assert len(store.pieces(store.current_version().id)) == before + 1
-    assert dock.readout.text() == ("Saved, but hidden: the layer 'Interpretation lines (3D)' "
+    assert dock.readout.text() == ("Saved, but hidden: the layer 'Interpretation lines' "
                                    "is switched off in the Layers panel.")
     assert not _node(LINES).itemVisibilityChecked()     # nothing switched on by itself
     _drawn(qgis_app, dock)
@@ -227,7 +231,7 @@ def test_a_piece_of_an_unticked_symbol_is_said_with_the_symbol(vis, qgis_app):
                                                        name="C", author=f.author)
     c._finished("line", [(5.0, 99.0), (15.0, 97.0)])
     assert dock.readout.text() == ("Saved, but hidden: the symbol 'Gravel' of the layer "
-                                   "'Interpretation lines (3D)' is switched off in the Layers "
+                                   "'Interpretation lines' is switched off in the Layers "
                                    "panel.")
 
 

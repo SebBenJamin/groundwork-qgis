@@ -79,7 +79,7 @@ def test_a_dzt_on_an_existing_profile_is_a_radargram(
     assert box.options()["time_zero"] == pytest.approx(10 * NS)
     assert box.time_zero_note.text() == ("estimated from the first arrival (first break "
                                          "of the direct wave)")
-    assert "Enter the velocity or the dielectric constant." in dlg.missing_label.text()
+    assert "Type a velocity or a dielectric constant." in dlg.missing_label.text()
     _type(box.velocity_edit, "0,1")
     box.set_zero("ground")
     dlg.method_combo.setCurrentIndex(dlg.method_combo.findData("refl"))   # never a model
@@ -383,8 +383,8 @@ def test_several_radar_files_each_take_their_own_time_zero(
     _type(dlg.radar_box.velocity_edit, "0,1")
     dlg.radar_box.set_zero("ground")
     assert [box.status(i) for i in range(2)] == [READY, READY]
-    assert [box.time_zero_text(i) for i in range(2)] == ["10 ns (first arrival)",
-                                                          "20 ns (first arrival)"]
+    assert [box.time_zero_text(i) for i in range(2)] == ["10.00 ns (first arrival)",
+                                                          "20.00 ns (first arrival)"]
     assert not box.table.isColumnHidden(box.TIME_ZERO)
     dlg.accept()
     assert dlg.result() == 1, warnings_shown
@@ -415,7 +415,7 @@ def test_adding_several_radar_files_reads_each_file_once(
     dlg.set_files([a, b])
     _type(dlg.radar_box.velocity_edit, "0,1")
     dlg.radar_box.set_zero("ground")
-    assert dlg.files_box.time_zero_text(1) == "20 ns (first arrival)"
+    assert dlg.files_box.time_zero_text(1) == "20.00 ns (first arrival)"
     dlg.accept()
     assert dlg.result() == 1, warnings_shown
     assert sorted(whole) == ["L1.dzt", "L2.dzt"]
@@ -590,12 +590,12 @@ def test_the_choice_applies_to_all_files_each_with_its_own_value(
     box = dlg.files_box
     _type(dlg.radar_box.velocity_edit, "0,1")
     dlg.radar_box.set_zero("ground")
-    assert [box.time_zero_text(i) for i in range(2)] == ["19 ns (from the file)",
-                                                          "30 ns (from the file)"]
+    assert [box.time_zero_text(i) for i in range(2)] == ["19.00 ns (from the file)",
+                                                          "30.00 ns (from the file)"]
     assert "each file gets its own value" in dlg.radar_box.time_zero_combo.toolTip()
     _pick(dlg.radar_box, "first_arrival")
-    assert [box.time_zero_text(i) for i in range(2)] == ["12 ns (first arrival)",
-                                                          "24 ns (first arrival)"]
+    assert [box.time_zero_text(i) for i in range(2)] == ["12.00 ns (first arrival)",
+                                                          "24.00 ns (first arrival)"]
     dlg.accept()
     assert dlg.result() == 1, warnings_shown
     got = {d.profile_id: d.reader_options for d in st.datasets(p1.id) + st.datasets(p2.id)}

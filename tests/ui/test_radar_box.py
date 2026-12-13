@@ -65,7 +65,7 @@ def test_a_dielectric_from_the_header_is_shown_with_its_note(box):
 def test_without_a_stated_dielectric_the_velocity_is_empty_and_needed(box):
     box.set_info(info())
     assert box.velocity_edit.text() == "" and box.dielectric_edit.text() == ""
-    assert "Enter the velocity or the dielectric constant." in box.problems()
+    assert "Type a velocity or a dielectric constant." in box.problems()
     assert "velocity" not in box.options()
 
 

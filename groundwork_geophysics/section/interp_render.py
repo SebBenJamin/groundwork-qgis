@@ -76,6 +76,16 @@ def piece_symbols(pieces, features, layers: dict, twins: dict | None = None) -> 
 OFF_LAYER = "the layer '{layer}' is switched off in the Layers panel"
 OFF_GROUP = "the group '{group}' is switched off in the Layers panel"
 OFF_SYMBOL = "the symbol '{symbol}' of the layer '{layer}' is switched off in the Layers panel"
+#: the end of the names of the interpretation layers with heights ("Interpretation lines
+#: (3D)"), which tells them from the footprints on the map; left out where a sentence names
+#: the layer: the section draws with these layers, so they are the ones to tick
+_3D_MARK = " (3D)"
+
+
+def shown_layer_name(name: str) -> str:
+    """A layer's name as a message says it: "Interpretation lines (3D)" is "Interpretation
+    lines" (the only layer of that name the user sees besides the footprints)."""
+    return name[:-len(_3D_MARK)] if name.endswith(_3D_MARK) else name
 
 
 def _switched_off_node(layer, root) -> str | None:
@@ -90,7 +100,7 @@ def _switched_off_node(layer, root) -> str | None:
         if not node.itemVisibilityChecked():
             if isinstance(node, QgsLayerTreeGroup):
                 return OFF_GROUP.format(group=node.name())
-            return OFF_LAYER.format(layer=layer.name())
+            return OFF_LAYER.format(layer=shown_layer_name(node.name()))
         node = node.parent()
     return None
 
@@ -126,7 +136,7 @@ class _LegendSwitch:
         keys = [k for k in self.all_on.legendKeysForFeature(feature, self.rc)
                 if not self.renderer.legendSymbolItemChecked(k)]
         return OFF_SYMBOL.format(symbol=labels.get(keys[0], "") if keys else "",
-                                 layer=self.layer.name())
+                                 layer=shown_layer_name(self.layer.name()))
 
     def close(self) -> None:
         if self.renderer is not None:

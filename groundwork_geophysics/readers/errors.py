@@ -21,7 +21,10 @@ _STEPS = ("Check", "Choose", "Open", "Remove", "Pick", "Select", "Right-click")
 def plain_error(exc: BaseException, path=None, next_step: str = NEXT_STEP,
                 missing_step: str = MISSING_STEP) -> str:
     """One line for the user about ``exc`` while reading ``path``; ``missing_step`` ends the
-    line of a missing file, ``next_step`` any other."""
+    line of a missing file, ``next_step`` any other. A radar source naming one channel of a
+    file ("…004.sgy|channel=3") is named by that file."""
+    from .radar_info import file_of
+    path = file_of(path) if path else path
     name = Path(path).name if path else ""
     if isinstance(exc, FileNotFoundError):
         where = getattr(exc, "filename", None) or (str(path) if path else "")

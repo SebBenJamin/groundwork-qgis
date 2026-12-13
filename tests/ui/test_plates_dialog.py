@@ -230,44 +230,55 @@ def test_enter_in_number_or_title_adds_no_plate(env, qgis_app):
     dlg.close()
 
 
-def test_delete_asks_first_naming_the_plate(env, monkeypatch):
+def _answer_with(monkeypatch, asked, choose):
+    """Questions are answered without showing them: ``asked`` gets (title, text, button
+    texts, default's text, Esc's text) and ``choose[0]`` names the button clicked (None:
+    Esc)."""
     from qgis.PyQt.QtWidgets import QMessageBox
 
+    def exec_(box):
+        buttons = {b.text(): b for b in box.buttons()}
+        asked.append((box.windowTitle(), box.text(), sorted(buttons),
+                      box.defaultButton().text(), box.escapeButton().text()))
+        (buttons[choose[0]] if choose[0] else box.escapeButton()).click()
+        return 0
+    monkeypatch.setattr(QMessageBox, "exec", exec_)
+
+
+def test_delete_asks_first_naming_the_plate(env, monkeypatch):
     from groundwork_geophysics.plates.build import plate_name
     st, p, prov, prj = env
     dlg = _dialog(st, prov, prj, panel_profile=p.id)
     plate = dlg.add_plate()
-    asked = []
-
-    def question(parent, title, text, buttons, default):
-        asked.append((title, text, default))
-        return answer[0]
-    answer = [QMessageBox.StandardButton.No]
-    monkeypatch.setattr(QMessageBox, "question", staticmethod(question))
+    asked, choose = [], [None]
+    _answer_with(monkeypatch, asked, choose)
     dlg.delete_plate()
-    assert len(dlg.plates) == 1                                  # No: nothing deleted
-    title, text, default = asked[0]
+    assert len(dlg.plates) == 1                                  # Esc: nothing deleted
+    title, text, buttons, default, escape = asked[0]
     assert title == "Delete Plate" and plate_name(plate) in text and "its frame" in text
-    assert default == QMessageBox.StandardButton.No
-    answer[0] = QMessageBox.StandardButton.Yes
+    assert buttons == ["Delete Plate", "Keep"]                   # named after the answers
+    assert default == escape == "Keep"                           # the safe one
+    choose[0] = "Keep"
+    dlg.delete_plate()
+    assert len(dlg.plates) == 1
+    choose[0] = "Delete Plate"
     dlg.delete_plate()
     assert dlg.plates == []
 
 
 def test_remove_frame_asks_first(env, monkeypatch):
-    """A frame's look, range, scale and VE go with it: asked first, No by default."""
-    from qgis.PyQt.QtWidgets import QMessageBox
+    """A frame's look, range, scale and VE go with it: asked first, Keep by default."""
     st, p, prov, prj = env
     dlg = _dialog(st, prov, prj, panel_profile=p.id)
     dlg.add_plate()
-    asked, answer = [], [QMessageBox.StandardButton.No]
-    monkeypatch.setattr(QMessageBox, "question", staticmethod(
-        lambda parent, title, text, buttons, default: asked.append((text, default))
-        or answer[0]))
+    asked, choose = [], ["Keep"]
+    _answer_with(monkeypatch, asked, choose)
     dlg.remove_frame(0)
     assert len(dlg.current_plate().frames) == 1
-    assert p.name in asked[0][0] and asked[0][1] == QMessageBox.StandardButton.No
-    answer[0] = QMessageBox.StandardButton.Yes
+    title, text, buttons, default, escape = asked[0]
+    assert title == "Remove Frame" and p.name in text
+    assert buttons == ["Keep", "Remove Frame"] and default == escape == "Keep"
+    choose[0] = "Remove Frame"
     dlg.remove_frame(0)
     assert dlg.current_plate().frames == []
 

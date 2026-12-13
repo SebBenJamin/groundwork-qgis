@@ -46,9 +46,9 @@ AUTO_VE = 0.0                   # the VE box's "Auto": the exaggeration that fil
 SPLITTER_KEY = f"{LEGACY_ID}/section/splitter"
 IMAGE_DIR_KEY = f"{LEGACY_ID}/section/image_dir"   # where Save Section Image… saved last
 DEFAULT_VE = AUTO_VE
-#: the empty panel's one sentence (in the middle of the section; the line under it stays
+#: the empty panel's hint (in the middle of the section; the line under it stays
 #: empty, so that it is said once): what to do next, with the menu entries' own words
-HINT_NO_PROJECT = ("No Groundwork project is open: start one with Groundwork › New Groundwork "
+HINT_NO_PROJECT = ("No Groundwork project is open. Start one with Groundwork › New Groundwork "
                    "Project… or open one with Groundwork › Open Groundwork Project…")
 HINT_NO_PROFILES = ("This project has no profiles yet: make one with Groundwork › New "
                     "Profile… or Groundwork › Add Data…")
@@ -701,6 +701,9 @@ class SectionDock(QDockWidget):
         self.hidden_note.setText("" if not n else HIDDEN_NOTE_ONE if n == 1
                                  else HIDDEN_NOTE.format(n=QLocale().toString(n)))
         self.hidden_note.setVisible(bool(n))
+        # the tooltip names what is switched off, as the Layers panel names it
+        why = [f"{w[:1].upper()}{w[1:]}." for w in sorted(set(hidden.values()))]
+        self.hidden_note.setToolTip("\n".join([HIDDEN_TIP] + why) if why else HIDDEN_TIP)
         interp = getattr(self, "interp", None)
         if interp is None:
             return

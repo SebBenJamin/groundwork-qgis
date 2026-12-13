@@ -217,3 +217,148 @@ def test_a_radar_segy_without_positions_is_placed_on_a_line(
     assert dlg.result() == 1, warnings_shown
     (dataset,) = st.datasets(st.profiles()[0].id)
     assert dataset.reader_options["position"] == "spacing"
+
+
+def test_what_is_missing_is_named_above_the_files_and_under_its_field(
+        qgis_app, make_dialog, project_store, tmp_path):
+    """The summary and the field say what to enter, not only "the settings above"."""
+    from groundwork_geophysics.ui.notes import WARNING
+    from groundwork_geophysics.ui.trace_fields import NO_SPACING
+    st, prj = project_store
+    dlg = make_dialog(st, prj)
+    dlg.set_files([str(p) for p in _channel_files(tmp_path, "Site_009")])
+    box, fb = dlg.radar_box, dlg.files_box
+    assert fb.summary_label.text() == (
+        "1 swath, 3 radargrams: 1 new profile from the positions in the files. 3 cannot be "
+        "added yet. Type a velocity or a dielectric constant.")
+    assert box.velocity_note.isVisible() and box.velocity_note.kind() == WARNING
+    assert box.velocity_note.text() == "Type a velocity or a dielectric constant."
+    _type(box.velocity_edit, "0,1")
+    dlg._refresh()
+    assert box.velocity_note.text() == "" and box.velocity_note.kind() is None
+    assert "cannot be added" not in fb.summary_label.text()
+    box.by_spacing.click()                                  # the spacing is now needed
+    assert box.spacing_note.isVisible() and box.spacing_note.kind() == WARNING
+    assert box.spacing_note.text() == NO_SPACING
+    assert fb.summary_label.text().endswith(NO_SPACING)
+    _type(box.spacing_edit, "0,05")
+    assert not box.spacing_note.isVisible()
+
+
+def test_a_coordinate_file_still_to_choose_is_said_under_it(qgis_app, tmp_path):
+    from groundwork_geophysics.readers import segy_radar
+    from groundwork_geophysics.ui.notes import WARNING
+    from groundwork_geophysics.ui.radar_box import RadarBox
+    from groundwork_geophysics.ui.trace_fields import NO_TABLE
+    path = _channel_files(tmp_path, "Site_009")[0]
+    box = RadarBox()
+    box.set_info(segy_radar.inspect(str(path)), str(path))
+    box.by_table.click()
+    assert box.coords.note.text() == NO_TABLE and box.coords.note.kind() == WARNING
+
+
+def test_time_zero_shows_two_decimals_and_the_interval_one_format(
+        qgis_app, make_dialog, project_store, tmp_path):
+    import re
+    st, prj = project_store
+    dlg = make_dialog(st, prj)
+    dlg.set_files([str(p) for p in _channel_files(tmp_path, "Site_009")])
+    _type(dlg.radar_box.velocity_edit, "0,1")
+    dlg._refresh()
+    texts = [dlg.files_box.time_zero_text(r) for r in range(3)]
+    assert all(re.fullmatch(r"\d+\.\d\d ns \((first arrival|from the file)\)", t)
+               for t in texts), texts
+    # the sample interval as the note beside its reading says it, also in the facts line
+    assert "a sample interval of 0.0967 ns" in dlg.radar_box.interval_note.text()
+    assert " · 0.0967 ns · " in dlg.summary_label.text()
+
+
+def test_the_file_field_and_everything_kept_name_the_file_not_the_channel(
+        qgis_app, make_dialog, project_store, tmp_path, warnings_shown):
+    import json
+
+    from groundwork_geophysics.readers.errors import plain_error
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.ui.dataset_info_dialog import DatasetInfoDialog
+    from groundwork_geophysics.ui.package_project import make_plan
+    st, prj = project_store
+    path = write_pass_file(tmp_path / "2025-01-17-004.sgy",
+                           [_track(side) for side in SIDES.values()])
+    provider = SectionDataProvider(st)
+    dlg = make_dialog(st, prj, provider)
+    dlg.set_files([str(path)])
+    assert dlg.file_edit.text() == str(path)                       # the file's path only
+    assert dlg._path() == f"{path}|channel=1"                      # read as its channel
+    assert _rows(dlg)[0] == f"{path.name}, channel 1"              # the channel: in the table
+    _type(dlg.radar_box.velocity_edit, "0,1")
+    dlg._refresh()
+    dlg.accept()
+    assert dlg.result() == 1, warnings_shown
+    (profile,) = st.profiles()
+    kept = [json.dumps([d.name, d.source_path, d.provenance], default=str)
+            for d in st.datasets(profile.id)]
+    assert len(kept) == 3 and not any("|channel" in k for k in kept)
+    info = DatasetInfoDialog(st, st.datasets(profile.id)[0].id, None, provider, prj)
+    assert "|channel" not in info.detected.text()
+    info.close()
+    prj.setFileName(str(tmp_path / "survey.qgz"))
+    assert prj.write()
+    plan = make_plan(prj, st, provider)
+    assert not any("|channel" in str(item.source) for item in plan.items)
+    line = plain_error(ValueError("the file cannot be read"), f"{path}|channel=2")
+    assert line.startswith(f"{path.name}: ") and "|channel" not in line
+
+
+def test_many_radar_files_look_at_each_file_once_and_show_that_they_work(
+        qgis_app, make_dialog, project_store, tmp_path, warnings_shown, monkeypatch):
+    """Each file's headers are scanned once and each channel's place beside the line is
+    measured once, however often the rows are checked; choosing and adding show the wait
+    cursor and Add a progress with Cancel."""
+    from groundwork_geophysics.core import array_swaths
+    from groundwork_geophysics.readers import segy_radar
+    from groundwork_geophysics.ui import add_data_dialog
+    from qgis.PyQt.QtWidgets import QApplication
+    files = [p for k in range(4) for p in _channel_files(tmp_path, f"Site_{k:03d}", 3.0 * k)]
+    segy_radar._CACHE.clear()
+    scans, offsets, cursors, progress = [], [], [], []
+    real_scan, real_offset = segy_radar._scan, array_swaths.measured_offset
+    monkeypatch.setattr(segy_radar, "_scan", lambda *a: scans.append(a[2]) or real_scan(*a))
+    monkeypatch.setattr(array_swaths, "measured_offset",
+                        lambda *a: offsets.append(1) or real_offset(*a))
+    real_cursor = QApplication.setOverrideCursor
+    monkeypatch.setattr(QApplication, "setOverrideCursor",
+                        staticmethod(lambda c: cursors.append(1) or real_cursor(c)))
+    real_progress = add_data_dialog.AddDataDialog._progress
+    monkeypatch.setattr(add_data_dialog.AddDataDialog, "_progress",
+                        lambda self, n: progress.append(n) or real_progress(self, n))
+    st, prj = project_store
+    dlg = make_dialog(st, prj)
+    dlg.set_files([str(p) for p in files])
+    assert cursors                                              # choosing: the wait cursor
+    _type(dlg.radar_box.velocity_edit, "0,1")
+    dlg._refresh()
+    dlg._refresh()
+    cursors.clear()
+    dlg.accept()
+    assert dlg.result() == 1, warnings_shown
+    assert cursors and progress == [12]                         # adding: cursor and progress
+    assert sorted(map(str, scans)) == sorted(map(str, files))   # each file's headers once
+    assert len(offsets) == 12                                   # each channel's place once
+
+
+def test_the_files_table_takes_the_height_the_dialog_has_left(
+        qgis_app, make_dialog, project_store, tmp_path):
+    from groundwork_geophysics.ui.add_data_files import MAX_TABLE_HEIGHT
+    st, prj = project_store
+    files = [p for k in range(4) for p in _channel_files(tmp_path, f"Site_{k:03d}", 3.0 * k)]
+    dlg = make_dialog(st, prj)
+    dlg.set_files([str(p) for p in files])
+    table = dlg.files_box.table
+    assert dlg.minimumSizeHint().height() <= 580
+    dlg.resize(760, 580)
+    qgis_app.processEvents()
+    small = table.height()
+    assert small >= min(MAX_TABLE_HEIGHT, table.maximumHeight())
+    dlg.resize(1200, 1400)
+    qgis_app.processEvents()
+    assert table.height() == table.maximumHeight() > small     # every row, no scrolling

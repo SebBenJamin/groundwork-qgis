@@ -76,7 +76,7 @@ so is everything above the ground line in a section corrected to the ground. To 
 
 | What you see | Usual cause | Fix |
 |---|---|---|
-| "Enter the velocity or the dielectric constant." | The file states no velocity, and Groundwork assumes none | Type one in Add Data; see [where a value comes from](howto/gpr.md#velocity-and-dielectric-constant) |
+| "Type a velocity or a dielectric constant." | The file states no velocity, and Groundwork assumes none | Type one in Add Data; see [where a value comes from](howto/gpr.md#velocity-and-dielectric-constant) |
 | Reflectors far too shallow or too deep against a borehole | The velocity does not fit. A GSSI header's dielectric constant is an instrument setting, not a measurement | Change the velocity in [Dataset info](howto/dataset-info.md): every depth moves by the same factor |
 | The whole radargram a little too high or too low | Time zero is off | **Time zero (ns)** in Dataset info: later lifts the picture, earlier lowers it |
 | Flat bands or a checkerboard down the radargram | Noise far below the antenna's band, lifted by AGC; a radargram that keeps a look from before the band-pass shows it | Tick **Band-pass** in **Display…**: ticking it proposes half to twice the antenna's frequency ([why](howto/gpr.md#why-the-look-filters-around-the-antennas-frequency)) |

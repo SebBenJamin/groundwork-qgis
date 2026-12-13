@@ -112,7 +112,7 @@ class FilesBox(QGroupBox):
         layout.addWidget(hint)
         layout.addWidget(self.summary_label)
         layout.addWidget(self.note_label)
-        layout.addWidget(self.table)
+        layout.addWidget(self.table, 1)             # the room the dialog has left, if any
         self.summary_label.hide()
         self.note_label.hide()
 
@@ -201,7 +201,8 @@ class FilesBox(QGroupBox):
 
     def _fit(self) -> None:
         """Columns wide enough for their combo boxes and check boxes; the table as tall as
-        its rows (at most ``MAX_TABLE_HEIGHT``, then it scrolls)."""
+        its rows: at least ``MAX_TABLE_HEIGHT`` of them (then it scrolls), and more when the
+        dialog has room to spare."""
         header = self.table.horizontalHeader()
         for column in (1, self.BESIDE, self.CELLS):
             widths = [header.sectionSizeHint(column)]
@@ -213,8 +214,9 @@ class FilesBox(QGroupBox):
                     widths.append(w.sizeHint().width() + 8)
             self.table.setColumnWidth(column, max(widths))
         rows = sum(self.table.rowHeight(r) for r in range(self.table.rowCount()))
-        self.table.setFixedHeight(min(MAX_TABLE_HEIGHT, header.sizeHint().height() + rows
-                                      + 2 * self.table.frameWidth() + 6))
+        full = header.sizeHint().height() + rows + 2 * self.table.frameWidth() + 6
+        self.table.setMinimumHeight(min(MAX_TABLE_HEIGHT, full))
+        self.table.setMaximumHeight(full)
 
     def _fill_combo(self, combo: QComboBox, target, place: ArrayPlace | None = None) -> None:
         combo.blockSignals(True)

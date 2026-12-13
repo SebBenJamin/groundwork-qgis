@@ -55,7 +55,7 @@ from ..section.placement_resolve import NO_STATIONS_NOTE, ProfileLayout, resolve
 from ..section.topography import station_line
 from .columns_box import GUESSED_HINT, REMEMBERED_HINT, ModelColumnsBox
 from .lib_install import start_install
-from .radar_box import SOURCE_WORDS, RadarBox
+from .radar_box import INTERVAL_DECIMALS, SOURCE_WORDS, RadarBox
 from .segy_box import FIELD_WORDS, SegyBox
 from .fit_line import fit_line, show_fit
 from .focus_order import set_reading_order
@@ -166,6 +166,8 @@ NO_RULE = "Enter how the name of each file's coordinate file is made from the fi
 NO_COORDINATE_FILE = "No coordinate file named {name} beside it"
 #: several files: from this many on, Add shows its progress and can be cancelled
 PROGRESS_FROM = 5
+#: a row's status while the Radargram box above lacks a setting (the summary names it)
+RADAR_SETTINGS_FIRST = "Complete the radargram settings first (above)"
 ADDING = "Adding file {k} of {n}…"
 STOPPED = "Stopped: {added} of {n} files added, {left} not added (Add them again to go on)."
 ALREADY_THERE = "Already on this profile"
@@ -401,6 +403,13 @@ def on_disk(path) -> Path:
     return file_of(path)
 
 
+def _field_text(source: str) -> str:
+    """What the File field shows for ``source``: the path; for one channel of a file (a radar
+    source, "…004.sgy|channel=3") that file's path (the channel is in the files table)."""
+    from ..readers.radar_info import split_source
+    return str(split_source(source)[0]) if split_source(source)[1] else source
+
+
 def radar_file(path: str) -> str:
     """The file a radar dataset is read from: a pulseEKKO header (.hd) stands for the trace
     file (.dt1) and an ImpulseRadar header (.iprh) for the data file (.iprb) of the same name
@@ -423,7 +432,8 @@ def describe_radar(section, options: dict | None = None) -> str:
     end = section.first + section.n_samples * section.step
     last = end - section.step
     text = (f"{fmt_count(section.n_traces)} traces × {fmt_count(section.n_samples)} samples · "
-            f"{fmt_trim(section.step / ns, 3)} ns · {fmt_trim(section.first / ns, 1)} – "
+            f"{fmt_trim(section.step / ns, INTERVAL_DECIMALS)} ns · "
+            f"{fmt_trim(section.first / ns, 1)} – "
             f"{fmt_trim(end / ns, 1)} ns")
     o = options or {}
     try:
@@ -520,6 +530,7 @@ class AddDataDialog(QDialog):
         self._coords: dict = {}                     # path -> (key, positions (store CRS) or why)
         self._swath_lines: dict = {}                # swath -> (key, (line, middle file) or why)
         self._gps: dict = {}                        # file -> (key, (positions, why)) of its GPS
+        self._offsets: dict = {}                    # id(positions) -> (them, line, offset)
         self._n_traces: dict = {}                   # path -> (mtime, trace count or why)
 
         self.file_edit = QLineEdit()
@@ -623,7 +634,8 @@ class AddDataDialog(QDialog):
         column.addLayout(form)
         for w in (self.files_box, self.segy_box, self.radar_box, self.table_options,
                   self.columns_group, self.placement, preview):
-            column.addWidget(w)
+            # the files table takes the height left over, up to all its rows
+            column.addWidget(w, 100 if w is self.files_box else 0)
         column.addStretch(1)
         self._scroll = scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -667,7 +679,11 @@ class AddDataDialog(QDialog):
 
     # -- what is chosen ----------------------------------------------------------------------
     def _path(self) -> str:
-        return self.file_edit.text().strip()
+        """The file chosen; for one channel of a file the radar source naming it, while the
+        File field shows that file's path (``_field_text``)."""
+        text = self.file_edit.text().strip()
+        source = getattr(self, "_file", "") or ""
+        return source if text and text == _field_text(source) else text
 
     def _reader(self) -> str:
         return self.format_combo.currentData()
@@ -885,7 +901,7 @@ class AddDataDialog(QDialog):
         self._files = paths if len(paths) > 1 else []
         self._sounding_files = [p for p in self._files if _holds_soundings(p)]
         self._rule_for = None
-        self._coords, self._swath_lines, self._gps = {}, {}, {}
+        self._coords, self._swath_lines, self._gps, self._offsets = {}, {}, {}, {}
         if self._files:
             self._file_blocks = {}
             on_map = False                          # known once the first file is read
@@ -920,7 +936,7 @@ class AddDataDialog(QDialog):
     @_guarded
     def set_file(self, path) -> None:
         path = self._file = str(path)
-        self.file_edit.setText(path)
+        self.file_edit.setText(_field_text(path))
         self._table = self._table_key = self._result = self._read_key = None
         self._z_preset = self._line_key = self._pending_columns = None
         self._soundings_file = False
@@ -1749,7 +1765,7 @@ class AddDataDialog(QDialog):
             return None, "", why
         try:
             line, middle = self._swath_line(place.group)
-            offset = array_swaths.measured_offset(line, xy)
+            offset = self._measured_offset(line, xy)
         except ValueError as exc:
             return None, "", SWATH_NO_LINE.format(swath=place.swath, why=exc)
         tip = MEASURED_TIP
@@ -1759,6 +1775,17 @@ class AddDataDialog(QDialog):
         if array_swaths.disagrees(stated, offset):
             tip += " " + STATED_DISAGREES.format(stated=fmt(stated, 2), measured=fmt(offset, 2))
         return offset, tip, ""
+
+    def _measured_offset(self, line, xy) -> float:
+        """``array_swaths.measured_offset(line, xy)``, kept for the positions ``xy`` (held
+        per file, ``_coordinates``) and the same line: the rows ask it at every change and
+        Add once more, a fraction of a second per file each time."""
+        held = self._offsets.get(id(xy))
+        if held is not None and held[0] is xy and np.array_equal(held[1], line):
+            return held[2]
+        offset = array_swaths.measured_offset(line, xy)
+        self._offsets[id(xy)] = (xy, np.array(line, copy=True), offset)
+        return offset
 
     # -- several files -----------------------------------------------------------------------
     def _check_files(self, columns_ok: bool) -> None:
@@ -1819,8 +1846,8 @@ class AddDataDialog(QDialog):
             new = {places[rows[i][0]].group for i in grouped
                    if rows[i][1] == FilesBox.NEW and rows[i][0] in placed}
         elif homeless and not self.store.profiles():  # the real blocker, said at once
-            box.set_summary(NO_PROFILES_YET if not self._tables_beside() else
-                            NO_PROFILES_YET_TABLES)
+            blocker = NO_PROFILES_YET if not self._tables_beside() else NO_PROFILES_YET_TABLES
+            box.set_summary(f"{blocker} {self._settings_missing(statuses)}".strip())
             box.set_note(" ".join(dict.fromkeys(p.note for p in places.values() if p.note)))
             return
         if new:
@@ -1847,8 +1874,15 @@ class AddDataDialog(QDialog):
             text += f". {left} cannot be added yet"
         if there or left:
             text += "."
-        box.set_summary(text)
+        box.set_summary(f"{text} {self._settings_missing(statuses)}".strip())
         box.set_note(" ".join(dict.fromkeys(p.note for p in places.values() if p.note)))
+
+    def _settings_missing(self, statuses: list[str]) -> str:
+        """What the Radargram box still needs, in its own words ("Type a velocity or a
+        dielectric constant."), when rows wait for it; else ""."""
+        if RADAR_SETTINGS_FIRST not in statuses:
+            return ""
+        return " ".join(dict.fromkeys(self.radar_box.problems()))
 
     def _already_there(self, path: str, target) -> bool:
         """Whether ``path`` is already a dataset of the profile ``target``: the same path,
@@ -1943,7 +1977,7 @@ class AddDataDialog(QDialog):
         if table and coordinate_files.find(self.radar_box.rule(), on_disk(path)) is None:
             return self._coordinates(path)[1]       # no coordinate file for this file
         if not settings_ok or self.radar_box.problems():
-            return "Complete the radargram settings first (above)"
+            return RADAR_SETTINGS_FIRST
         if table or gps:
             xy, why = self._coordinates(path)
             if xy is None:
@@ -1996,7 +2030,8 @@ class AddDataDialog(QDialog):
 
     def _time_zero_text(self, path: str) -> str:
         """A radar file's time zero for its row, its source in the words of the Source choice
-        (``SOURCE_WORDS``): "55.18 ns (first arrival)", "6.5 ns (from the file)"."""
+        (``SOURCE_WORDS``): "55.18 ns (first arrival)", "6.50 ns (from the file)", always
+        with two decimals so that the rows compare at a glance."""
         try:
             found = self._radar_time_zero(path)
         except OSError:
@@ -2004,7 +2039,7 @@ class AddDataDialog(QDialog):
         if isinstance(found, str):
             return ""
         t, how = found
-        text = f"{fmt_trim(t * 1e9, 2)} ns"
+        text = f"{fmt(t * 1e9, 2)} ns"
         word = SOURCE_WORDS.get("first_arrival" if how == "estimate" else how)
         return f"{text} ({word})" if word else text
 
@@ -2169,7 +2204,7 @@ class AddDataDialog(QDialog):
                         new_swath = True
                     placement = Placement(profile_id=made[place.group], zero="station1")
                     xy, _why = self._coordinates(path)      # beside the line as measured
-                    offset = array_swaths.measured_offset(
+                    offset = self._measured_offset(
                         self.store.profile(made[place.group]).chainage.xy, xy)
                 else:
                     placement = self._file_placement(path, target)
@@ -2198,7 +2233,7 @@ class AddDataDialog(QDialog):
             added.append((profile, dataset, placement.profile_id is None or new_swath))
             unplaced = unplaced_rows(dataset.provenance)
             if unplaced:
-                notes.append(f"{_rows_word(unplaced)} of {Path(path).name} "
+                notes.append(f"{_rows_word(unplaced)} of {on_disk(path).name} "
                              f"{'has' if unplaced == 1 else 'have'} no map position (-9999) "
                              f"and {'was' if unplaced == 1 else 'were'} left out.")
         if progress is not None:
