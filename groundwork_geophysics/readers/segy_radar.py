@@ -220,9 +220,10 @@ def stated_crs(text: str) -> str:
     return ""
 
 
-#: the headers of the files read last, by (path, size, modification time)
+#: the headers of the files read last, by (path, size, modification time): enough for the
+#: channel files of a few swaths chosen at once, each of which Add Data asks several times
 _CACHE: OrderedDict = OrderedDict()
-_CACHE_SIZE = 8
+_CACHE_SIZE = 128
 _LOCK = threading.Lock()
 
 

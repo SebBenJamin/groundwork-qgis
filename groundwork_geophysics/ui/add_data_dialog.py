@@ -530,6 +530,7 @@ class AddDataDialog(QDialog):
         self._coords: dict = {}                     # path -> (key, positions (store CRS) or why)
         self._swath_lines: dict = {}                # swath -> (key, (line, middle file) or why)
         self._gps: dict = {}                        # file -> (key, (positions, why)) of its GPS
+        self._offsets: dict = {}                    # id(positions) -> (them, line, offset)
         self._n_traces: dict = {}                   # path -> (mtime, trace count or why)
 
         self.file_edit = QLineEdit()
@@ -900,7 +901,7 @@ class AddDataDialog(QDialog):
         self._files = paths if len(paths) > 1 else []
         self._sounding_files = [p for p in self._files if _holds_soundings(p)]
         self._rule_for = None
-        self._coords, self._swath_lines, self._gps = {}, {}, {}
+        self._coords, self._swath_lines, self._gps, self._offsets = {}, {}, {}, {}
         if self._files:
             self._file_blocks = {}
             on_map = False                          # known once the first file is read
@@ -1764,7 +1765,7 @@ class AddDataDialog(QDialog):
             return None, "", why
         try:
             line, middle = self._swath_line(place.group)
-            offset = array_swaths.measured_offset(line, xy)
+            offset = self._measured_offset(line, xy)
         except ValueError as exc:
             return None, "", SWATH_NO_LINE.format(swath=place.swath, why=exc)
         tip = MEASURED_TIP
@@ -1774,6 +1775,17 @@ class AddDataDialog(QDialog):
         if array_swaths.disagrees(stated, offset):
             tip += " " + STATED_DISAGREES.format(stated=fmt(stated, 2), measured=fmt(offset, 2))
         return offset, tip, ""
+
+    def _measured_offset(self, line, xy) -> float:
+        """``array_swaths.measured_offset(line, xy)``, kept for the positions ``xy`` (held
+        per file, ``_coordinates``) and the same line: the rows ask it at every change and
+        Add once more, a fraction of a second per file each time."""
+        held = self._offsets.get(id(xy))
+        if held is not None and held[0] is xy and np.array_equal(held[1], line):
+            return held[2]
+        offset = array_swaths.measured_offset(line, xy)
+        self._offsets[id(xy)] = (xy, np.array(line, copy=True), offset)
+        return offset
 
     # -- several files -----------------------------------------------------------------------
     def _check_files(self, columns_ok: bool) -> None:
@@ -2192,7 +2204,7 @@ class AddDataDialog(QDialog):
                         new_swath = True
                     placement = Placement(profile_id=made[place.group], zero="station1")
                     xy, _why = self._coordinates(path)      # beside the line as measured
-                    offset = array_swaths.measured_offset(
+                    offset = self._measured_offset(
                         self.store.profile(made[place.group]).chainage.xy, xy)
                 else:
                     placement = self._file_placement(path, target)
