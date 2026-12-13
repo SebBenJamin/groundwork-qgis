@@ -234,6 +234,28 @@ def test_the_nearest_channel_is_found_by_its_own_positions(qgis_app, linked, tmp
     assert dock.provider.channel_at(np.array([0.2, 1.0]), 0.05) is None
 
 
+def test_finding_the_nearest_channel_reads_no_radargram(qgis_app, linked, tmp_path,
+                                                        monkeypatch):
+    from groundwork_geophysics.store import gpkg_store
+    dock, link, p = linked
+    provider = dock.provider
+    _with_coordinates(provider.store, tmp_path)         # c4 by its own positions
+    provider.notify_changed()
+    reads, opens = [], []
+    read, real_open = provider._read, gpkg_store.ogr.Open
+    provider._read = lambda d, profile=None: reads.append(d.id) or read(d, profile)
+    monkeypatch.setattr(gpkg_store.ogr, "Open",
+                        lambda *a, **k: opens.append(a) or real_open(*a, **k))
+    for _ in range(2):                                  # the first click and the next
+        opens.clear()
+        assert provider.channel_at(np.array([0.2, 0.29]), 0.05)[:2] == (p.id, "c4")
+        assert len(opens) == 1                          # the project file opened once
+        opens.clear()
+        assert link.tool.target_at(_point(0.2, 0.25)) == (p.id, "c5")
+    # only positions are read: no radargram of the swath, neither for c4 nor for the others
+    assert reads == []
+
+
 def test_esc_ends_the_pick_tool(qgis_app, linked):
     from qgis.PyQt.QtCore import QEvent, Qt
     from qgis.PyQt.QtGui import QKeyEvent

@@ -1181,3 +1181,18 @@ def test_a_profile_failing_part_way_is_a_sentence_before_the_reach_words(project
     result = run_import(_plan(files, profiles_per_line=True), st, prj, _settings())
     assert len(result.profiles) == 1
     assert ": the disk is full. 3 of 6 lie within 40 m of a profile." in result.message
+
+
+def test_tab_follows_the_screen_with_a_point_to_choose(project_store, tmp_path, make_dialog,
+                                                       reading_order):
+    """The first focus landed on the scroll area's frame; a row's point combo is reached
+    where it stands, before Import."""
+    st, prj = project_store
+    layer = _points(prj, [("SEV 4", 640185.4, 5650035.2, 50.0), ("SEV 4", 640190.0, 5650040.0,
+                                                                  51.0)])
+    dlg = make_dialog(prj, st, _ves_files(tmp_path, ["SEV4"]))
+    dlg.layer_combo.setLayer(layer)
+    dlg.name_combo.setField("site")
+    chain = reading_order(dlg)
+    assert dlg.match_table.cellWidget(0, 1) in chain
+    dlg.close()

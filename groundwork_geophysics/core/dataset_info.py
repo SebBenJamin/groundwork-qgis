@@ -29,8 +29,10 @@ def with_info(d, info: dict):
 
 
 def _size(v) -> str:
-    """A cell size in metres, up to 2 decimals without trailing zeros (1.0 -> "1")."""
-    return f"{float(v):.2f}".rstrip("0").rstrip(".")
+    """A cell size in metres, up to 2 decimals without trailing zeros (1.0 -> "1"), in the
+    QGIS locale."""
+    from .numbers import fmt_trim
+    return fmt_trim(float(v), 2)
 
 
 def cells_text(d) -> str:
@@ -54,9 +56,10 @@ def averaged_from_text(d) -> str:
 
 
 def _speed(v: float) -> str:
-    """A velocity in m/s as ``Velocity.text`` writes it (1 decimal at most)."""
-    v = round(float(v), 1)
-    return f"{v:.0f}" if v == int(v) else f"{v:.1f}"
+    """A velocity in m/s (or a height in m) as ``Velocity.text`` writes it: 1 decimal at
+    most, in the QGIS locale."""
+    from .numbers import fmt_trim
+    return fmt_trim(float(v), 1)
 
 
 def depth_text(d) -> str:

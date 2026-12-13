@@ -72,6 +72,108 @@ def piece_symbols(pieces, features, layers: dict, twins: dict | None = None) -> 
     return out
 
 
+#: why a piece is not drawn: what the user switched off in QGIS's Layers panel
+OFF_LAYER = "the layer '{layer}' is switched off in the Layers panel"
+OFF_GROUP = "the group '{group}' is switched off in the Layers panel"
+OFF_SYMBOL = "the symbol '{symbol}' of the layer '{layer}' is switched off in the Layers panel"
+#: the end of the names of the interpretation layers with heights ("Interpretation lines
+#: (3D)"), which tells them from the footprints on the map; left out where a sentence names
+#: the layer: the section draws with these layers, so they are the ones to tick
+_3D_MARK = " (3D)"
+
+
+def shown_layer_name(name: str) -> str:
+    """A layer's name as a message says it: "Interpretation lines (3D)" is "Interpretation
+    lines" (the only layer of that name the user sees besides the footprints)."""
+    return name[:-len(_3D_MARK)] if name.endswith(_3D_MARK) else name
+
+
+def _switched_off_node(layer, root) -> str | None:
+    """Why ``layer`` is not drawn in QGIS: its own tick or that of a group above it is off
+    in the layer tree (the nearest such node named); None when it shows or is not in the
+    tree."""
+    from qgis.core import QgsLayerTreeGroup
+    node = root.findLayer(layer.id()) if root is not None else None
+    if node is None or node.isVisible():
+        return None
+    while node is not None and node is not root:
+        if not node.itemVisibilityChecked():
+            if isinstance(node, QgsLayerTreeGroup):
+                return OFF_GROUP.format(group=node.name())
+            return OFF_LAYER.format(layer=shown_layer_name(node.name()))
+        node = node.parent()
+    return None
+
+
+class _LegendSwitch:
+    """Whether a feature's legend entry is unticked: the layer's style draws it with every
+    entry ticked but not as the legend stands."""
+
+    def __init__(self, layer):
+        self.layer = layer
+        self.rc = QgsRenderContext()
+        self.renderer = layer.renderer().clone() if layer.renderer() is not None else None
+        self.all_on = None
+        if self.renderer is None:
+            return
+        self.all_on = self.renderer.clone()
+        for item in self.all_on.legendSymbolItems():
+            if item.isCheckable():
+                self.all_on.checkLegendSymbolItem(item.ruleKey(), True)
+        self.renderer.startRender(self.rc, layer.fields())
+        self.all_on.startRender(self.rc, layer.fields())
+
+    def off(self, feature) -> str | None:
+        if self.renderer is None:
+            return None
+        self.rc.expressionContext().setFeature(feature)
+        if self.renderer.willRenderFeature(feature, self.rc) and \
+                self.renderer.symbolsForFeature(feature, self.rc):
+            return None
+        if not self.all_on.symbolsForFeature(feature, self.rc):
+            return None                         # no entry of its own: not the user's switch
+        labels = {item.ruleKey(): item.label() for item in self.renderer.legendSymbolItems()}
+        keys = [k for k in self.all_on.legendKeysForFeature(feature, self.rc)
+                if not self.renderer.legendSymbolItemChecked(k)]
+        return OFF_SYMBOL.format(symbol=labels.get(keys[0], "") if keys else "",
+                                 layer=shown_layer_name(self.layer.name()))
+
+    def close(self) -> None:
+        if self.renderer is not None:
+            self.renderer.stopRender(self.rc)
+            self.all_on.stopRender(self.rc)
+
+
+def hidden_reasons(pieces, features, layers: dict, root=None) -> dict:
+    """piece id -> why the piece is switched off in QGIS's Layers panel (``OFF_LAYER``,
+    ``OFF_GROUP``, ``OFF_SYMBOL``): its layer or a group above it is unticked, or the legend
+    entry its feature falls into. Pieces drawn are not listed; nothing is changed. ``root``:
+    the layer tree (the project's by default). Main thread only."""
+    if root is None:
+        from qgis.core import QgsProject
+        root = QgsProject.instance().layerTreeRoot()
+    out, nodes, switches = {}, {}, {}
+    try:
+        for p in pieces:
+            layer = layers.get(LAYER_BY_KIND.get(p.kind, ""))
+            if layer is None:
+                continue
+            if layer.id() not in nodes:
+                nodes[layer.id()] = _switched_off_node(layer, root)
+            why = nodes[layer.id()]
+            if why is None:
+                if layer.id() not in switches:
+                    switches[layer.id()] = _LegendSwitch(layer)
+                why = switches[layer.id()].off(
+                    _feature_for(layer.fields(), features.get(p.feature_id), p))
+            if why:
+                out[p.id] = why
+    finally:
+        for switch in switches.values():
+            switch.close()
+    return out
+
+
 def twin_features(frozen_features, current_features) -> dict:
     """frozen feature id -> current feature id with the same (name, type)."""
     current = {(f.name, f.type): f.id for f in current_features}

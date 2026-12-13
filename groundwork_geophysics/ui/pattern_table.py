@@ -14,6 +14,7 @@ from qgis.PyQt.QtGui import QColor, QIcon, QStandardItem, QStandardItemModel
 from qgis.PyQt.QtWidgets import (QComboBox, QCompleter, QDialog, QDialogButtonBox, QLabel,
                                  QTableWidget, QTableWidgetItem, QVBoxLayout)
 
+from .focus_order import set_reading_order
 from ..patterns import Pattern, catalogue, pattern_for
 
 PATTERN_MM = 8.0                      # width of one pattern tile on the column
@@ -93,6 +94,7 @@ class PatternTable(QDialog):
         layout.addWidget(self.table)
         layout.addWidget(buttons)
         self.resize(620, 480)
+        set_reading_order(self)
 
     def _pattern_combo(self) -> QComboBox:
         combo = QComboBox()

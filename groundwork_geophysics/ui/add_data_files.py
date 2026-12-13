@@ -19,7 +19,8 @@ from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QGroup
 
 from ..core.file_profiles import guess_profile
 from ..core.numbers import fmt, parse
-from ..readers.radar_info import ArrayPlace
+from ..readers.radar_info import ArrayPlace, file_of, shown_name
+from .focus_order import set_reading_order
 
 FILES_HINT = ("Format, columns and method are read from the first file and used for every "
               "file. Each file goes to the profile in its row.")
@@ -111,7 +112,7 @@ class FilesBox(QGroupBox):
         layout.addWidget(hint)
         layout.addWidget(self.summary_label)
         layout.addWidget(self.note_label)
-        layout.addWidget(self.table)
+        layout.addWidget(self.table, 1)             # the room the dialog has left, if any
         self.summary_label.hide()
         self.note_label.hide()
 
@@ -129,9 +130,9 @@ class FilesBox(QGroupBox):
         self.table.setRowCount(len(self._paths))
         labels = self._labels()
         for row, path in enumerate(self._paths):
-            item = QTableWidgetItem(Path(path).name + (f"  ({labels[path]})"
-                                                       if path in labels else ""))
-            item.setToolTip(path)
+            item = QTableWidgetItem(shown_name(path) + (f"  ({labels[path]})"
+                                                        if path in labels else ""))
+            item.setToolTip(str(file_of(path)))
             self.table.setItem(row, 0, item)
             place = self._places.get(path)
             combo = QComboBox()
@@ -147,6 +148,7 @@ class FilesBox(QGroupBox):
         self.set_summary("")
         self.set_note("")
         self._fit()
+        set_reading_order(self.window())            # each row's fields where they stand
 
     def _labels(self) -> dict[str, str]:
         """What the table adds to the name of each file whose swath holds files that differ in
@@ -199,7 +201,8 @@ class FilesBox(QGroupBox):
 
     def _fit(self) -> None:
         """Columns wide enough for their combo boxes and check boxes; the table as tall as
-        its rows (at most ``MAX_TABLE_HEIGHT``, then it scrolls)."""
+        its rows: at least ``MAX_TABLE_HEIGHT`` of them (then it scrolls), and more when the
+        dialog has room to spare."""
         header = self.table.horizontalHeader()
         for column in (1, self.BESIDE, self.CELLS):
             widths = [header.sectionSizeHint(column)]
@@ -211,8 +214,9 @@ class FilesBox(QGroupBox):
                     widths.append(w.sizeHint().width() + 8)
             self.table.setColumnWidth(column, max(widths))
         rows = sum(self.table.rowHeight(r) for r in range(self.table.rowCount()))
-        self.table.setFixedHeight(min(MAX_TABLE_HEIGHT, header.sizeHint().height() + rows
-                                      + 2 * self.table.frameWidth() + 6))
+        full = header.sizeHint().height() + rows + 2 * self.table.frameWidth() + 6
+        self.table.setMinimumHeight(min(MAX_TABLE_HEIGHT, full))
+        self.table.setMaximumHeight(full)
 
     def _fill_combo(self, combo: QComboBox, target, place: ArrayPlace | None = None) -> None:
         combo.blockSignals(True)

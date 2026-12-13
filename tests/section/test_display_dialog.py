@@ -259,6 +259,64 @@ def test_with_a_gain_the_limits_say_they_are_as_shown(qgis_app, trace_layer):
     assert label[dlg.min_spin].text() == "Minimum"
 
 
+def _duvensee_like(make_trace_layer, amplitude=3000.0):
+    """A radar channel as the owner's: 1024 samples of 0.0967 ns, float amplitudes of some
+    thousands fading with time, the start look of a radargram without a known antenna."""
+    from groundwork_geophysics.core.trace_section import Velocity, place
+    from groundwork_geophysics.section.data import _trace_scale, radar_gain
+    rng = np.random.default_rng(3)
+    step = 0.0967e-9
+    t = np.arange(1024) * step
+    a = (rng.normal(0, 1, (120, 1024)) * amplitude * np.exp(-t / 20e-9)).astype(np.float32)
+    layer = make_trace_layer(amplitudes=a, x=np.arange(120) * 0.0733)
+    sec = replace(layer.traces.section, step=step)
+    placed = place(sec, 0.0, Velocity(0.072e9))
+    ds = replace(layer.dataset, kind="gpr_section", reader="segy_radar", source_path="a.sgy")
+    st = replace(layer.style, gain=radar_gain(None, 1024 * step), clip_percent=98.0)
+    st = replace(st, scale=_trace_scale(placed, st))
+    return replace(layer, dataset=ds, traces=placed, style=st)
+
+
+def test_gain_with_time_on_a_radargram_gives_limits_the_dialog_takes(qgis_app,
+                                                                     make_trace_layer):
+    # the owner's settings: clip 98 %, dewow 5 ns, background whole line, AGC off, gain with
+    # time 2. The limits read 0,000000000000 to 0,000000000000 and Apply was refused
+    from groundwork_geophysics.section.scale_dialog import DisplayDialog
+    dlg = DisplayDialog(None, _duvensee_like(make_trace_layer))
+    got = []
+    dlg.applied_style.connect(got.append)
+    dlg.agc_check.setChecked(False)
+    dlg.dewow_check.setChecked(True)
+    dlg.dewow_spin.setValue(5.0)
+    dlg.background_check.setChecked(True)
+    dlg.time_power_check.setChecked(True)
+    dlg.time_power_spin.setValue(2.0)
+    lo, hi = dlg._limits
+    assert hi > 1.0 and lo == -hi                     # t in ns: about the file's size times t²
+    assert dlg.max_spin.value() > 0 and dlg.min_spin.value() < 0
+    assert dlg.range_problem() == "" and dlg.apply()
+    assert (got[-1].scale.vmin, got[-1].scale.vmax) == (lo, hi)
+    dlg.time_power_spin.setValue(5.0)                 # the strongest power: the fields hold it
+    assert dlg.max_spin.value() == pytest.approx(dlg._limits[1]) and dlg.apply()
+    dlg.deleteLater()
+
+
+def test_the_clip_takes_amplitudes_below_the_fields_decimals(qgis_app, make_trace_layer):
+    # a file of tiny amplitudes: the fields round them to 0, the clip's exact limits still hold
+    from groundwork_geophysics.section.scale_dialog import DisplayDialog
+    layer = _duvensee_like(make_trace_layer, amplitude=1e-15)
+    dlg = DisplayDialog(None, layer)
+    got = []
+    dlg.applied_style.connect(got.append)
+    dlg.agc_check.setChecked(False)
+    lo, hi = dlg._limits
+    assert 0 < hi < 1e-13 and dlg.max_spin.value() == 0.0
+    assert dlg.apply() and (got[-1].scale.vmin, got[-1].scale.vmax) == (lo, hi)
+    dlg.clip_check.setChecked(False)                  # typed limits are read from the fields
+    assert "Maximum must be above minimum" in dlg.range_problem()
+    dlg.deleteLater()
+
+
 def test_large_amplitudes_show_no_decimals(qgis_app, make_trace_layer):
     from groundwork_geophysics.section.scale_dialog import DisplayDialog
     a = (np.sin(np.arange(550, dtype=np.float32)) * 5000.0).reshape(11, 50)
@@ -832,3 +890,59 @@ def test_a_fill_has_the_columns_switch_and_a_model_has_none(qgis_app):
         assert model.columns_check.isHidden() and model.style().fill_columns
     finally:
         model.close()
+
+
+# -- keyboard order and the range error (usability review of 0.19.0) -----------------------
+def test_tab_follows_the_display_dialog_of_a_model(qgis_app, store_with_model, reading_order):
+    """It opened on OK and Tab visited the buttons before the fields."""
+    from groundwork_geophysics.section.scale_dialog import DisplayDialog
+    _prov, layer = _layer(store_with_model)
+    dlg = DisplayDialog(None, layer)
+    reading_order(dlg)
+    assert qgis_app.focusWidget() is dlg.ramp_button
+    dlg.close()
+
+
+def test_tab_follows_the_display_dialog_of_a_radargram(qgis_app, make_trace_layer,
+                                                       reading_order):
+    """"Clip at" (shown above Minimum) was reached after Maximum."""
+    from groundwork_geophysics.section.scale_dialog import DisplayDialog
+    dlg = DisplayDialog(None, _radar_layer(make_trace_layer))
+    chain = reading_order(dlg)
+    assert chain.index(dlg.clip_check) < chain.index(dlg.min_spin) < chain.index(dlg.max_spin)
+    dlg.close()
+
+
+def test_a_maximum_below_the_minimum_is_said_in_words_beside_them(qgis_app, store_with_model):
+    from qgis.PyQt.QtCore import QLocale
+
+    from groundwork_geophysics.section.scale_dialog import DisplayDialog, RangeError
+    QLocale.setDefault(QLocale(QLocale.Language.German, QLocale.Country.Germany))
+    try:
+        _prov, layer = _layer(store_with_model)
+        dlg = DisplayDialog(None, layer)
+        dlg.min_spin.setValue(500.0)
+        dlg.max_spin.setValue(10.0)
+        assert not dlg.apply()
+        text = dlg.range_note.text()
+        assert text == (f"Maximum must be above minimum ({dlg.max_spin.text()} is not above "
+                        f"{dlg.min_spin.text()}).")
+        assert "10,000 Ω·m" in text and "500,000 Ω·m" in text and "vmax" not in text
+        assert dlg.range_note.isVisibleTo(dlg) and not dlg.message.isVisibleTo(dlg)
+        # beside Minimum and Maximum: the row right under Maximum
+        form = dlg._scale_form
+        assert form.getWidgetPosition(dlg.range_note)[0] == \
+            form.getWidgetPosition(dlg.max_spin)[0] + 1
+        with pytest.raises(RangeError):
+            dlg.scale()
+        dlg.max_spin.setValue(1000.0)                     # put right: the note goes at once
+        assert not dlg.range_note.isVisibleTo(dlg)
+        assert dlg.apply()
+    finally:
+        QLocale.setDefault(QLocale.c())
+
+
+def test_the_colour_scale_keeps_its_own_error_for_code():
+    from groundwork_geophysics.core.colors import ColorScale
+    with pytest.raises(ValueError, match="vmax"):
+        ColorScale("gray", 10, 1)

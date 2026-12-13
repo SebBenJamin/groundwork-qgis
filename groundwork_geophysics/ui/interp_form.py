@@ -6,7 +6,9 @@ import copy
 from qgis.PyQt.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel,
                                  QLineEdit)
 
+from .focus_order import set_reading_order
 from ..core.interpretation import CONFIDENCE, InterpFeature
+from .notes import WARNING, NoteLabel
 
 
 class InterpForm(QDialog):
@@ -28,8 +30,7 @@ class InterpForm(QDialog):
         self.name_edit = QLineEdit(feature.name)
         self.name_edit.setPlaceholderText("e.g. Clay A")
         self.name_edit.setToolTip("Any text; drawn as the label on the section")
-        self.name_warning = QLabel("This name is already used by another feature.")
-        self.name_warning.setStyleSheet("color: #b06000;")
+        self.name_warning = NoteLabel("This name is already used by another feature.", WARNING)
         self.name_edit.textChanged.connect(self._check_name)
         self.confidence = QComboBox()
         self.confidence.addItems(("",) + CONFIDENCE)
@@ -49,6 +50,7 @@ class InterpForm(QDialog):
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
         self._check_name(feature.name)
+        set_reading_order(self)
 
     def _check_name(self, text: str) -> None:
         own = self._feature.name.strip().lower()

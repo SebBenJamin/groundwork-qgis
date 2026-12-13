@@ -57,7 +57,7 @@ Texts you edited in the layout designer stay as you wrote them: every text of th
 
 Anything you moved, resized, restyled or added in the layout designer stays as it is. One exception: when a plate gets more or fewer frames, the frames and their colour bars are laid out in the section area again.
 
-Deleting a plate in the dialog keeps its layout. Delete the layout in the Layout Manager if you no longer need it.
+Deleting a plate or removing a frame asks first: neither can be undone. Deleting a plate in the dialog keeps its layout. Delete the layout in the Layout Manager if you no longer need it.
 
 If a plate's profile was removed from the project, its frame says "Profile not found". The plate can still be exported.
 

@@ -11,6 +11,7 @@ from qgis.PyQt.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayo
                                  QHeaderView, QLabel, QTreeWidget, QTreeWidgetItem,
                                  QVBoxLayout)
 
+from .focus_order import set_reading_order
 from ..core.numbers import fmt
 from .help import add_help_button
 from .package_project import (Cancelled, Plan, Result, layer_sources, skipped_lines,
@@ -163,6 +164,7 @@ class PackageDialog(QDialog):
         self.resize(720, 480)
         self._say_total()
         self._check()
+        set_reading_order(self)
 
     # -- what the user chose ----------------------------------------------------------------
     def left_out(self) -> frozenset:

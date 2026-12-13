@@ -17,6 +17,7 @@ from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox
                                  QLabel, QLineEdit, QMessageBox, QScrollArea, QSizePolicy,
                                  QVBoxLayout, QWidget)
 
+from .focus_order import set_reading_order
 from .help import add_help_button
 from ..core.dataset_types import METHODS
 from ..section.data import matching_profiles
@@ -85,6 +86,7 @@ class NewProfileDialog(QDialog):
         self.resize(1, 1)                   # the first fit sets the size; later ones only grow
         self._widened = False
         self._sync()
+        set_reading_order(self)                 # the first field has the focus
 
     def showEvent(self, event) -> None:
         super().showEvent(event)

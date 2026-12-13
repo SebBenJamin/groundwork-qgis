@@ -106,6 +106,20 @@ def test_time_power_trace_balance_and_polarity():
     assert s.amplitudes[1, 0] == 4.0                                      # the data are untouched
 
 
+def test_a_radargrams_gain_with_time_counts_in_nanoseconds():
+    # in seconds t ** 2 of a radargram is about 1e-16: the clip's limits fell to 0 in the fields
+    from groundwork_geophysics.core.trace_section import time_power_unit
+    s = _section([[1.0, 1, 1]], first=1e-9, step=1e-9)                   # t = 1, 2, 3 ns
+    assert np.allclose(display_values(s, DisplayGain(time_power=2.0))[0], [1.0, 4.0, 9.0])
+    got = display_values(s, DisplayGain(time_power=2.0), time_zero=2e-9)[0]
+    assert np.allclose(got, [0.0, 0.0, 1.0])                              # from time zero, in ns
+    assert time_power_unit(1e-9) == 1e-9 and time_power_unit(0.001) == 1.0
+    assert time_power_unit(1e-9, time=False) == 1.0                       # a depth section: m
+    big = display_values(_section(np.full((2, 1024), 3e4), step=0.0967e-9),
+                         DisplayGain(time_power=5.0))
+    assert np.isfinite(big).all() and big[0, -1] > 0                      # no overflow at p = 5
+
+
 def test_display_gain_round_trips_and_reports_activity():
     g = DisplayGain(agc_window=0.25, time_power=1.5, balance_traces=True, reverse_polarity=True)
     assert g.active() and DisplayGain.from_dict(g.to_dict()) == g

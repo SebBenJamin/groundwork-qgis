@@ -162,10 +162,10 @@ def test_the_summary_line(qgis_app, make_dialog, project_store, selected_line, t
     text = (f"{fmt_count(3)} traces × {fmt_count(4)} samples · 2 ms · 0 – 0.008 s")
     assert text == "3 traces × 4 samples · 2 ms · 0 – 0.008 s"
     # what is still missing to hang it follows below, in the warning style
-    from groundwork_geophysics.ui.fit_line import WARNING_STYLE
+    from groundwork_geophysics.ui.notes import WARNING
     assert dlg.summary_label.text() == text
     assert dlg.missing_label.text() == "Enter the velocity in m/s."
-    assert dlg.missing_label.styleSheet() == WARNING_STYLE and dlg.missing_label.isVisible()
+    assert dlg.missing_label.kind() == WARNING and dlg.missing_label.isVisible()
     _type(dlg.segy_box.velocity_edit, "1500")
     # the last sample, 6 ms, at 1500 m/s: 4.5 m; below 10 m with one decimal, as the times
     assert dlg.summary_label.text() == text + " · to 4.5 m depth"

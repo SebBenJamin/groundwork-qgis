@@ -22,6 +22,7 @@ from qgis.PyQt.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDi
                                  QRadioButton, QSizePolicy, QTableWidget, QTableWidgetItem,
                                  QVBoxLayout, QWidget)
 
+from .focus_order import set_reading_order
 from ..core.numbers import fmt_trim
 from ..core.trace_section import TraceSection, Velocity, sample_depths
 from ..readers import segy
@@ -92,6 +93,7 @@ class TextHeaderDialog(QDialog):
         layout.addWidget(buttons)
         screen = self.screen().availableGeometry()
         self.resize(min(width + 60, screen.width() - 40), min(560, screen.height() - 80))
+        set_reading_order(self)
 
 
 class SegyBox(QGroupBox):

@@ -18,6 +18,7 @@ from qgis.PyQt.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QHBoxLa
                                  QPushButton, QVBoxLayout)
 
 from ..section.borehole_style import load_renderer, save_renderer
+from .focus_order import set_reading_order
 from .qgis_objects import handed_over
 
 REMOTE_PROVIDERS = ("WFS", "OAPIF", "arcgisfeatureserver")
@@ -131,6 +132,7 @@ class BoreholeStyleDialog(QDialog):
         row.addWidget(buttons)
         layout.addLayout(row)
         self.resize(720, 560)
+        set_reading_order(self)
 
     def reload_editor(self) -> None:
         """(Re)build QGIS's style editor on the copy's current renderer."""

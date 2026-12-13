@@ -10,6 +10,7 @@ from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox
                                  QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLineEdit,
                                  QScrollArea, QVBoxLayout, QWidget)
 
+from .focus_order import set_reading_order
 from ..core.borehole_curves import DASHES, FILLS, CurveStyle
 from ..section.borehole_draw import qcolor
 from ..section.borehole_style import curve_styles, save_curve_styles
@@ -116,6 +117,7 @@ class CurveStyleDialog(QDialog):
         layout.addWidget(scroll)
         layout.addWidget(buttons)
         self.resize(520, 420)
+        set_reading_order(self)
 
     def accept(self):
         styles = dict(self.styles)

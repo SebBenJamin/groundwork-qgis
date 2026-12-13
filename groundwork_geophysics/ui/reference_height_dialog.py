@@ -9,6 +9,7 @@ from qgis.PyQt.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayo
                                  QHBoxLayout, QLabel, QLineEdit, QPushButton, QRadioButton,
                                  QSpinBox, QVBoxLayout, QWidget)
 
+from .focus_order import set_reading_order
 from ..core.numbers import fmt, fmt_trim, parse
 
 TITLE = "Reference Height"
@@ -124,6 +125,7 @@ class ReferenceHeightDialog(QDialog):
                        self.distance_edit.textChanged, self.height_edit.textChanged):
             signal.connect(self._check)
         self._check()
+        set_reading_order(self)
 
     # -- values ------------------------------------------------------------------------------
     def _fill(self, current: dict) -> None:

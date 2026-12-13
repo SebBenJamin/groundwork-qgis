@@ -1,10 +1,10 @@
 """The one-line fit report of a placement, shown by Add Data and Profile Properties: how far the
-known points move when the model is pinned to them, in the warning style when that is more than
-half the gap between them."""
+known points move when the model is pinned to them, as a warning (QGIS's warning icon in
+front) when that is more than half the gap between them."""
 from __future__ import annotations
 
-#: the dialogs' warning look (the colour the warnings already used)
-WARNING_STYLE = "color: #9a5b00;"
+from .notes import WARNING
+
 #: the second sentence of a fit line that warns
 FIT_WARNING = "Check the station spacing or the station numbers."
 
@@ -22,6 +22,6 @@ def fit_line(fit, guessed: bool = False, note: str = "") -> tuple[str, bool]:
 
 
 def show_fit(label, text: str, warn: bool) -> None:
-    """Put a fit line on ``label``, in the warning style when it warns."""
+    """Put a fit line on ``label`` (a ``NoteLabel``), as a warning when it warns."""
+    label.set_kind(WARNING if warn else None)
     label.setText(text)
-    label.setStyleSheet(WARNING_STYLE if warn else "")

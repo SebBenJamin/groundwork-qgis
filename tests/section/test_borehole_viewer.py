@@ -1333,3 +1333,29 @@ def test_viewer_labels_and_curve_track_reach_the_entries_and_the_section(fake_do
     assert again.label_parts() == ("distance",) and again.track_spin.value() == 80
     again.deleteLater()
     _two_entries(prj)                                        # as the other tests leave it
+
+
+def test_the_axis_font_follows_the_application_font(qgis_app):
+    """It was 10 px whatever QGIS's font size; now 10 px at QGIS's default (12 px) and
+    larger with a larger font."""
+    from qgis.PyQt.QtGui import QFontInfo, QImage, QPainter
+    from qgis.PyQt.QtWidgets import QApplication
+
+    from groundwork_geophysics.section.borehole_viewer import AXIS_FONT_RATIO, _axis_font
+    image = QImage(10, 10, QImage.Format.Format_ARGB32)
+    before = QApplication.font()
+    painter = QPainter(image)
+    try:
+        app_px = QFontInfo(before).pixelSize()
+        assert _axis_font(painter).pixelSize() == round(app_px * AXIS_FONT_RATIO)
+        big = before.__class__(before)
+        big.setPixelSize(18)
+        QApplication.setFont(big)
+        assert _axis_font(painter).pixelSize() == 15
+        default = before.__class__(before)
+        default.setPixelSize(12)
+        QApplication.setFont(default)
+        assert _axis_font(painter).pixelSize() == 10              # the look at the default
+    finally:
+        painter.end()
+        QApplication.setFont(before)

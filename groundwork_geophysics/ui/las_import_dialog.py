@@ -9,6 +9,7 @@ from qgis.gui import QgsDoubleSpinBox
 from qgis.PyQt.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QHeaderView, QLabel,
                                  QTableWidget, QTableWidgetItem, QVBoxLayout)
 
+from .focus_order import set_reading_order
 from ..core.las_log import guess_borehole, read_las_log
 
 READY = "Ready"
@@ -81,6 +82,7 @@ class LasImportDialog(QDialog):
         layout.addWidget(buttons)
         self.resize(820, min(MAX_HEIGHT, 160 + 30 * len(self.paths)))
         self._sync()
+        set_reading_order(self)
 
     # -- reading what was chosen -------------------------------------------------------------
     def borehole(self, row: int) -> str | None:

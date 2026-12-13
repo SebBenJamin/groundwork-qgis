@@ -10,6 +10,7 @@ from qgis.PyQt.QtWidgets import (QDialog, QDialogButtonBox, QGroupBox, QLabel,
                                  QProgressDialog, QSizePolicy, QVBoxLayout)
 
 from ..section.apply_others import MEASURING, ONLY_THIS, TITLE, UNDO_HINT, Plan
+from .focus_order import set_reading_order
 from .profile_checklist import NO_PROFILE, ProfileChecklist
 
 WIDTH = 520
@@ -70,6 +71,7 @@ class ApplyDialog(QDialog):
         self.resize(min(WIDTH, screen.width() - 80),
                     min(self.sizeHint().height(), 580, screen.height() - 80))
         self._sync()
+        set_reading_order(self)
 
     def profile_ids(self) -> list:
         """The ticked profiles' ids."""

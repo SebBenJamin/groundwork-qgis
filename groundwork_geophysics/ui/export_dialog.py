@@ -10,6 +10,7 @@ from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox,
                                  QFormLayout, QLabel, QProgressDialog, QVBoxLayout)
 
+from .focus_order import set_reading_order
 from ..export.files import FORMATS, Result, export_scene
 from ..export.gather import Cancelled, gather, slices_note
 from .help import add_help_button, plugin_version
@@ -126,6 +127,7 @@ class ExportDialog(QDialog):
         self.resize(min(WIDTH, screen.width() - 80),
                     min(self.sizeHint().height(), 580, screen.height() - 80))
         self._check()
+        set_reading_order(self)
 
     def target(self) -> Path | None:
         text = self.folder.filePath().strip()

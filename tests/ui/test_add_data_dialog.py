@@ -165,7 +165,7 @@ def test_map_file_waits_for_the_line(qgis_app, make_dialog, project_store):
     dlg.placement.select_source("line")                     # no line layer is active
     text = dlg.summary_label.text()
     assert "once the line is chosen" in text and "Select exactly one line" in text
-    assert dlg.summary_label.styleSheet() == ""             # not an error of the file
+    assert dlg.summary_label.kind() is None                 # not an error of the file
 
 
 def test_map_file_on_an_existing_profile_reports_the_distance_from_the_line(
@@ -570,7 +570,7 @@ def test_a_sample_without_a_section_waits_for_add(qgis_app, make_dialog, project
     _index(box.vertical_combo, 1)
     _index(box.vertical_kind_combo, "depth")
     assert "the whole file is read on Add" in dlg.summary_label.text()
-    assert dlg.summary_label.styleSheet() == ""
+    assert dlg.summary_label.kind() is None
     dlg.accept()
     assert dlg.result() == 1, warnings_shown
     [p] = st.profiles()
@@ -636,7 +636,8 @@ def test_the_verdict_stays_above_the_buttons(qgis_app, make_dialog, project_stor
 
 
 def test_a_fit_that_warns_is_shown_in_the_warning_style(qgis_app, make_dialog, project_store):
-    from groundwork_geophysics.ui.fit_line import FIT_WARNING, WARNING_STYLE
+    from groundwork_geophysics.ui.fit_line import FIT_WARNING
+    from groundwork_geophysics.ui.notes import WARNING
 
     st, prj = project_store
     dlg = make_dialog(st, project=prj)
@@ -644,11 +645,12 @@ def test_a_fit_that_warns_is_shown_in_the_warning_style(qgis_app, make_dialog, p
     dlg.placement.set_positions_file(WILD / "positions_sparse.csv")
     dlg.placement.spacing_edit.setText("12")             # stations 16 and 20 land far off
     qgis_app.processEvents()
-    assert dlg.fit_label.styleSheet() == WARNING_STYLE
+    assert dlg.fit_label.kind() == WARNING                     # QGIS's warning icon in front
     assert dlg.fit_label.text().endswith(". " + FIT_WARNING)
     dlg.placement.spacing_edit.setText("5")
     qgis_app.processEvents()
-    assert dlg.fit_label.styleSheet() == "" and FIT_WARNING not in dlg.fit_label.text()
+    assert dlg.fit_label.kind() is None and FIT_WARNING not in dlg.fit_label.text()
+    assert dlg.fit_label.styleSheet() == ""                    # never a fixed colour
 
 
 def test_a_missing_file_says_what_to_do_here(qgis_app, make_dialog, project_store, tmp_path):
@@ -864,3 +866,37 @@ def test_the_depth_reached_rounds_half_up(qgis_app):
     assert depth_reached(12.5) == "13"              # from 10 m: whole metres
     assert depth_reached(6744.5) == "6 745"
     assert depth_reached(25.45, whole_from=None) == "25.5"   # radar: always one decimal
+
+
+@pytest.mark.parametrize("content", [
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + bytes(range(256)) * 4,    # a picture
+    bytes((i * 37) % 256 for i in range(4000)),                         # binary junk
+    "This is not a model.\nJust a few words of prose,\nand nothing to read.\n".encode(),
+])
+def test_a_file_no_reader_takes_is_said_first(qgis_app, make_dialog, project_store, tmp_path,
+                                              content):
+    from groundwork_geophysics.ui.add_data_dialog import NOT_READ
+    st, prj = project_store
+    path = tmp_path / "picture.dat"
+    path.write_bytes(content)
+    dlg = make_dialog(st, project=prj)
+    dlg.set_file(path)
+    qgis_app.processEvents()
+    assert dlg.summary_label.text() == NOT_READ.format(name="picture.dat")
+    assert not dlg.add_button.isEnabled() and dlg.add_button.toolTip() == \
+        NOT_READ.format(name="picture.dat")
+    assert dlg.columns_group.isHidden() and dlg._preview_group.isHidden()
+
+
+def test_a_text_table_is_still_offered_for_its_columns(qgis_app, make_dialog, project_store,
+                                                       tmp_path):
+    from groundwork_geophysics.ui.add_data_dialog import NOT_READ
+    st, prj = project_store
+    path = tmp_path / "odd.dat"
+    path.write_text("x;z;rho\n1,5;99,5;120,3\n2,5;99,0;130,1\n3,5;98,5;140,0\n",
+                    encoding="cp1252")
+    dlg = make_dialog(st, project=prj)
+    dlg.set_file(path)
+    qgis_app.processEvents()
+    assert not dlg.columns_group.isHidden()
+    assert NOT_READ.format(name="odd.dat") != dlg.summary_label.text()

@@ -25,6 +25,32 @@ LIGHT = C_M_PER_NS * 1e9
 NANOSECOND = 1e-9
 
 
+#: the units a SEG-Y radar file's sample interval field can be read in: seconds per count
+INTERVAL_UNITS = {"ps": 1e-12, "0.1ps": 1e-13, "ns": 1e-9}
+#: the units in words ("read as picoseconds")
+INTERVAL_WORDS = {"ps": "picoseconds", "0.1ps": "tenths of a picosecond", "ns": "nanoseconds"}
+
+
+@dataclass(frozen=True)
+class SampleInterval:
+    """How the sample interval field of a radar file that does not state its unit (SEG-Y: the
+    microsecond field holds a radar interval) is read: ``raw`` the number the file states,
+    ``unit`` the reading (``INTERVAL_UNITS``), ``why`` what the reading rests on ("chosen":
+    the user's; "text": the file's text header names the unit; "side": ``source``, a text
+    file beside it, states the interval (``stated``, s) or the time window; "window": nothing
+    states it, the reading gives a radar time window)."""
+    raw: float
+    unit: str
+    why: str
+    source: str = ""
+    stated: float | None = None
+
+    @property
+    def step(self) -> float:
+        """The sample interval in seconds."""
+        return self.raw * INTERVAL_UNITS[self.unit]
+
+
 @dataclass
 class RadarInfo:
     """What a radar file's headers say (no samples read)."""
@@ -50,6 +76,17 @@ class RadarInfo:
     #: the leading samples of every trace that are not radar data (GSSI: a scan counter and
     #: marks); kept as stored, they are left out of what is drawn and estimated
     reserved: int = 0
+    #: how the sample interval was read, for a file that does not state its unit (SEG-Y)
+    interval: SampleInterval | None = None
+    #: the CRS of the positions in ``positions`` (key "gps"): None for GPS fixes in WGS84
+    #: degrees; for a file's own map positions (SEG-Y trace headers) the CRS the file names
+    #: ("EPSG:32632"), "" when it names none (then asked)
+    positions_crs: str | None = None
+    #: where those positions are taken from, in words ("the source X/Y fields")
+    positions_from: str = ""
+    #: the sentence for a file without distances along the line ("" for the radar default:
+    #: recorded without a distance wheel)
+    no_distance: str = ""
 
 
 @dataclass(frozen=True)
@@ -86,7 +123,64 @@ KIND, METHOD = "gpr_section", "gpr"
 
 
 #: the readers of radar files; each module has ``inspect`` and ``sample_traces``
-READERS = ("gssi_dzt", "gssi_nx", "pulseekko", "impulseradar", "ids_dt")
+READERS = ("gssi_dzt", "gssi_nx", "pulseekko", "impulseradar", "ids_dt", "segy_radar")
+
+#: a radar source: a file, or one channel of a file that holds the channels of a swath
+#: (SEG-Y), written "<path>|channel=3;interval_unit=ps". The reader options that pick what
+#: is read from the file go after the mark, so that functions that take a path alone
+#: (``inspect``, ``sample_traces``, ``array_place``, ``gps_positions``) read the same as the
+#: dataset; the file on disk is the part before it.
+SOURCE_MARK = "|"
+SOURCE_KEYS = ("channel", "interval_unit")
+
+
+def split_source(source) -> tuple[Path, dict]:
+    """``(the file, the reader options the source names)`` of a radar source; a plain path
+    gives ``(path, {})``. "channel" is an int, the others strings."""
+    text = str(source)
+    head, mark, tail = text.rpartition(SOURCE_MARK)
+    if not mark or "=" not in tail:
+        return Path(text), {}
+    options = {}
+    for part in tail.split(";"):
+        key, eq, value = part.partition("=")
+        if not eq or key not in SOURCE_KEYS:
+            return Path(text), {}
+        if key == "channel":
+            try:
+                options[key] = int(value)
+            except ValueError:
+                return Path(text), {}
+        else:
+            options[key] = value
+    return Path(head), options
+
+
+def radar_source(path, options: dict | None = None) -> str:
+    """The radar source of ``path`` (a file or a source) read with ``options``: the options
+    of ``SOURCE_KEYS`` among them added to (and over) those the source names; the plain path
+    when there are none."""
+    file, named = split_source(path)
+    for key in SOURCE_KEYS:
+        value = (options or {}).get(key)
+        if value is not None and value != "":
+            named[key] = value
+    if not named:
+        return str(file)
+    return str(file) + SOURCE_MARK + ";".join(f"{k}={named[k]}" for k in SOURCE_KEYS
+                                              if k in named)
+
+
+def file_of(source) -> Path:
+    """The file on disk a radar source is read from."""
+    return split_source(source)[0]
+
+
+def shown_name(source) -> str:
+    """A radar source as the user reads it: the file's name, and the channel when the source
+    is one channel of a file ("2025-01-17-004.sgy, channel 3")."""
+    file, named = split_source(source)
+    return f"{file.name}, channel {named['channel']}" if "channel" in named else file.name
 
 
 def module_of(reader: str):

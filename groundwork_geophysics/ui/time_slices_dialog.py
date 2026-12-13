@@ -19,6 +19,7 @@ from ..core.numbers import fmt_trim
 from ..section.scale_dialog import DEWOW_TEXT
 from ..section.time_slices import (DEWOW_PERIODS, RadarProfile, SliceOptions, radar_profiles,
                                    shared_velocity, shortest_record, suggested_dewow)
+from .focus_order import set_reading_order
 from .help import add_help_button
 from .profile_checklist import (DESELECT_ALL_TIP, NO_PROFILE, SELECT_ALL_TIP,  # noqa: F401
                                 ProfileChecklist, counted)
@@ -178,6 +179,7 @@ class TimeSlicesDialog(QDialog):
         self.resize(min(max(480, hint.width() + 40), 1000, screen.width() - 80),
                     min(hint.height() + 80, 580, screen.height() - 80))
         self._sync()
+        set_reading_order(self)
 
     # -- building ----------------------------------------------------------------------------
     def _profiles_group(self, saved: SliceSettings) -> QGroupBox:

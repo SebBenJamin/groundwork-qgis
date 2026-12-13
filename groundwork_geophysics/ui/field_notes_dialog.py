@@ -13,6 +13,7 @@ from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialo
                                  QLabel, QLineEdit, QPlainTextEdit, QPushButton, QTableWidget,
                                  QTableWidgetItem, QVBoxLayout)
 
+from .focus_order import set_reading_order
 from ..core.field_notes import (FieldNote, clamp_to_profile, note_range, on_profile,
                                 stations_to_chainage)
 from ..core.interpretation import new_id
@@ -93,6 +94,7 @@ class NoteForm(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
+        set_reading_order(self)
 
     def note(self) -> FieldNote:
         n = self._note
@@ -165,6 +167,7 @@ class FieldNotesDialog(QDialog):
         layout.addLayout(row)
         self.resize(760, 420)
         self.refresh()
+        set_reading_order(self)
 
     # -- content -------------------------------------------------------------------------------
     def notes(self) -> list[FieldNote]:

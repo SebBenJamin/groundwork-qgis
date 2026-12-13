@@ -36,6 +36,13 @@ def _own_styled_layers(store, project) -> list:
     return [*interp_layers(store, project).values(),
             *field_note_layers(store, project).values()]
 
+
+def _drawn_interp_layers(store, project) -> list:
+    """The interpretation layers whose ticks in the Layers panel the section follows."""
+    from .section.interp_render import LAYER_BY_KIND
+    layers = interp_layers(store, project)
+    return [layers[name] for name in LAYER_BY_KIND.values() if name in layers]
+
 MENU_TITLE = NAME
 _ICON_DIR = Path(__file__).parent / "icons"
 
@@ -351,13 +358,17 @@ class WorkbenchPlugin:
             self.provider.layer_exists = lambda layer_id: project.mapLayer(layer_id) is not None
             self.provider.interp_layers = lambda: interp_layers(store, project)
             self.style_watch = StyleWatch(project, partial(_own_styled_layers, store, project),
-                                          self.provider.notify_redraw)
+                                          self.provider.notify_redraw,
+                                          on_shown=self.provider.notify_interp_shown,
+                                          shown_layers=partial(_drawn_interp_layers, store,
+                                                               project))
             self.provider.near_miss = read_settings(project).near_miss
             self.provider.on_context_error = self._log_context_error
             self.provider.on_data_change.append(self._schedule_derived)
             self.provider.on_data_change.append(self._radar_may_differ)  # a first radargram
             self._sync_derived(create=True, keep=from_project)
             self.provider.on_change.append(self._schedule_3d)
+            self.provider.on_interp_change.append(self._interp_changed_3d)
             self.provider.on_channel.append(self._channel_shown)
             self.provider.on_data_change.append(lambda: self._schedule_3d(boreholes=True))
             try:        # pictures saved before they shared one budget: never loaded again
@@ -470,6 +481,16 @@ class WorkbenchPlugin:
             self._view3d_timer.timeout.connect(
                 lambda: self._sync_3d(boreholes=self._view3d_boreholes))
         self._view3d_timer.start(300)
+
+    def _interp_changed_3d(self) -> None:
+        """The interpretation was edited: the 3D view's section pictures draw it, so they
+        are refilled when a 3D map view is open; otherwise they are only noted as out of date
+        (as ``_fill_3d`` does), since an edit takes no model or profile out of the 3D
+        layers."""
+        if view3d_view.views_open(self.iface):
+            self._schedule_3d()
+        else:
+            self._view3d_stale = True
 
     def _sync_3d(self, create: bool = False, boreholes: bool = True, then=None) -> dict:
         """Refill the Show in 3D layers (created only when the user asks); never raises out
@@ -1115,21 +1136,28 @@ class WorkbenchPlugin:
         counts["channels"] = len(group.channels) if group is not None else 0
         if not profile_actions.confirm_delete(self.iface.mainWindow(), name, counts):
             return
-        if self.dock is not None and self.dock.current_profile_id() == pid:
-            self.dock._close_profile()
-        self.store.delete_profile(pid)
-        project = QgsProject.instance()
-        refresh_layers(self.store, project)
-        if self.store.has_interpretation() and self.dock is not None:
-            self.dock.interp.changed()               # rebuild the 3D and map layers
-        if self.store.has_field_notes():
-            after_change(self.store, self.provider, project)
-        self.provider.forget_profile(pid)            # its channel shown, its layer order
-        self.provider.notify_changed()
-        if self.dock is not None:
-            self.dock._fill_combo()
-        self.attach_plates()                         # a plate of it shows "not found"
-        self._update_actions()
+        from qgis.PyQt.QtCore import Qt as QtNs
+        from qgis.PyQt.QtGui import QGuiApplication
+        # a second or so: the layers, the interpretation and the plates follow
+        QGuiApplication.setOverrideCursor(QtNs.CursorShape.WaitCursor)
+        try:
+            if self.dock is not None and self.dock.current_profile_id() == pid:
+                self.dock._close_profile()
+            self.store.delete_profile(pid)
+            project = QgsProject.instance()
+            refresh_layers(self.store, project)
+            if self.store.has_interpretation() and self.dock is not None:
+                self.dock.interp.changed()           # rebuild the 3D and map layers
+            if self.store.has_field_notes():
+                after_change(self.store, self.provider, project)
+            self.provider.forget_profile(pid)        # its channel shown, its layer order
+            self.provider.notify_changed()
+            if self.dock is not None:
+                self.dock._fill_combo()
+            self.attach_plates()                     # a plate of it shows "not found"
+            self._update_actions()
+        finally:
+            QGuiApplication.restoreOverrideCursor()
         self._info(f"Profile “{name}” deleted from the Groundwork project.")
 
     def _info(self, text: str):

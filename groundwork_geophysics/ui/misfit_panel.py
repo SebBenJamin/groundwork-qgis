@@ -11,6 +11,8 @@ from matplotlib.figure import Figure
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import QDialog, QLabel, QVBoxLayout
 
+from .focus_order import set_reading_order
+from ..core.numbers import fmt, fmt_count
 from ..section.data import layer_name
 
 
@@ -62,6 +64,7 @@ class MisfitSummary(QDialog):
         lay.addWidget(self.numbers)
         lay.addWidget(self.plot, 1)
         self.resize(460, 380)
+        set_reading_order(self)
 
     def show_layer(self, layer) -> None:
         if layer.mesh is None or layer.mesh.readings is None:
@@ -70,16 +73,16 @@ class MisfitSummary(QDialog):
         mis = r.misfit()
         n_ok = int(np.isfinite(mis).sum())
         lines = [f"<b>{layer_name(layer.dataset)}</b>",
-                 f"{len(r)} readings, {n_ok} with a misfit"]
+                 f"{fmt_count(len(r))} readings, {fmt_count(n_ok)} with a misfit"]
         rms = r.rms()
         if rms is not None:
-            lines.append(f"RMS misfit: {rms:.1f} {r.misfit_unit}".rstrip())
+            lines.append(f"RMS misfit: {fmt(rms, 1)} {r.misfit_unit}".rstrip())
         chi2 = r.chi2()
         if chi2 is not None:
-            lines.append(f"χ²: {chi2:.2f} (with the file's data errors, plain least squares; "
+            lines.append(f"χ²: {fmt(chi2, 2)} (with the file's data errors, plain least squares; "
                          f"the inversion's own χ² may weight robustly)")
         if r.stated_rms:
-            lines.append(f"RMS stated by the file: {r.stated_rms:.1f} %")
+            lines.append(f"RMS stated by the file: {fmt(r.stated_rms, 1)} %")
         opts = layer.dataset.reader_options or {}
         lines.append(f"Source: {layer.dataset.source_path}")
         if opts.get("response"):

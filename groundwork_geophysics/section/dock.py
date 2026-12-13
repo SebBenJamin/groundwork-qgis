@@ -16,7 +16,7 @@ from qgis.core import (QgsApplication, QgsCoordinateReferenceSystem, QgsLineStri
                        QgsProfilePoint, QgsProject, QgsSettings)
 from qgis.gui import QgsElevationProfileCanvas, QgsPlotToolPan
 from qgis.PyQt import sip
-from qgis.PyQt.QtCore import QEvent, QLineF, QRectF, Qt, QTimer, pyqtSignal
+from qgis.PyQt.QtCore import QEvent, QLineF, QLocale, QRectF, Qt, QTimer, pyqtSignal
 from qgis.PyQt.QtGui import QColor, QKeySequence, QPen, QShortcut
 from qgis.PyQt.QtWidgets import (QApplication, QComboBox, QDockWidget, QDoubleSpinBox,
                                  QGraphicsEllipseItem,
@@ -46,7 +46,12 @@ AUTO_VE = 0.0                   # the VE box's "Auto": the exaggeration that fil
 SPLITTER_KEY = f"{LEGACY_ID}/section/splitter"
 IMAGE_DIR_KEY = f"{LEGACY_ID}/section/image_dir"   # where Save Section Image… saved last
 DEFAULT_VE = AUTO_VE
-HINT_NO_PROJECT = "No project open."
+#: the empty panel's hint (in the middle of the section; the line under it stays
+#: empty, so that it is said once): what to do next, with the menu entries' own words
+HINT_NO_PROJECT = ("No Groundwork project is open. Start one with Groundwork › New Groundwork "
+                   "Project… or open one with Groundwork › Open Groundwork Project…")
+HINT_NO_PROFILES = ("This project has no profiles yet: make one with Groundwork › New "
+                    "Profile… or Groundwork › Add Data…")
 HINT_NO_PROFILE = "Choose a profile above, or pick one on the map."
 #: said once a session, when a profile with a row of channels is first shown
 CHANNELS_HINT = ("Left / Right arrow keys or the wheel over the row step through the "
@@ -160,24 +165,97 @@ def _registered_source_for(provider):
 LOCAL_INFO = "Local section: no heights yet, values are depth below the surface"
 #: the line under the section while the ground differs from the interpretation's
 GROUND_CHANGED = "The ground line changed since this interpretation was drawn (by up to {x} m)."
+#: beside that line while pieces of the open profile are switched off in the Layers panel
+HIDDEN_NOTE = "{n} interpretation pieces hidden by layer visibility"
+HIDDEN_NOTE_ONE = "1 interpretation piece hidden by layer visibility"
+HIDDEN_TIP = ("Switched off in QGIS's Layers panel: tick the interpretation layer, its group "
+              "or its symbol there to show them again")
 
 
 class Readout(QLabel):
     """One line under the section. Its text never sizes the panel (a long readout over
     cores or crossings widened the panel, and the locked-scale canvas seemed to zoom in);
-    what does not fit is cut off, and the tooltip shows it all."""
+    what does not fit is cut off, and the tooltip shows it all.
 
-    def __init__(self, lines: int = 2):
+    ``wrap_to`` > ``lines``: a text too long for its lines is wrapped onto up to ``wrap_to``
+    lines (the last one cut with "…"), the label taller by as many lines; it gets lower again
+    only with ``reset_lines`` (the canvas, re-fitted to a lower label, could change the text
+    again and the label would swing between two heights). ``text()`` is the whole text."""
+
+    def __init__(self, lines: int = 2, wrap_to: int = 0):
         super().__init__()
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.setMinimumWidth(1)
+        self._full = ""
+        self._lines = self._shown_lines = lines
+        self._wrap_to = max(lines, wrap_to)
+        if wrap_to > lines:
+            self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         # always two lines tall: a second line (e.g. over a borehole) must not shrink the
         # canvas, which would re-fit the section while the user reads it
-        self.setFixedHeight(lines * self.fontMetrics().lineSpacing() + 4)
+        self._set_lines(lines)
+
+    def _set_lines(self, n: int) -> None:
+        self._shown_lines = n
+        self.setFixedHeight(n * self.fontMetrics().lineSpacing() + 4)
+
+    def text(self) -> str:                      # the whole text, also when it is wrapped
+        return self._full
 
     def setText(self, text):
-        super().setText(text)
+        self._full = text
         self.setToolTip(text)
+        self._fit()
+
+    def reset_lines(self) -> None:
+        """As low as its own lines again (the next text decides whether it wraps)."""
+        if self._shown_lines != self._lines:
+            self._set_lines(self._lines)
+        self._fit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._wrap_to > self._lines and event.size().width() != event.oldSize().width():
+            self.reset_lines()                  # another width: wrapped anew (the canvas's
+                                                # re-fit changes heights only)
+
+    def _fit(self) -> None:
+        text = self._full
+        if self._wrap_to <= self._lines or not text:
+            super().setText(text)
+            return
+        lines = _wrapped(text, self.font(), max(1, self.contentsRect().width()))
+        need = min(self._wrap_to, len(lines))
+        if need > self._shown_lines:
+            self._set_lines(need)
+        n = self._shown_lines
+        shown = [part for _start, part in lines[:n]]
+        if len(lines) > n:                      # the last line shown takes the rest, cut
+            shown[-1] = self.fontMetrics().elidedText(
+                text[lines[n - 1][0]:], Qt.TextElideMode.ElideRight,
+                max(1, self.contentsRect().width()))
+        super().setText("\n".join(shown))
+
+
+def _wrapped(text: str, font, width: int) -> list[tuple[int, str]]:
+    """``text`` broken into lines of at most ``width`` pixels in ``font``, at word
+    boundaries (as a label with word wrap breaks it): (where each starts, its text)."""
+    from qgis.PyQt.QtGui import QTextLayout, QTextOption
+    layout = QTextLayout(text, font)
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapMode.WordWrap)
+    layout.setTextOption(option)
+    layout.beginLayout()
+    lines = []
+    while True:
+        line = layout.createLine()
+        if not line.isValid():
+            break
+        line.setLineWidth(width)
+        start = line.textStart()
+        lines.append((start, text[start:start + line.textLength()].rstrip()))
+    layout.endLayout()
+    return lines or [(0, text)]
 
 
 class SectionDock(QDockWidget):
@@ -296,6 +374,7 @@ class SectionDock(QDockWidget):
         self._pin_scene_rect()
 
         self.layer_list = LayerList()
+        self.layer_list.hide_empty_text()       # nothing open yet
         self.layer_list.apply_all_requested.connect(self.apply_style_to_all)
         self.layer_list.style_changed.connect(self._layers_changed)
         self.layer_list.dataset_removed.connect(self._layers_changed)
@@ -307,10 +386,17 @@ class SectionDock(QDockWidget):
         self.readout = Readout()
         self._reference_error: str | None = None     # set while a reference step applies
         self.readout.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.info = Readout(lines=1)           # which electrodes are shown, local section
+        # which electrodes are shown, local section: a long text wraps onto a second line
+        self.info = Readout(lines=1, wrap_to=2)
         self.info.hide()
-        self.errors = QLabel()
-        self.errors.setStyleSheet("color: #c00000;")
+        from ..ui.notes import ERROR, NoteLabel, mute
+        # beside it: how many pieces of the open profile are switched off in QGIS's Layers
+        # panel, so that the section never looks empty without a reason
+        self.hidden_note = NoteLabel(kind=None)
+        mute(self.hidden_note)
+        self.hidden_note.setToolTip(HIDDEN_TIP)
+        self.hidden_note.hide()
+        self.errors = NoteLabel(kind=ERROR)
         self.errors.setWordWrap(True)
         self.errors.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.errors.hide()
@@ -371,6 +457,7 @@ class SectionDock(QDockWidget):
         self.zoom_map_button.clicked.connect(self._zoom_map)
         self.profile_changed.connect(self._sync_zoom_map)
         self.profile_changed.connect(self._sync_steps)
+        self.profile_changed.connect(self._interp_hidden_changed)
         self._sync_zoom_map()
         self._sync_steps()
         top.addWidget(self.zoom_map_button)
@@ -450,7 +537,10 @@ class SectionDock(QDockWidget):
             shortcut.activated.connect(slot)
         layout.addLayout(self.interp.bar)
         layout.addWidget(splitter, 1)
-        layout.addWidget(self.info)
+        info_row = QHBoxLayout()
+        info_row.addWidget(self.info, 1)
+        info_row.addWidget(self.hidden_note)
+        layout.addLayout(info_row)
         layout.addWidget(self.readout)
         layout.addWidget(self.errors)
         self.setWidget(body)
@@ -461,6 +551,9 @@ class SectionDock(QDockWidget):
         self._refresh_timer = QTimer(self)      # coalesces bursts of provider changes
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.timeout.connect(self._refresh_now)
+        self._interp_timer = QTimer(self)       # an interpretation edit: the section only
+        self._interp_timer.setSingleShot(True)
+        self._interp_timer.timeout.connect(self._redraw_interp)
         self._set_hint()
 
     # -- provider ----------------------------------------------------------------------------
@@ -476,8 +569,15 @@ class SectionDock(QDockWidget):
                 self.provider.on_channel.remove(self._on_channel)
             if self._reload_interp_layers in self.provider.on_interp_rebuilt:
                 self.provider.on_interp_rebuilt.remove(self._reload_interp_layers)
+            if self._on_interp_changed in self.provider.on_interp_change:
+                self.provider.on_interp_change.remove(self._on_interp_changed)
+            if self._on_interp_changed in self.provider.on_interp_shown:
+                self.provider.on_interp_shown.remove(self._on_interp_changed)
+            if self._interp_hidden_changed in self.provider.on_interp_hidden:
+                self.provider.on_interp_hidden.remove(self._interp_hidden_changed)
         clear_sources(self.canvas)
         self._refresh_timer.stop()
+        self._interp_timer.stop()
         self._channel_timer.stop()
         self._warmer.cancel()
         self.provider = provider
@@ -490,6 +590,10 @@ class SectionDock(QDockWidget):
             provider.on_change.append(self._on_provider_changed)
             provider.on_channel.append(self._on_channel)
             provider.on_interp_rebuilt.append(self._reload_interp_layers)
+            provider.on_interp_change.append(self._on_interp_changed)
+            # a tick in QGIS's Layers panel: the section only, as after an edit
+            provider.on_interp_shown.append(self._on_interp_changed)
+            provider.on_interp_hidden.append(self._interp_hidden_changed)
             if self._source is not None:
                 self.canvas.setSources([self._source])
         self._fill_combo()
@@ -564,6 +668,51 @@ class SectionDock(QDockWidget):
     def _on_provider_changed(self) -> None:
         if not sip.isdeleted(self):
             self._refresh_timer.start(0)
+
+    def _on_interp_changed(self) -> None:
+        if not sip.isdeleted(self):
+            self._interp_timer.start(0)
+
+    @one_pass
+    def _redraw_interp(self) -> None:
+        """Only the interpretation changed (``SectionDataProvider.notify_interp``): the
+        section is drawn again and the line under it (whether the ground line changed under
+        the interpretation) said again; the profile list, the Layers list and the models
+        stay as they are, nothing is read or placed again."""
+        if self.provider is None or self._profile is None or self._wanted is not None:
+            return                              # nothing open, or another one opens soon
+        if self._refresh_timer.isActive():
+            return                              # a whole refresh is on its way: drawn there
+        self._update_info()
+        self.canvas.refresh()
+
+    def _interp_hidden_changed(self, profile_id=None) -> None:
+        """What of the interpretation the section leaves out changed (switched off in QGIS's
+        Layers panel): the note beside the info line says how many pieces; a hidden piece is
+        neither selected nor snapped to."""
+        if sip.isdeleted(self) or not hasattr(self, "hidden_note"):
+            return
+        current = self.current_profile_id() if self._profile is not None else None
+        if profile_id is not None and profile_id != current:
+            return
+        hidden = self.provider.hidden_pieces(current) \
+            if self.provider is not None and current is not None else {}
+        n = len(hidden)
+        self.hidden_note.setText("" if not n else HIDDEN_NOTE_ONE if n == 1
+                                 else HIDDEN_NOTE.format(n=QLocale().toString(n)))
+        self.hidden_note.setVisible(bool(n))
+        # the tooltip names what is switched off, as the Layers panel names it
+        why = [f"{w[:1].upper()}{w[1:]}." for w in sorted(set(hidden.values()))]
+        self.hidden_note.setToolTip("\n".join([HIDDEN_TIP] + why) if why else HIDDEN_TIP)
+        interp = getattr(self, "interp", None)
+        if interp is None:
+            return
+        interp._targets = None                  # snapped to: only what is drawn
+        tool = self.canvas.tool()
+        selected = getattr(tool, "selected", None)
+        if selected is not None and selected.id in hidden and \
+                getattr(tool, "_drag", None) is None:
+            tool.select(None)
 
     # -- the channels of an array radar ----------------------------------------------------------
     def shown_channel(self):
@@ -662,6 +811,8 @@ class SectionDock(QDockWidget):
         self._stepping = False
         self._fill_combo()
         self.topo.sync()
+        if self._profile is None and self._wanted is None:
+            self._set_hint()                    # the first profile made, or the last deleted
         if self._profile is None or self._wanted is not None:
             return                              # nothing open, or another one opens soon
         try:
@@ -798,8 +949,9 @@ class SectionDock(QDockWidget):
         self._set_curve(profile)
         if self._source is not None and is_cleared(self.canvas):
             self.canvas.setSources([self._source])
-        self._sync_layers()
-        self._update_info()
+        with self.provider.store.reading():     # one open file for the Layers list and notes
+            self._sync_layers()
+            self._update_info()
         self.canvas.refresh()
         self.zoom_full()
         self.show_cursor(None)
@@ -957,6 +1109,7 @@ class SectionDock(QDockWidget):
         self.fit.reset()
         self.canvas.clear()
         self.layer_list.set_layers(self.provider, [])
+        self.layer_list.hide_empty_text()       # the panel says what to do, once
         self._sync_arrow_keys()
         self.layer_list.set_fill_offers([])
         self._show_errors([])
@@ -984,15 +1137,20 @@ class SectionDock(QDockWidget):
         if self._reveal is not None and self._reveal in self.layer_list.dataset_ids():
             self.layer_list.reveal(self._reveal)
             self._reveal = None
-        from .layer_list import error_line
+        from .layer_list import MISSING_PATHS_TIP, error_line
         # the channels of a swath whose files are not found: one line for all of them
         missing = set(self.layer_list.missing_channels()) \
             if self.layer_list.channel_group() is not None else set()
         swath, paths = self.layer_list.missing_lines(self._profile.name) \
             if missing and self._profile is not None else ("", "")
+        broken = [la for la in layers if la.error is not None and la.dataset.id not in missing]
+        lost = {la.dataset.id for la in broken if self.layer_list.file_missing(la.dataset.id)}
+        if lost:                                # a file not found: its full path in the tip
+            found = "\n".join(str(self.provider.source_path(la.dataset)) for la in broken
+                              if la.dataset.id in lost)
+            paths = "\n\n".join(p for p in (paths, MISSING_PATHS_TIP.format(paths=found)) if p)
         self._show_errors(([swath] if swath else []) +
-                          [error_line(la) for la in layers
-                           if la.error is not None and la.dataset.id not in missing], paths)
+                          [error_line(la, la.dataset.id in lost) for la in broken], paths)
         self._sync_missing_hint()
 
     def _sounding_sets(self) -> list[tuple[str, str, int, float]]:
@@ -1031,6 +1189,7 @@ class SectionDock(QDockWidget):
     def info_text(self) -> str:
         return self.info.text()
 
+    @one_pass
     def _update_info(self) -> None:
         """Say which electrodes the section shows, that a local section is in depth, and
         that the ground line comes from the soundings' elevations when it does, and where
@@ -1065,6 +1224,7 @@ class SectionDock(QDockWidget):
             self.interp.refresh_ground(change)
         self._info_parts = parts
         self._show_info()
+        self.info.reset_lines()                 # another profile or other data: wrapped anew
 
     @one_pass
     def _show_info(self, *_args) -> None:
@@ -1792,14 +1952,18 @@ class SectionDock(QDockWidget):
         if self.provider is None:
             text = HINT_NO_PROJECT
         elif self._profile is None:
-            text = HINT_NO_PROFILE
+            text = HINT_NO_PROFILE if self.profile_combo.count() > 1 else HINT_NO_PROFILES
         else:
             text = getattr(self, "_tool_hint", None) or HINT_HOVER
-            if text == HINT_HOVER and getattr(self, "_channels_hint_due", False):
-                text = CHANNELS_HINT            # once a session, until the mouse reads values
-        self.readout.setText(text)
-        if self._profile is None:
+            # once a session, until the mouse reads values; only where there are channels
+            if text == HINT_HOVER and getattr(self, "_channels_hint_due", False) and \
+                    self.layer_list.has_channel_row():
+                text = CHANNELS_HINT
+        if self._profile is None:               # said once: in the middle, not below too
+            self.readout.setText("")
             self.empty_hint.setText(HINT_NO_PROFILE_LINK if text == HINT_NO_PROFILE else text)
+        else:
+            self.readout.setText(text)
 
 
 def _shifted_snapshot(before: dict, dz: float) -> dict:

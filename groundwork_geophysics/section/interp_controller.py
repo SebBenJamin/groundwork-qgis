@@ -10,7 +10,7 @@ import weakref
 import numpy as np
 
 from qgis.core import QgsExpressionContextUtils, QgsProject
-from qgis.PyQt.QtCore import QObject
+from qgis.PyQt.QtCore import QObject, QTimer
 from qgis.PyQt.QtWidgets import QButtonGroup, QHBoxLayout, QMenu, QMessageBox, QToolButton
 
 from ..core.interpretation import (InterpFeature, InterpPiece, clamp_to_surface, new_id,
@@ -43,6 +43,9 @@ KEPT = "The interpretation keeps its elevations."
 GROUND_FAILED = "The interpretation could not be saved: {error}. Nothing was changed."
 LAYERS_NOT_REFRESHED = ("The interpretation was saved, but the interpretation layers on the "
                         "map could not be refreshed: {error}.")
+#: after an edit the map's interpretation layers read the new shapes this much later (ms),
+#: once for a burst of edits, so that the section shows the edit first
+LAYERS_RELOAD_MS = 150
 #: a piece stored at elevations on a profile that lost its heights
 KEEPS_ELEVATIONS = ("This piece keeps the elevations it was drawn at. It can be edited again "
                     "when the profile has heights.")
@@ -107,6 +110,11 @@ class InterpController(QObject):
         self.tool = None
         self._sync = None
         self._targets = None                    # (exclude, SnapTargets): no store reads per move
+        #: the map's layers read an edit's shapes after the section showed it (``changed``)
+        self._layers_timer = QTimer(self)
+        self._layers_timer.setSingleShot(True)
+        self._layers_timer.timeout.connect(self._reload_layers_now)
+        self._layers_store = None
         #: (feature, type suggestions, names in use) -> edited feature or None (cancel).
         #: Every drawn piece starts its own feature: interpretation stays per profile;
         #: linking across profiles is a separate, deliberate step.
@@ -211,6 +219,7 @@ class InterpController(QObject):
         #: asks the user to confirm a deletion; tests replace it
         self.confirm = lambda text: QMessageBox.question(
             self.dock, "Interpretation", text) == QMessageBox.StandardButton.Yes
+        self.versions.refresh()                 # greyed out, saying why, until a profile opens
         dock.profile_changed.connect(self._profile_changed)
 
     @property
@@ -242,7 +251,7 @@ class InterpController(QObject):
         from ..core.interp_snap import SnapTargets
         if self._targets is not None and self._targets[0] == exclude:
             return self._targets[1]
-        verts = [v for p in self.current_pieces() if p.id != exclude for v in p.vertices]
+        verts = [v for p in self.shown_pieces() if p.id != exclude for v in p.vertices]
         bounds = []
         try:
             ctx = self.dock.provider.drawn_context(self.dock.current_profile_id())
@@ -326,6 +335,12 @@ class InterpController(QObject):
         if not store.has_interpretation():
             return []
         return store.pieces(store.current_version().id, self.dock.current_profile_id())
+
+    def shown_pieces(self) -> list:
+        """``current_pieces`` without those switched off in QGIS's Layers panel: what the
+        section draws, and all that can be picked or snapped to."""
+        hidden = self.dock.provider.hidden_pieces(self.dock.current_profile_id())
+        return [p for p in self.current_pieces() if p.id not in hidden]
 
     def start(self, kind: str) -> None:
         self._targets = None
@@ -442,22 +457,23 @@ class InterpController(QObject):
         if self.decide_ground() is None:        # the ground changed under it: cancelled
             return
         try:                                    # a tool event never raises
-            store.ensure_interpretation()
-            version = store.current_version()
-            dataset, dversion = self._based_on(profile_id)
-            points = clamp_to_surface(points, self.surface())
-            # drawn on a channel of an array radar, the piece belongs to that channel
-            piece = normalise(InterpPiece(
-                new_id(), version.id, "", profile_id, kind, points, based_on_dataset=dataset,
-                based_on_version=dversion,
-                channel_dataset=self.dock.provider.drawing_channel(profile_id)))
-            names = self._names_on_profile(store, version.id, profile_id)
-            types = type_suggestions(store.used_types())
+            with store.reading():               # one open file for all these questions
+                store.ensure_interpretation()
+                version = store.current_version()
+                dataset, dversion = self._based_on(profile_id)
+                points = clamp_to_surface(points, self.surface())
+                # drawn on a channel of an array radar, the piece belongs to that channel
+                piece = normalise(InterpPiece(
+                    new_id(), version.id, "", profile_id, kind, points,
+                    based_on_dataset=dataset, based_on_version=dversion,
+                    channel_dataset=self.dock.provider.drawing_channel(profile_id)))
+                names = self._names_on_profile(store, version.id, profile_id)
+                types = type_suggestions(store.used_types())
+                self.drawn_on = self._drawn_on_text(piece)  # the form says which channel
         except (*STORE_ERRORS, KeyError) as exc:
             self.notify(GROUND_FAILED.format(error=exc))
             return
         feature = InterpFeature(new_id(), version.id, author=current_author())
-        self.drawn_on = self._drawn_on_text(piece)  # the form says which channel
         edited = self.form_factory(feature, types, names)
         if edited is None:
             return
@@ -468,26 +484,68 @@ class InterpController(QObject):
         # what is remembered goes with the step: whether the piece was drawn without heights,
         # and the ground the pieces hang on (undo and redo put both back exactly)
         try:
-            without = self._drawn_without_heights(profile_id)
+            with store.reading():
+                without = self._drawn_without_heights(profile_id)
+                states = self._states(profile_id, piece, without)
         except (*STORE_ERRORS, KeyError) as exc:
             self.notify(GROUND_FAILED.format(error=exc))
             return
-        states = self._states(profile_id, piece, without)
         if states is not None:
             self.undo.push("Add piece", (None, None, states[0]), (edited, piece, states[1]))
+            from .interp_visibility import say_if_hidden
+            say_if_hidden(self, piece, edited)
 
-    def changed(self, _version_id: str | None = None) -> None:
+    def changed(self, _version_id: str | None = None, pieces=None, features=(),
+                written: bool = False) -> None:
         """Rebuild the derived layers from the current version (map and 3D never show a
-        frozen one), add them if new, redraw the section (which shows the chosen version)."""
-        from ..ui.interp_layers import add_interp_layers, reload_interp_layers
+        frozen one), add them if new, redraw the section (which shows the chosen version).
+        ``pieces`` (ids): an edit of only these pieces and of the features ``features``
+        (ids): only their map and 3D shapes are written anew (in the store, before this
+        returns; ``written``: the edit's own write did that already), only the section is
+        drawn again at once, and the map's layers read the new shapes a moment later
+        (``LAYERS_RELOAD_MS``), once for a burst of edits."""
+        from ..ui.interp_layers import (add_interp_layers, reload_interp_layers,
+                                        sync_interp_categories)
+        from .style_watch import own_change
         self._targets = None
-        store = self.dock.provider.store
+        provider = self.dock.provider
+        store = provider.store
         project = QgsProject.instance()
-        add_interp_layers(store, project)
-        self.ensure_sync()
-        self.dock.provider.rebuild_interpretation(store.current_version().id)
-        reload_interp_layers(store, project)
-        self.dock.provider.notify_redraw()
+        with own_change(), store.reading():     # no restyle: redrawn once, below
+            add_interp_layers(store, project)
+            self.ensure_sync()
+            if pieces is None:
+                provider.rebuild_interpretation(store.current_version().id)
+                reload_interp_layers(store, project)
+            else:
+                if not written:
+                    provider.update_interpretation(pieces, features,
+                                                   store.current_version().id)
+                if features:                    # the section's symbols name the features
+                    sync_interp_categories(store, project)
+        if pieces is None:
+            self._layers_timer.stop()           # just reloaded
+            provider.notify_redraw()
+            return
+        provider.notify_interp()
+        self._layers_store = store
+        self._layers_timer.start(LAYERS_RELOAD_MS)
+
+    def _reload_layers_now(self) -> None:
+        """The map's interpretation layers read the shapes the edits wrote (deferred from
+        ``changed``; the store holds them already)."""
+        from ..ui.interp_layers import reload_interp_layers
+        from .style_watch import own_change
+        store, self._layers_store = self._layers_store, None
+        dock = self.dock
+        if store is None or dock is None or dock.provider is None \
+                or dock.provider.store is not store or not store.has_interpretation():
+            return                              # another project: its layers are its own
+        try:
+            with own_change():                  # a reload is no restyle: nothing redrawn
+                reload_interp_layers(store, QgsProject.instance())
+        except STORE_ERRORS as exc:             # saved; only the map's layers lag behind
+            self.notify(LAYERS_NOT_REFRESHED.format(error=exc))
 
     # -- edits (through the undo stack) ------------------------------------------------------
     def _feature(self, piece):
@@ -500,18 +558,21 @@ class InterpController(QObject):
         (``decide_ground``): cancelled, or after the pieces followed the ground, nothing is
         saved and the piece as it is now is returned."""
         import copy
-        why = self.edit_refusal(old)
+        with self.dock.provider.store.reading():    # one open file for both questions
+            why = self.edit_refusal(old)
+            change = None if why else self.ground_change()
         if why:
             self.notify(why)
             return copy.deepcopy(old)
-        answer = self.decide_ground()
+        answer = self.decide_ground(change)     # asks (outside the pass) only on a change
         if answer is None or answer == "followed":
             fresh = next((p for p in self.current_pieces() if p.id == old.id), None)
             return copy.deepcopy(fresh if fresh is not None else old)
         new = copy.deepcopy(new)
-        new.vertices = clamp_to_surface(new.vertices, self.surface())
-        new = normalise(new)
-        states = self._states(old.profile_id, old, None)
+        with self.dock.provider.store.reading():    # one open file for these questions
+            new.vertices = clamp_to_surface(new.vertices, self.surface())
+            new = normalise(new)
+            states = self._states(old.profile_id, old, None)
         if states is None:
             return copy.deepcopy(old)
         index = self.undo.stack.index()
@@ -521,15 +582,18 @@ class InterpController(QObject):
         return new
 
     def delete_piece(self, piece) -> None:
+        store = self.dock.provider.store
         try:                                    # from a tool event: never raises
-            self.dock.provider.store._writable(piece.version_id)
-            feature = self._feature(piece)
+            with store.reading():
+                store._writable(piece.version_id)
+                feature = self._feature(piece)
         except PermissionError:                 # a frozen version: never offered, refused
             raise
         except (*STORE_ERRORS, KeyError) as exc:
             self.notify(GROUND_FAILED.format(error=exc))
             return
-        states = self._states(piece.profile_id, piece, None, deleting=True)
+        with store.reading():
+            states = self._states(piece.profile_id, piece, None, deleting=True)
         if states is not None:
             self.undo.push("Delete piece", (feature, piece, states[0]),
                            (None, None, states[1]))
@@ -540,8 +604,9 @@ class InterpController(QObject):
         from .topography import REAL_KINDS, marked_ids
         prov = self.dock.provider
         try:
-            surface = prov.surface(piece.profile_id)
-            marked = marked_ids(prov.interp_state(piece.profile_id))
+            with prov.store.reading():
+                surface = prov.surface(piece.profile_id)
+                marked = marked_ids(prov.interp_state(piece.profile_id))
         except Exception:                       # cannot tell: the edit goes on as before
             return None
         if surface is None or surface.kind in REAL_KINDS or piece.id in marked:
@@ -629,20 +694,35 @@ class InterpController(QObject):
         ground = rest[0] if rest else None
         version = (piece or feat or opiece or ofeat).version_id
         either = piece or opiece
+
+        def rows() -> dict:                     # fresh copies: a write stamps what it saves
+            return dict(features=[copy.deepcopy(feat)] if feat is not None else [],
+                        pieces=[copy.deepcopy(piece)] if piece is not None else [],
+                        deleted=[opiece.id] if piece is None and opiece is not None else [],
+                        profile=copy.deepcopy(profile))
+        written = False
         try:
             profile = None
-            if ground is not None and either is not None:
-                profile = store.profile(either.profile_id)
-                put_ground_state(profile.metadata, ground)
-            store.write_interp(features=[copy.deepcopy(feat)] if feat is not None else [],
-                               pieces=[copy.deepcopy(piece)] if piece is not None else [],
-                               deleted=[opiece.id] if piece is None and opiece is not None
-                               else [], profile=profile)
+            with store.reading():
+                if ground is not None and either is not None:
+                    profile = store.profile(either.profile_id)
+                    put_ground_state(profile.metadata, ground)
+                try:                            # the map and 3D shapes in the same write
+                    inputs = self.dock.provider.derived_inputs(
+                        [piece, opiece], [feat.id] if feat is not None else [], version)
+                    store.write_interp(**rows(), derived=inputs)
+                    written = True
+                except Exception:               # noqa: BLE001 - the shapes must never cost
+                    pass                        # the edit: saved alone, shapes after it
+                if not written:
+                    store.write_interp(**rows())
         except (*STORE_ERRORS, KeyError) as exc:   # a slot never raises: the step is dropped
             self.notify(GROUND_FAILED.format(error=exc))
             return False
-        try:
-            self.changed(version)
+        try:                                    # only the shapes of what this step touched
+            self.changed(version, pieces={p.id for p in (piece, opiece) if p is not None},
+                         features={f.id for f in (feat, ofeat) if f is not None},
+                         written=written)
         except STORE_ERRORS as exc:             # saved; only the map's layers lag behind
             self.notify(LAYERS_NOT_REFRESHED.format(error=exc))
 
@@ -655,7 +735,8 @@ class InterpController(QObject):
             provider, pid = getattr(dock, "provider", None), dock.current_profile_id()
             if provider is None or pid is None:
                 return None
-            return provider.ground_change(pid)
+            with provider.store.reading():
+                return provider.ground_change(pid)
         except Exception:                       # still being built, or a broken layer: it
             return None                         # must not block drawing
 
@@ -705,12 +786,14 @@ class InterpController(QObject):
         except Exception:                       # no QGIS window (tests, a closed bar)
             pass
 
-    def decide_ground(self) -> str | None:
+    def decide_ground(self, change=False) -> str | None:
         """Before drawing or editing: when the ground line changed under the interpretation,
         ask once whether it follows; "unchanged" when there was nothing to decide,
         "followed" / "kept" after the answer, None when cancelled or when the answer could
-        not be saved (then nothing is drawn or saved either)."""
-        change = self.ground_change()
+        not be saved (then nothing is drawn or saved either). ``change``: ``ground_change``
+        as just worked out (False: worked out here)."""
+        if change is False:
+            change = self.ground_change()
         if change is None or not self.writable():
             return "unchanged"
         answer = self.ask_ground(change)
@@ -818,8 +901,9 @@ class InterpController(QObject):
             self._ground_failed = True             # dropped, nothing changed
             self.notify(GROUND_FAILED.format(error=exc))
             return False
-        try:
-            self.changed(store.current_version().id)
+        try:                                    # only the shapes of the profile's pieces
+            self.changed(store.current_version().id,
+                         pieces={p.id for p in pieces} | {p.id for p in _other[1]})
         except STORE_ERRORS as exc:             # saved; only the map's layers lag behind
             self.notify(LAYERS_NOT_REFRESHED.format(error=exc))
         self.dock._update_info()
@@ -890,6 +974,8 @@ class InterpController(QObject):
 
     def show_types(self) -> None:
         from ..ui.interp_types import TypesDialog
+        if self.dock.provider is None:          # greyed out then; never raises if called
+            return
         store = self.dock.provider.store
         if not self.writable():
             return
@@ -972,7 +1058,9 @@ class InterpController(QObject):
             for f in gone:
                 if f.id not in used:
                     store.delete_feature(f.id)
-        self.changed()
+        # only the shapes of the rows this step touched (and of their features' pieces)
+        self.changed(pieces={p.id for p in (*pieces, *opieces)},
+                     features={f.id for f in (*feats, *ofeats)})
 
     def move_piece_to(self, piece, feature_id: str | None) -> None:
         """Give ``piece`` to feature ``feature_id``; ``None`` splits it off as a new feature

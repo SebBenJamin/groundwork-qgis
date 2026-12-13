@@ -385,3 +385,15 @@ def test_rms_velocities_dix_cannot_convert_are_explained_in_dataset_info(qgis_ap
     finally:
         dlg.close()
         dlg.deleteLater()
+
+
+def test_tab_starts_in_the_first_field_of_a_radargrams_info(qgis_app, tmp_path, reading_order):
+    """The first focus landed on the scroll area's frame."""
+    from qgis.PyQt.QtWidgets import QScrollArea
+
+    from groundwork_geophysics.ui.dataset_info_dialog import DatasetInfoDialog
+    st, p, provider = _radar_store(tmp_path)
+    dlg = DatasetInfoDialog(st, "g1", provider=provider)
+    chain = reading_order(dlg)
+    assert not isinstance(chain[0], QScrollArea)
+    dlg.close()

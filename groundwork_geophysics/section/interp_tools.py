@@ -119,6 +119,85 @@ class SketchItem:
             self.item.scene().removeItem(self.item)
 
 
+def digitizing_look() -> tuple[QColor, float]:
+    """(colour, side in mm) of a vertex handle as QGIS's own digitizing draws it: its
+    digitizing line colour (Settings > Options > Digitizing, opaque) and marker size."""
+    colour, size = QColor(255, 0, 0), 2.0         # QGIS's own defaults
+    try:
+        from qgis.core import QgsSettingsTree
+        node = QgsSettingsTree.node("digitizing")
+        if node is not None:
+            entry = node.childSetting("line-color")
+            if entry is not None and QColor(entry.valueAsVariant()).isValid():
+                colour = QColor(entry.valueAsVariant())
+            entry = node.childSetting("marker-size-mm")
+            if entry is not None and float(entry.valueAsVariant() or 0) > 0:
+                size = float(entry.valueAsVariant())
+    except Exception:                             # noqa: BLE001 - an older QGIS: defaults
+        pass
+    colour.setAlpha(255)
+    return colour, size
+
+
+class VertexHandles:
+    """A square handle on every vertex of the selected piece, as QGIS's vertex tool marks
+    them: outlined in the digitizing line colour, filled with the palette's base colour (so
+    they show on any colour ramp), the selected vertex filled in the line colour. Kept in
+    place through zoom and pan."""
+
+    def __init__(self, canvas):
+        from qgis.PyQt.QtWidgets import QApplication
+        self.canvas = canvas
+        self._last = None
+        colour, size_mm = digitizing_look()
+        self.side = max(6.0, size_mm * canvas.logicalDpiX() / 25.4)
+        self.line = colour
+        self.base = QApplication.palette().base().color()
+        self.item = QGraphicsPathItem()
+        pen = QPen(colour, 1.5)
+        pen.setCosmetic(True)
+        self.item.setPen(pen)
+        self.item.setBrush(QBrush(self.base))
+        self.item.setZValue(1002)
+        self.current = QGraphicsRectItem()          # the selected vertex
+        self.current.setPen(pen)
+        self.current.setBrush(QBrush(colour))
+        self.current.setZValue(1003)
+        self.current.hide()
+        canvas.scene().addItem(self.item)
+        canvas.scene().addItem(self.current)
+        canvas.scaleChanged.connect(self._redraw)
+        canvas.plotAreaChanged.connect(self._redraw)
+
+    def _redraw(self, *_args) -> None:
+        if self._last is not None and not sip.isdeleted(self.item):
+            self.show(*self._last)
+
+    def show(self, vertices, selected=None) -> None:
+        from qgis.PyQt.QtCore import QRectF
+        self._last = (list(vertices), selected)
+        half = self.side / 2
+        path = QPainterPath()
+        self.current.hide()
+        for k, (s, z) in enumerate(vertices):
+            pt = plot_to_canvas(self.canvas, s, z)
+            if pt.x() != pt.x():                    # no plot area yet
+                continue
+            box = QRectF(pt.x() - half, pt.y() - half, self.side, self.side)
+            if k == selected:
+                self.current.setRect(box)
+                self.current.show()
+            else:
+                path.addRect(box)
+        self.item.setPath(path)
+
+    def clear(self) -> None:
+        self._last = None
+        if not sip.isdeleted(self.item):
+            self.item.setPath(QPainterPath())
+            self.current.hide()
+
+
 class DrawTool(QgsPlotTool):
     """Click adds a vertex, double-click or Enter finishes, Backspace removes the last vertex,
     Esc clears the sketch (on an empty sketch: ``on_cancel``). A point finishes on its click."""
@@ -238,6 +317,7 @@ class EditTool(QgsPlotTool):
         self._drag = None               # ("vertex", index) | ("move", s0, z0)
         self._preview = None
         self.sketch = SketchItem(canvas)
+        self.handles = VertexHandles(canvas)
         self.panner = Panner(canvas)
 
     # -- helpers ---------------------------------------------------------------------------
@@ -251,8 +331,10 @@ class EditTool(QgsPlotTool):
     def _show(self, piece) -> None:
         if piece is None:
             self.sketch.clear()
+            self.handles.clear()
         else:
             self.sketch.show(piece.vertices, piece.kind == "polygon")
+            self.handles.show(piece.vertices, self.vertex)
 
     def select(self, piece, vertex=None) -> None:
         self.selected, self.vertex = piece, vertex
@@ -293,7 +375,7 @@ class EditTool(QgsPlotTool):
         from qgis.PyQt.QtWidgets import QMenu
 
         from .interp_edit import pick_piece
-        hit = pick_piece(self.ctl.current_pieces(), *xy, *self._tolerance(event.pos()))
+        hit = pick_piece(self.ctl.shown_pieces(), *xy, *self._tolerance(event.pos()))
         if hit is None:
             return
         self.select(hit.piece)
@@ -330,7 +412,7 @@ class EditTool(QgsPlotTool):
         if xy is None:
             return
         event.accept()
-        pieces = self.ctl.current_pieces()
+        pieces = self.ctl.shown_pieces()        # a piece switched off is never picked
         if self.selected is not None:
             pieces = [p for p in pieces if p.id == self.selected.id] + \
                      [p for p in pieces if p.id != self.selected.id]
@@ -359,6 +441,7 @@ class EditTool(QgsPlotTool):
         elif hit.interior or shift:
             self._drag = ("move", xy[0], xy[1])
         self._base = self._preview or hit.piece
+        self.handles.show(self._base.vertices, self.vertex)     # the vertex in hand
 
     def plotMoveEvent(self, event):
         from .interp_edit import move_piece, move_vertex

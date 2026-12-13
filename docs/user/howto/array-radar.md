@@ -17,13 +17,15 @@ The single radargram, its velocity, time zero and display steps are described in
 
 ## Which instruments
 
-Groundwork reads the channel files itself, without an extra library:
+Groundwork reads the channel files itself, without an extra library, and SEG-Y exports with
+the library segyio:
 
 | Instrument | Files | Tested with |
 |---|---|---|
 | IDS GeoRadar Stream-X | `.dt` as recorded, `.d00` processed copies; coordinate files `<file>.gps.sav` | 931 channel files of a 7-channel array |
 | ImpulseRadar | `.iprb` with `.iprh` | files of a Raptor-45 |
 | Sensors & Software pulseEKKO array | `.DT1` with `.HD`, a GPS fix in every trace | files of a multi-channel array |
+| Any array exported as SEG-Y (with segyio) | one `.sgy` per channel, or one `.sgy` with every channel of a pass; positions in the trace headers | MultichannelGPR exports of a 16-channel MALÅ MIRA; Kontur Examiner exports of a 20-channel 3D-Radar array |
 
 Other arrays have not been tried. A file that does not fit is refused with a message that names
 it and says why; Groundwork never guesses a layout. See [What is covered](gpr.md#what-is-covered)
@@ -113,6 +115,35 @@ no coordinate file. Choose **Positions in the file (GPS)**; it is offered only w
 have them. The positions are WGS84 and are turned into the project's coordinate system.
 Everything else is as with coordinate files. Traces without a fix are placed between the
 fixes, and Dataset info says how many.
+
+### SEG-Y from array radars
+
+Survey software often exports an array as SEG-Y with each trace's position in its header.
+Groundwork reads it with the library segyio ([install it when asked](reflection-sections.md#segyio))
+and needs no coordinate file. Two layouts come in:
+
+- **One file per channel**, such as `Line_009_C1.sgy` … `Line_009_C16.sgy`
+  (MultichannelGPR). Choose all channel files; the files of one swath are those with the same
+  number of traces and samples and the same sample interval, and the end of their names
+  (`_C1`) gives the channel.
+- **One file with every channel of a pass**, such as `2025-01-17-004.sgy` (Kontur Examiner:
+  in-line = channel). Choose the file: the table lists one row per channel
+  (*2025-01-17-004.sgy, channel 3*). Each channel becomes a radargram of its own that reads
+  its traces from that one file; the file is not split or copied, and Package Project takes it
+  once.
+
+**Method** is GPR when the file says it holds radar; **Traces are placed by** is **Positions in
+the file**. Check two things above the table:
+
+- **Sample interval**: the reading of the file's interval field and why it was taken, such as
+  *0.0967 ns (967 read as tenths of a picosecond)* because a text file of the same name beside
+  it says so. Choose another reading when the time window looks wrong.
+- **CRS**: the one the file's text header names, else the project's, proposed for you to
+  check.
+
+Every swath gets a new profile along its middle channel, and each channel's distance **Beside
+the line** is measured from its positions, as with coordinate files. Time zero is each
+channel's first arrival. The elevations in the headers are not used ([Heights](#heights)).
 
 ### Without coordinates
 
@@ -309,8 +340,10 @@ folder.
   gain and AGC change the picture only; the traces in the files stay as recorded.
 - **Heights do not come from the coordinate files.** Use an elevation model or a reference
   height ([Heights](#heights)).
-- **Tested instruments only**: IDS GeoRadar, ImpulseRadar and pulseEKKO arrays as listed
-  [above](#which-instruments). Files of other arrays have not been tried.
+- **Tested instruments only**: IDS GeoRadar, ImpulseRadar and pulseEKKO arrays and the SEG-Y
+  exports as listed [above](#which-instruments). Files of other arrays have not been tried.
+- **SEG-Y**: 3D volumes (binned grids) are refused; the vendors' raw files (such as `.3dra`)
+  and navigation files (`.3drnav`) are not read.
 - One velocity per radargram.
 
 The pictures on this page show the IDS GeoRadar survey of the Palestra Grande in Pompeii:

@@ -26,6 +26,8 @@ from qgis.PyQt.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QGroupB
 from ..core.dataset_info import (INFO_FIELDS, dataset_info, fill_lines, rms_text, traces_text,
                                  with_info)
 from ..core.dataset_types import is_fill_kind, is_radar_kind, is_trace_kind
+from ..core.numbers import fmt, fmt_count
+from .focus_order import set_reading_order
 
 LABELS = {"method": "Method", "array": "Array", "spacing": "Electrode / geophone spacing",
           "date": "Acquisition date", "software": "Inversion software and settings",
@@ -64,10 +66,11 @@ def _detected(d) -> str:
         parts.append(rms_text(p))
     if isinstance(p.get("note"), str) and p["note"]:
         parts.append(p["note"])                     # what the reader worked out itself
-    for key, label in (("chi2", "χ² {:.2f}"), ("n_readings", "{} readings")):
+    for key, label in (("chi2", "χ² {}"), ("n_readings", "{} readings")):
         value = p.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
-            parts.append(label.format(value))
+            shown = fmt(value, 2) if key == "chi2" else fmt_count(value)
+            parts.append(label.format(shown))
     from ..core.dataset_info import averaged_from_text
     if averaged_from_text(d):
         parts.append(averaged_from_text(d))
@@ -210,6 +213,7 @@ class DatasetInfoDialog(QDialog):
         if not trace:
             form.addRow(buttons)
             self.resize(520, 360)
+            set_reading_order(self)
             return
         form.addRow(self._section_group())
         scroll = QScrollArea()
@@ -224,6 +228,7 @@ class DatasetInfoDialog(QDialog):
         self.resize(min(max(560, hint.width() + 40), 1000),
                     min(hint.height() + 70, 580, screen.height() - 80))
         self._check()
+        set_reading_order(self)                 # the first field has the focus
 
     # -- a reflection section ------------------------------------------------------------------
     def _path(self, d=None) -> str:
@@ -267,9 +272,9 @@ class DatasetInfoDialog(QDialog):
         info, path = None, self._path()
         if os.path.isfile(path):
             try:
-                from ..readers.radar_info import module_of
+                from ..readers.radar_info import module_of, radar_source
                 inspect = module_of(self.dataset.reader).inspect
-                info = inspect(path)
+                info = inspect(radar_source(path, self.dataset.reader_options or {}))
             except (OSError, ValueError):
                 info = None
         info = info or _stored_radar_info(self.dataset)
@@ -312,12 +317,14 @@ class DatasetInfoDialog(QDialog):
     def _measure(self, box, path: str, info) -> None:
         """The radargram's first arrival, measured in its file, for the choice beside time
         zero and the line that says where it differs from the file's value."""
+        from ..readers.radar_info import radar_source
         from .radar_box import NOT_CLEAR, NOT_READABLE, measured_first_arrival
         if not os.path.isfile(path):
             box.set_no_estimate()
             return
         reserved = (self.dataset.provenance or {}).get("reserved_samples")
-        found = measured_first_arrival(self.dataset.reader, path, reserved)
+        found = measured_first_arrival(
+            self.dataset.reader, radar_source(path, self.dataset.reader_options or {}), reserved)
         if found is None or not found[1]:
             box.set_no_estimate(NOT_READABLE if found is None else NOT_CLEAR)
         else:

@@ -470,3 +470,11 @@ def test_the_offset_travels_with_a_packaged_project(world):
     item = Item("data", "a2", path, f"data/A/{path.name}")
     _parts, options, _gone = _data_parts(path, item, d.reader_options, _Names(), [])
     assert options["lateral_offset"] == 2.0
+
+
+def test_tab_starts_in_the_first_field(world, reading_order):
+    from groundwork_geophysics.ui.time_slices_dialog import TimeSlicesDialog
+    store, provider, project, a, b = world
+    dialog = TimeSlicesDialog(store, provider, project)
+    reading_order(dialog)
+    dialog.close()

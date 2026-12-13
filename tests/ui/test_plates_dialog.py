@@ -205,3 +205,100 @@ def test_the_frame_summary_names_soundings_when_the_frame_shows_them(qgis_app):
     look = FrameLook([], field_notes=False, context=False)
     assert look_summary(look, {}).endswith("boreholes")
     assert look_summary(look, {}, columns="soundings").endswith("soundings")
+
+
+# -- usability review of 0.19.0 ------------------------------------------------------------
+def test_enter_in_number_or_title_adds_no_plate(env, qgis_app):
+    """"Add" was the default button: Enter in Number or Title added a new plate."""
+    from qgis.PyQt.QtCore import Qt
+    from qgis.PyQt.QtTest import QTest
+    from qgis.PyQt.QtWidgets import QPushButton
+    st, p, prov, prj = env
+    dlg = _dialog(st, prov, prj, panel_profile=p.id)
+    dlg.add_plate()
+    dlg.show()
+    qgis_app.processEvents()
+    assert not any(b.isDefault() or b.autoDefault() for b in dlg.findChildren(QPushButton))
+    for edit, text in ((dlg.number, "7"), (dlg.title, "Line A")):
+        edit.setFocus()
+        edit.setText(text)
+        QTest.keyClick(edit, Qt.Key.Key_Return)
+        QTest.keyClick(edit, Qt.Key.Key_Enter)
+        qgis_app.processEvents()
+    assert len(dlg.plates) == 1 and dlg.isVisible()
+    assert (dlg.plates[0].number, dlg.plates[0].title) == ("7", "Line A")    # taken over
+    dlg.close()
+
+
+def _answer_with(monkeypatch, asked, choose):
+    """Questions are answered without showing them: ``asked`` gets (title, text, button
+    texts, default's text, Esc's text) and ``choose[0]`` names the button clicked (None:
+    Esc)."""
+    from qgis.PyQt.QtWidgets import QMessageBox
+
+    def exec_(box):
+        buttons = {b.text(): b for b in box.buttons()}
+        asked.append((box.windowTitle(), box.text(), sorted(buttons),
+                      box.defaultButton().text(), box.escapeButton().text()))
+        (buttons[choose[0]] if choose[0] else box.escapeButton()).click()
+        return 0
+    monkeypatch.setattr(QMessageBox, "exec", exec_)
+
+
+def test_delete_asks_first_naming_the_plate(env, monkeypatch):
+    from groundwork_geophysics.plates.build import plate_name
+    st, p, prov, prj = env
+    dlg = _dialog(st, prov, prj, panel_profile=p.id)
+    plate = dlg.add_plate()
+    asked, choose = [], [None]
+    _answer_with(monkeypatch, asked, choose)
+    dlg.delete_plate()
+    assert len(dlg.plates) == 1                                  # Esc: nothing deleted
+    title, text, buttons, default, escape = asked[0]
+    assert title == "Delete Plate" and plate_name(plate) in text and "its frame" in text
+    assert buttons == ["Delete Plate", "Keep"]                   # named after the answers
+    assert default == escape == "Keep"                           # the safe one
+    choose[0] = "Keep"
+    dlg.delete_plate()
+    assert len(dlg.plates) == 1
+    choose[0] = "Delete Plate"
+    dlg.delete_plate()
+    assert dlg.plates == []
+
+
+def test_remove_frame_asks_first(env, monkeypatch):
+    """A frame's look, range, scale and VE go with it: asked first, Keep by default."""
+    st, p, prov, prj = env
+    dlg = _dialog(st, prov, prj, panel_profile=p.id)
+    dlg.add_plate()
+    asked, choose = [], ["Keep"]
+    _answer_with(monkeypatch, asked, choose)
+    dlg.remove_frame(0)
+    assert len(dlg.current_plate().frames) == 1
+    title, text, buttons, default, escape = asked[0]
+    assert title == "Remove Frame" and p.name in text
+    assert buttons == ["Keep", "Remove Frame"] and default == escape == "Keep"
+    choose[0] = "Remove Frame"
+    dlg.remove_frame(0)
+    assert dlg.current_plate().frames == []
+
+
+def test_the_look_cell_has_its_full_text_as_tooltip(env):
+    st, p, prov, prj = env
+    dlg = _dialog(st, prov, prj, panel_profile=p.id)
+    dlg.add_plate()
+    cell = dlg.frames.item(0, 1)
+    assert cell.toolTip() == cell.text() and "interpretation" in cell.toolTip()
+
+
+def test_tab_reaches_the_frame_combo_where_it_stands(env, reading_order):
+    """The frame's profile combo came after Close."""
+    st, p, prov, prj = env
+    dlg = _dialog(st, prov, prj, panel_profile=p.id)
+    dlg.add_plate()
+    dlg.add_frame()
+    chain = reading_order(dlg)
+    combo = dlg.frames.cellWidget(1, 0)
+    close = next(w for w in chain if getattr(w, "text", lambda: "")() == "Close")
+    assert chain.index(dlg.frames) < chain.index(combo) < chain.index(close)
+    dlg.close()

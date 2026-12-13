@@ -293,7 +293,8 @@ def test_a_refresh_failing_after_the_save_is_a_warning(qgis_app, fake_iface, mak
 def test_the_fit_line_follows_the_spacing_and_positions(qgis_app, make_dialog, drawn,
                                                         store_with_model):
     """The same fit line as Add Data's, for what is being edited, live; nothing is saved."""
-    from groundwork_geophysics.ui.fit_line import FIT_WARNING, WARNING_STYLE
+    from groundwork_geophysics.ui.fit_line import FIT_WARNING
+    from groundwork_geophysics.ui.notes import WARNING
 
     st, p = drawn
     dlg = make_dialog(st, p.id)
@@ -304,9 +305,9 @@ def test_the_fit_line_follows_the_spacing_and_positions(qgis_app, make_dialog, d
     qgis_app.processEvents()
     assert dlg.fit_label.isVisibleTo(dlg)
     assert dlg.fit_label.text().startswith("5 known points, largest shift")
-    assert dlg.fit_label.styleSheet() == ""
+    assert dlg.fit_label.kind() is None
     dlg.spacing_edit.setText("12")
-    assert dlg.fit_label.styleSheet() == WARNING_STYLE
+    assert dlg.fit_label.kind() == WARNING
     assert dlg.fit_label.text().endswith(FIT_WARNING)
     assert st.station_sets(p.id) == []
 
@@ -314,9 +315,9 @@ def test_the_fit_line_follows_the_spacing_and_positions(qgis_app, make_dialog, d
     dlg = make_dialog(st2, p2.id)
     dlg.spacing_edit.setText("50")
     assert dlg.fit_label.text().startswith("2 known points, largest shift 0 m")
-    assert dlg.fit_label.styleSheet() == ""
+    assert dlg.fit_label.kind() is None
     dlg.spacing_edit.setText("5")
-    assert dlg.fit_label.styleSheet() == WARNING_STYLE
+    assert dlg.fit_label.kind() == WARNING
     assert "electrode_spacing" not in st2.profile(p2.id).metadata
 
 

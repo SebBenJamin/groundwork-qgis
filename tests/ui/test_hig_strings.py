@@ -182,3 +182,35 @@ def test_disabled_actions_say_why(qgis_app, fake_iface):
         plugin.unload()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
         qgis_app.processEvents()
+
+
+def test_tab_follows_the_screen_in_every_dialog(world, reading_order, tmp_path):
+    """Usability review of 0.19.0: Tab visited buttons before fields, the first focus landed
+    on a scroll area's frame, cell widgets came after the buttons. Every dialog here reads
+    top to bottom, left to right, its button box last."""
+    from groundwork_geophysics.core.interpretation import InterpFeature
+    from groundwork_geophysics.ui.about_dialog import AboutDialog
+    from groundwork_geophysics.ui.export_dialog import ExportDialog
+    from groundwork_geophysics.ui.interp_form import InterpForm
+    from groundwork_geophysics.ui.interp_types import TypesDialog
+    from groundwork_geophysics.ui.profile_properties_dialog import ProfilePropertiesDialog
+    from groundwork_geophysics.ui.reference_height_dialog import ReferenceHeightDialog
+    iface, st, p, prov, prj = world
+    dialogs = _dialogs(iface, st, p, prov, prj)
+    dialogs.update({
+        "About": AboutDialog(),
+        "Export": ExportDialog(tmp_path / "out"),
+        "Interpretation": InterpForm(None, InterpFeature("f1", "v", "clay"), ["clay"],
+                                     set()),
+        "Types": TypesDialog(None, lambda: {"clay": 1}, lambda o, n: 0),
+        "Profile properties": ProfilePropertiesDialog(iface, st, p.id, prov, prj),
+        "Reference height": ReferenceHeightDialog(None, 60.0, None)})
+    failed = []
+    for name, dialog in dialogs.items():
+        try:
+            reading_order(dialog)
+        except AssertionError as exc:
+            failed.append(f"{name}: {exc}")
+        finally:
+            dialog.close()
+    assert not failed, "\n\n".join(failed)

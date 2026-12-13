@@ -66,7 +66,9 @@ reach:
 
 Choose **Edit**:
 
-- click a piece to select it;
+- click a piece to select it: every point of it gets a square handle, in the colour and size
+  of QGIS's digitizing settings (**Settings → Options → Digitizing**), and the point you last
+  clicked is filled;
 - drag one of its points to move it;
 - click an edge of the selected piece to add a point there, and drag it;
 - drag inside a polygon, or **Shift**-drag a line, to move the whole piece;
@@ -96,9 +98,11 @@ another type (in any spelling of upper and lower case) merges the two.
 Before a report, keep what you have, and carry on working:
 
 - **Interpretation → Freeze…** keeps the current interpretation as a named version, for
-  example *Report 1*. A frozen version cannot be changed.
+  example *Report 1*. A frozen version cannot be changed, and the steps before it can no
+  longer be undone.
 - The **Version** list at the end of the row shows a frozen version. Its box is tinted and
-  the tools are off while you look at it. Choose **Current** to go back.
+  the drawing tools are off while you look at it (their tooltips say why). Choose
+  **Current** to go back.
 - **Interpretation → Start from This Version** makes the frozen version you are looking at
   the current one. It offers to freeze your present work first.
 - **Interpretation → Compare With** draws a frozen version faintly behind the current one.
@@ -202,6 +206,14 @@ certain, dashed for probable, dotted for uncertain. The section draws with the l
 style, so restyle a layer in **Layer Properties → Symbology** and the section follows at once.
 In the [3D view](3d-view.md#stations-and-the-interpretation-in-3d) the pieces take the same
 colours and outlines.
+
+To hide pieces without deleting them, untick their layer, the **Interpretation** group or a
+single legend entry (one feature) in QGIS's **Layers** panel: the section leaves them out at
+once, as the map does, and they can no longer be clicked, selected or snapped to. The line
+under the section counts them, e.g. *3 interpretation pieces hidden by layer visibility*. Tick
+them again to bring them back; nothing is deleted. A piece you draw while its layer or legend
+entry is unticked is saved, and the panel says *Saved, but hidden: …* with what to tick. A
+frozen version you look at or compare with is not affected.
 
 ### Your own fields
 

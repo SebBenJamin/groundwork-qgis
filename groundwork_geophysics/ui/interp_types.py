@@ -6,6 +6,8 @@ from typing import Callable
 from qgis.PyQt.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QInputDialog,
                                  QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
+from .focus_order import set_reading_order
+
 
 class TypesDialog(QDialog):
     def __init__(self, parent, counts_fn: Callable[[], dict[str, int]],
@@ -33,6 +35,7 @@ class TypesDialog(QDialog):
         lay.addWidget(rename_button)
         lay.addWidget(buttons)
         self.refresh()
+        set_reading_order(self)
 
     def refresh(self) -> None:
         counts = self._counts_fn()

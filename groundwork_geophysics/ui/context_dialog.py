@@ -18,12 +18,14 @@ def initial_size(available) -> QSize:
     return QSize(min(720, int(available.width() * 0.8)),
                  min(580, int(available.height() * 0.8)))
 
+from .focus_order import set_reading_order
 from .help import add_help_button
 from ..core.context_settings import MAX_DISTANCE, ContextSettings, PointLayerSetting
 from ..ids import LEGACY_ID
 from .borehole_mapping import (MISSING, NONE, BoreholeEntries, field_of, fill_field_combo,
                                fill_layer_combo, keep_missing)
 from .crossing_rows import CrossingLinesGroup
+from .notes import INFO, NoteLabel
 from .project_actions import SCOPE
 from .strip_rows import StripRows
 
@@ -171,11 +173,11 @@ class ContextDialog(QDialog):
         if isinstance(saved, QSize) and saved.isValid():
             size = saved.boundedTo(screen.availableGeometry().size())
         self.resize(size)
-        self.note = QLabel()
-        self.note.setStyleSheet("color: grey;")
+        self.note = NoteLabel(kind=INFO)        # saved layers not in this project
         layout.insertWidget(1, self.note)
         self.stale_points = []
         self._load(read_settings(self.project))
+        set_reading_order(self)
 
     def _add_tab(self, title: str, widgets: list, form=None, fill: bool = False) -> None:
         """A tab whose content scrolls (never taller than the dialog). ``fill``: the widgets

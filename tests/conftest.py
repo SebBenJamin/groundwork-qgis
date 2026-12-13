@@ -179,3 +179,90 @@ def fake_iface(qgis_app):
     iface.mainWindow().close()
     iface.mainWindow().deleteLater()
     qgis_app.processEvents()
+
+
+def _tab_stop(w, dialog) -> bool:
+    from qgis.PyQt.QtCore import Qt
+    return (bool(w.focusPolicy() & Qt.FocusPolicy.TabFocus) and w.focusProxy() is None
+            and w.isVisibleTo(dialog) and w.isEnabled() and w.window() is dialog)
+
+
+def tab_chain(dialog) -> list:
+    """The widgets Tab visits in ``dialog``, from its start."""
+    out, seen, kept, w = [], set(), [], dialog.nextInFocusChain()
+    while w is not None and w is not dialog and id(w) not in seen:
+        seen.add(id(w))
+        kept.append(w)                  # alive, so that no other wrapper gets its id
+        if _tab_stop(w, dialog):
+            out.append(w)
+        w = w.nextInFocusChain()
+    return out
+
+
+def screen_order(dialog) -> list:
+    """The visible widgets that take Tab focus as one reads the dialog: the children of each
+    widget in rows top to bottom (widgets beside each other share a row), left to right in a
+    row, a widget before what lies inside it (a table before its cell widgets)."""
+    from qgis.PyQt.QtCore import Qt
+    from qgis.PyQt.QtWidgets import QWidget
+
+    def walk(parent):
+        kids = [c for c in parent.findChildren(QWidget, options=Qt.FindChildOption
+                                               .FindDirectChildrenOnly)
+                if not c.isWindow() and c.isVisibleTo(dialog)]
+        kids.sort(key=lambda c: (c.geometry().top(), c.geometry().left()))
+        rows, bottom = [], None
+        for c in kids:
+            g = c.geometry()
+            if bottom is None or g.center().y() > bottom:
+                rows.append([c])
+                bottom = g.bottom()
+            else:
+                rows[-1].append(c)
+                bottom = max(bottom, g.bottom())
+        out = []
+        for row in rows:
+            for c in sorted(row, key=lambda c: c.geometry().left()):
+                if _tab_stop(c, dialog):
+                    out.append(c)
+                out += walk(c)
+        return out
+    return walk(dialog)
+
+
+def _name(w) -> str:
+    text = getattr(w, "text", None)
+    text = text() if callable(text) else ""
+    return f"{type(w).__name__}({w.objectName() or text or ''})"
+
+
+def check_reading_order(dialog, app) -> list:
+    """Tab in ``dialog`` follows the screen: the chain matches ``screen_order``, the dialog
+    opens with the first of it focused, and the buttons of a button box at the bottom come
+    last. Returns the chain."""
+    from qgis.PyQt.QtWidgets import QApplication, QDialogButtonBox
+    dialog.show()
+    dialog.activateWindow()
+    app.processEvents()
+    chain, screen = tab_chain(dialog), screen_order(dialog)
+    names = [_name(w) for w in chain], [_name(w) for w in screen]
+    assert names[0] == names[1], "\nTab:    " + " ".join(names[0]) + "\nScreen: " + \
+        " ".join(names[1])
+    assert chain == screen
+    from qgis.PyQt.QtWidgets import QScrollArea
+    assert not [w for w in chain if isinstance(w, QScrollArea)], "a scroll area takes focus"
+    if chain:                           # a window without fields (a plot) has nothing to focus
+        assert QApplication.focusWidget() is chain[0], _name(QApplication.focusWidget())
+    layout = dialog.layout()
+    last = layout.itemAt(layout.count() - 1).widget() if layout is not None else None
+    if isinstance(last, QDialogButtonBox) and last.isVisibleTo(dialog):
+        buttons = [w for w in chain if w.parentWidget() is last]
+        assert buttons and chain[-len(buttons):] == buttons
+    return chain
+
+
+@pytest.fixture
+def reading_order(qgis_app):
+    """``reading_order(dialog)``: assert that Tab in ``dialog`` follows the screen
+    (``check_reading_order``)."""
+    return lambda dialog: check_reading_order(dialog, qgis_app)
