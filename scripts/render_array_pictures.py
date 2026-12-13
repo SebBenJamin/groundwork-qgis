@@ -18,6 +18,13 @@ copy: interpretation pieces are drawn into its Groundwork file. Writes
 - ``array-section.jpg``: a swath in the section with its row of channels;
 - ``array-channels.jpg``: a point drawn on channel 4, seen on channel 4 and on channel 6;
 - ``array-map.jpg``: a time slice over the orthophoto, the shown channel's track and the marker;
+- ``array-linked.jpg`` (the lead picture of the 0.19.0 notes): the map above the section
+  panel as in a QGIS window, swath LA0030 with channel 4 shown, the cursor where the channel
+  crosses the long dark line of the time slice 10–16 ns (a hyperbola in the radargram): the
+  guide line and readout in the section, the marker on the channel's track on the map. The
+  map is turned along the swath and drawn at the section's scale, so the marker stands
+  straight above the guide line; the tie distance is 0 (Context Layers), so the many
+  neighbouring swaths draw no tie lines;
 - ``array-time-slices.png``: the Time Slices… dialog;
 - ``array-apply.png``: Apply to Other Profiles › Display….
 
@@ -64,6 +71,17 @@ MAP_WIDTH_M = 20.0
 MAP_SLICE = "Time slice 10–16 ns"
 MAP_LAYERS = ("Orthophoto RGB", MAP_SLICE, POINT_LAYER)
 MARKER_S = 11.0
+#: the lead picture: a swath whose channel 4 crosses the long dark line of the time slice
+#: with a clear hyperbola there; the map turned so that the swath runs left to right at the
+#: section's scale, the marker straight above the guide line
+LINK_SWATH, LINK_CHANNEL = "LA0030", 4
+#: distance (m) and height (m) of the cursor: 0.76 m below the ground (13.5 ns), inside the
+#: slice's window; the heights come from the elevation model chosen in the project
+LINK_AT = (39.5, 65.0)
+LINK_DEPTH = 2.6                                # metres shown below the highest ground
+LINK_WIDTH, LINK_MAP_H, LINK_PANEL_H = 1600, 360, 440
+LINK_QUALITY = 88
+LINK_TIE_DISTANCE = 0.0                         # Context Layers' tie distance: crossings only
 #: the add mode: two swaths' channel files, and processed copies for Dataset info
 ADD_GLOB = ("LA0[1-7]0001.DT", "LA0[1-7]0002.DT")
 INFO_FILES = ("LA010028.D00", "LA010029.D00")
@@ -150,6 +168,100 @@ def section_band(dock):
     return dock.grab(QRect(0, top, dock.width(), dock.canvas.height() + 8)).toImage()
 
 
+def linked(app, project, iface, dock, store, provider):
+    """The map above the section panel, as in a QGIS window with the panel docked below:
+    ``LINK_SWATH`` with channel ``LINK_CHANNEL`` shown, the cursor at ``LINK_AT`` (guide line
+    and readout in the section, the marker on the channel's track on the map). The map is
+    turned so that the swath runs left to right and drawn at the section's scale, the swath's
+    start above the section's distance 0."""
+    import math
+
+    from qgis.core import QgsPointXY
+    from qgis.PyQt.QtCore import QPoint
+    from qgis.PyQt.QtGui import QColor, QImage, QPainter
+    from render_demo_section import wait_idle
+    from render_readme_images import spin
+
+    provider.near_miss = LINK_TIE_DISTANCE      # as set in Context Layers: crossings only
+    pid = next(p.id for p in store.profiles() if p.name == LINK_SWATH)
+    dock.resize(LINK_WIDTH, LINK_PANEL_H)
+    app.processEvents()
+    dock.open_profile(pid)
+    wait_idle(app, dock, timeout_s=300)
+    show_channel(app, dock, provider, pid, LINK_CHANNEL)
+    profile = store.profile(pid)
+    length = profile.chainage.length
+    top = math.ceil((float(max(dock._topo[1])) + 0.1) * 10) / 10
+    zoom(app, dock, (0.0, length, top, LINK_DEPTH))
+    s, z = LINK_AT
+    dock.show_cursor(s, z)                      # the guide, as the map's mouse moves it
+    wait_idle(app, dock, timeout_s=300)
+
+    # the map at the section's scale: the plot area's pixels in map metres
+    canvas = iface.mapCanvas()
+    area = dock.canvas.plotArea()
+    d = dock.canvas.visibleDistanceRange()
+    s0, s1 = float(d.lower()), float(d.upper())
+    mupp = (s1 - s0) / area.width()
+    left = dock.canvas.mapTo(dock, QPoint(int(round(area.left())), 0)).x()
+    iface.mainWindow().resize(LINK_WIDTH, LINK_MAP_H)
+    app.processEvents()
+    if canvas.width() != LINK_WIDTH:
+        raise RuntimeError(f"map canvas is {canvas.width()} px wide, not {LINK_WIDTH}")
+    xy = profile.chainage.xy
+    (x0, y0), (x1, y1) = (float(v) for v in xy[0]), (float(v) for v in xy[-1])
+    ux, uy = (x1 - x0) / length, (y1 - y0) / length
+    angle = math.degrees(math.atan2(uy, ux))
+    sc = s0 + (canvas.width() / 2 - left) * mupp    # the distance under the map's middle
+    centre = QgsPointXY(x0 + ux * sc, y0 + uy * sc)
+    for rotation in (angle, -angle):            # the one that puts the start on the left
+        canvas.setRotation(rotation)
+        canvas.setCenter(centre)
+        canvas.zoomByFactor(mupp / canvas.mapUnitsPerPixel())
+        canvas.setCenter(centre)
+        to_px = canvas.getCoordinateTransform()
+        a, b = to_px.transform(x0, y0), to_px.transform(x1, y1)
+        if b.x() > a.x() and abs(b.y() - a.y()) < 2:
+            break
+    else:
+        raise RuntimeError("could not turn the map along the swath")
+    for layer in project.mapLayersByName(POINT_LAYER):  # the map: time slice and orthophoto
+        node = project.layerTreeRoot().findLayer(layer.id())
+        if node is not None:
+            node.setItemVisibilityChecked(False)
+    dock.cursor_moved.emit(s, z)                # the marker, as the section's mouse moves it
+    canvas.refreshAllLayers()
+    spin(app, 3.0)
+    while canvas.isDrawing():
+        spin(app, 0.5)
+    wait_idle(app, dock, timeout_s=300)
+    print(f"map: rotation {canvas.rotation():.1f}, {mupp * 100:.2f} cm per pixel, start at x "
+          f"{a.x():.0f}, section's 0 at x {left + (0 - s0) / mupp:.0f}")
+
+    top_img = canvas.grab().toImage()
+    panel = dock.grab().toImage()
+    out = QImage(LINK_WIDTH, top_img.height() + 1 + panel.height(), QImage.Format.Format_RGB32)
+    out.fill(QColor(160, 160, 160))
+    painter = QPainter(out)
+    painter.drawImage(0, 0, top_img)
+    painter.drawImage(0, top_img.height() + 1, panel)
+    painter.end()
+    private_check(dock)
+    return out
+
+
+def save_small(image, out: Path) -> None:
+    """``image`` as a JPEG of quality ``LINK_QUALITY`` with optimised coding: the same
+    picture in fewer bytes."""
+    from qgis.PyQt.QtGui import QImageWriter
+    writer = QImageWriter(str(out), b"jpg")
+    writer.setQuality(LINK_QUALITY)
+    writer.setOptimizedWrite(True)
+    if not writer.write(image):
+        raise RuntimeError(f"could not write {out}: {writer.errorString()}")
+    print(f"wrote {out} ({out.stat().st_size // 1024} KB)")
+
+
 def survey(project_file: Path, out_dir: Path) -> None:
     from qgis.core import QgsProject, QgsRectangle
     from qgis.gui import QgsLayerTreeMapCanvasBridge
@@ -227,6 +339,8 @@ def survey(project_file: Path, out_dir: Path) -> None:
         while canvas.isDrawing():
             spin(app, 0.5)
         save(canvas, out_dir / "array-map.jpg", JPEG_QUALITY)
+        save_small(linked(app, project, iface, dock, store, provider),
+                   out_dir / "array-linked.jpg")
 
         import render_doc_images as rd
         dialog = TimeSlicesDialog(store, provider, project, iface.mainWindow())
