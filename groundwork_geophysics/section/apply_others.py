@@ -548,6 +548,7 @@ class ApplyOthers:
         measured in its file); a ``Plan`` that says why not when it cannot be told."""
         import os
 
+        from ..readers.radar_info import radar_source
         from ..ui.radar_box import measured_first_arrival, source_of
         from .data import layer_name
         provider = self.dock.provider
@@ -561,7 +562,8 @@ class ApplyOthers:
         if kept == "user":
             return Plan("time_zero", "", none=TYPED_ZERO_TIP + ".")
         path = provider.source_path(d)
-        found = measured_first_arrival(d.reader, path, p.get("reserved_samples")) \
+        found = measured_first_arrival(d.reader, radar_source(path, options),
+                                       p.get("reserved_samples")) \
             if os.path.isfile(path) else None
         arrival = found[0] if found is not None and found[1] else None
         zero = options.get("time_zero")

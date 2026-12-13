@@ -89,12 +89,13 @@ def _register_builtins() -> None:
     from .refrapy_xzv import RefrapyXzvReader
     from .res2dinv_inv import Res2dinvInvReader
     from .segy import SegyReader
+    from .segy_radar import SegyRadarReader
     from .text_columns import TextColumnsReader
     from .vtk_legacy import VtkLegacyReader
     from .zond_z2d import ZondZ2dModelReader, ZondZ2dReader
     from .zondres import ZondResReader
-    # most specific first
-    for cls in (SegyReader, GssiDztReader, GssiNxReader, PulseEkkoReader, ImpulseRadarReader,
+    # most specific first: a SEG-Y file that says it holds radar before any other SEG-Y file
+    for cls in (SegyRadarReader, SegyReader, GssiDztReader, GssiNxReader, PulseEkkoReader, ImpulseRadarReader,
                 IdsDtReader, RefrapyXzvReader, Res2dinvInvReader, ZondZ2dReader,
                 ZondZ2dModelReader, BertDataReader, R2ErrReader, R2ResReader, VtkLegacyReader,
                 ZondResReader):

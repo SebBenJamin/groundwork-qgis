@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from groundwork_geophysics import readers  # noqa: E402
+from groundwork_geophysics.readers.segy_radar import channel_sources  # noqa: E402
 
 ROOTS = [Path(p) for p in sys.argv[1:]]
 EXT = {".dat", ".vtk", ".inv", ".z2d", ".data", ".ohm", ".sgy", ".segy", ".dzt", ".nx", ".dt1",
@@ -46,7 +47,9 @@ for root in ROOTS:
                 else:
                     t = time.time()
                     try:
-                        readers.read(p)
+                        # a SEG-Y file with every channel of a pass: its first channel
+                        target = channel_sources(p)[0] if found[0] == "segy_radar" else p
+                        readers.read(target)
                         status = "ok"
                     except ValueError as exc:
                         status, why = "refused", str(exc).replace(p.name, "<file>")[:230]

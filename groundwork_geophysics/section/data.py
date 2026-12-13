@@ -25,7 +25,8 @@ import numpy as np
 from .. import readers
 from ..readers.base import FILE_OPTIONS
 from ..readers.errors import plain_error
-from ..readers.radar_info import ARRAY_PLACE, GPS_CRS, array_place, has_array_place
+from ..readers.radar_info import (ARRAY_PLACE, GPS_CRS, array_place, has_array_place,
+                                  radar_source)
 from ..core.channel_group import Channel, ChannelGroup, group_of, lateral_offset
 from ..core.channel_place import ChannelLine, ChannelTrack
 from ..core.colors import ColorScale
@@ -120,12 +121,13 @@ def is_map_options(options: dict) -> bool:
 
 def map_crs_of(options: dict) -> str:
     """The CRS of map-positioned reader options' coordinates ("" = the store's): the GPS
-    positions a radar file holds are always WGS84 longitude and latitude."""
+    positions a radar file holds are WGS84 longitude and latitude, unless the options name
+    the CRS of the file's own positions (a SEG-Y radargram's trace headers)."""
     columns = options.get("columns")
     if isinstance(columns, dict) and columns.get("position") == "map":
         return str(columns.get("crs") or "")
     if options.get("position") == "gps":
-        return GPS_CRS
+        return str(options.get("crs") or GPS_CRS)
     return str(options.get("crs") or "")
 
 
@@ -169,7 +171,8 @@ def own_positions(options: dict, path: str, reader: str | None, store_crs: str):
         try:
             if position == "gps":
                 from ..readers.radar_info import module_of
-                xy = module_of(reader or "pulseekko").gps_positions(path)[0]
+                xy = module_of(reader or "pulseekko").gps_positions(
+                    radar_source(path, options))[0]
             else:
                 from ..readers.segy import table_positions
                 table = Path(str(options.get("positions_file") or ""))
@@ -1448,7 +1451,8 @@ class SectionDataProvider:
         if not path or not os.path.exists(path):
             return None, 0
         try:
-            place = array_place(d.reader, path, strict=True)
+            place = array_place(d.reader, radar_source(path, d.reader_options),
+                                strict=True)
         except Exception:                       # the file cannot be read: not known
             return None, 0
         swath = "" if place is None else place.group
