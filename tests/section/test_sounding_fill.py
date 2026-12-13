@@ -477,8 +477,9 @@ def test_the_added_line_goes_when_the_fill_is_restyled(qgis_app, dock, monkeypat
 
 def test_soundings_without_datasets_say_where_they_come_from(qgis_app, dock, monkeypatch):
     from groundwork_geophysics.section.layer_list import NO_DATASETS, NO_DATASETS_COLUMNS
-    assert NO_DATASETS_COLUMNS == ("No datasets on this profile. Soundings and boreholes shown "
-                                   "here come from Context Layers.")
+    assert NO_DATASETS_COLUMNS == ("No datasets on this profile yet: add one with Groundwork › "
+                                   "Add Data… The soundings and boreholes shown here come "
+                                   "from Context Layers.")
     dock.provider.context_source = _Source(_two())
     monkeypatch.setattr(dock, "_current_layers", lambda: [])
     dock._sync_layers()

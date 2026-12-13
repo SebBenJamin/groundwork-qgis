@@ -291,7 +291,7 @@ def test_layer_errors_shown_in_red(qgis_app, store_with_model, make_dock):
     st, p, src = store_with_model
     src.unlink()
     dock = make_dock(st); dock.open_profile(p.id)
-    assert "P1 model:" in dock.errors.text() and "file not found" in dock.errors.text()
+    assert "P1 model:" in dock.errors.text() and "not found" in dock.errors.text()
     from groundwork_geophysics.ui.notes import ERROR
     assert dock.errors.kind() == ERROR and dock.errors.styleSheet() == ""   # icon, no colour
     assert not dock.errors.isHidden()

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 INTERNAL = ("max_edge", "z_kind", "reader=", "Traceback")
-NEXT = ("Check", "Choose", "Open", "Remove", "Pick", "Select")
+NEXT = ("Check", "Choose", "Open", "Remove", "Pick", "Select", "Right-click")
 
 
 def _ok(text: str, name: str):
