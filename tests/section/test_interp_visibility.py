@@ -238,3 +238,21 @@ def test_a_shown_piece_says_nothing(vis, qgis_app):
                                                        name="C", author=f.author)
     c._finished("line", [(5.0, 99.0), (15.0, 97.0)])
     assert not dock.readout.text().startswith("Saved, but hidden")
+
+
+def test_the_selected_piece_has_a_handle_on_every_vertex(vis, qgis_app):
+    from groundwork_geophysics.section.interp_tools import digitizing_look
+    dock, _store, poly, _line, _fa, _fb = vis
+    c = dock.interp
+    c.start("edit")
+    c.tool.select(poly, 1)
+    handles = c.tool.handles
+    colour, _size = digitizing_look()
+    # four corners boxed, the selected one filled in QGIS's digitizing colour
+    assert handles.item.path().elementCount() == 5 * (len(poly.vertices) - 1)
+    assert handles.current.isVisible()
+    assert handles.current.brush().color() == colour
+    assert handles.item.pen().color() == colour
+    c.tool.select(None)
+    assert handles.item.path().isEmpty() and not handles.current.isVisible()
+    c.stop()

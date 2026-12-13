@@ -66,7 +66,9 @@ reach:
 
 Choose **Edit**:
 
-- click a piece to select it;
+- click a piece to select it: every point of it gets a square handle, in the colour and size
+  of QGIS's digitizing settings (**Settings → Options → Digitizing**), and the point you last
+  clicked is filled;
 - drag one of its points to move it;
 - click an edge of the selected piece to add a point there, and drag it;
 - drag inside a polygon, or **Shift**-drag a line, to move the whole piece;
