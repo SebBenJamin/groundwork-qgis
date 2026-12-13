@@ -102,7 +102,8 @@ On the right, **Layers** lists the models on the profile, the top one drawn on t
 - the colour button opens **Display…**.
 
 With no model on the profile but boreholes or soundings shown, the list says *No datasets on
-this profile. Soundings and boreholes shown here come from Context Layers.* Under the list,
+this profile yet: add one with Groundwork › Add Data… The soundings and boreholes shown here
+come from Context Layers.* Under the list,
 **Fill Between Soundings** shows while the profile shows two or more soundings of a set
 without a fill (see [Soundings](soundings.md#fill-between-soundings)).
 

@@ -5,8 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 NEXT_STEP = "Check that the file is a section model or data file, and its format."
-#: the next step for a missing file whose layer is in the section (Add Data passes its own)
-MISSING_STEP = "Check the path, or remove the layer and add the file again."
+#: the next step for a missing file whose layer is in the section (Add Data passes its own):
+#: the entry of the layer's right-click menu (``section.layer_list.LOCATE_TEXT``)
+MISSING_STEP = "Right-click the layer in the section panel and choose Locate File…"
 #: internal phrasings -> plain words (applied to the message text)
 _PLAIN = (
     ("All triangles were filtered out; increase max_edge or check the points",
@@ -14,7 +15,7 @@ _PLAIN = (
      "a model)"),
     ("z_kind must be one of", "unknown height meaning; expected one of"),
 )
-_STEPS = ("Check", "Choose", "Open", "Remove", "Pick", "Select")
+_STEPS = ("Check", "Choose", "Open", "Remove", "Pick", "Select", "Right-click")
 
 
 def plain_error(exc: BaseException, path=None, next_step: str = NEXT_STEP,

@@ -1115,21 +1115,28 @@ class WorkbenchPlugin:
         counts["channels"] = len(group.channels) if group is not None else 0
         if not profile_actions.confirm_delete(self.iface.mainWindow(), name, counts):
             return
-        if self.dock is not None and self.dock.current_profile_id() == pid:
-            self.dock._close_profile()
-        self.store.delete_profile(pid)
-        project = QgsProject.instance()
-        refresh_layers(self.store, project)
-        if self.store.has_interpretation() and self.dock is not None:
-            self.dock.interp.changed()               # rebuild the 3D and map layers
-        if self.store.has_field_notes():
-            after_change(self.store, self.provider, project)
-        self.provider.forget_profile(pid)            # its channel shown, its layer order
-        self.provider.notify_changed()
-        if self.dock is not None:
-            self.dock._fill_combo()
-        self.attach_plates()                         # a plate of it shows "not found"
-        self._update_actions()
+        from qgis.PyQt.QtCore import Qt as QtNs
+        from qgis.PyQt.QtGui import QGuiApplication
+        # a second or so: the layers, the interpretation and the plates follow
+        QGuiApplication.setOverrideCursor(QtNs.CursorShape.WaitCursor)
+        try:
+            if self.dock is not None and self.dock.current_profile_id() == pid:
+                self.dock._close_profile()
+            self.store.delete_profile(pid)
+            project = QgsProject.instance()
+            refresh_layers(self.store, project)
+            if self.store.has_interpretation() and self.dock is not None:
+                self.dock.interp.changed()           # rebuild the 3D and map layers
+            if self.store.has_field_notes():
+                after_change(self.store, self.provider, project)
+            self.provider.forget_profile(pid)        # its channel shown, its layer order
+            self.provider.notify_changed()
+            if self.dock is not None:
+                self.dock._fill_combo()
+            self.attach_plates()                     # a plate of it shows "not found"
+            self._update_actions()
+        finally:
+            QGuiApplication.restoreOverrideCursor()
         self._info(f"Profile “{name}” deleted from the Groundwork project.")
 
     def _info(self, text: str):

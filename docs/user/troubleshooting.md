@@ -12,10 +12,10 @@ What to do when something doesn't look right.
 
 | What you see | Usual cause | Fix |
 |---|---|---|
-| "No project open." | No Groundwork project is open in this QGIS project | **Groundwork → New Groundwork Project…** or **Open Groundwork Project…** ([Projects and profiles](howto/projects-and-profiles.md)) |
-| The **Profile** list is empty | The Groundwork project has no profiles yet | **New Profile…** or **Add Data…** |
+| "No Groundwork project is open" | No Groundwork project is open in this QGIS project | **Groundwork → New Groundwork Project…** or **Open Groundwork Project…** ([Projects and profiles](howto/projects-and-profiles.md)) |
+| "This project has no profiles yet", the **Profile** list empty | The Groundwork project has no profiles yet | **New Profile…** or **Add Data…** |
 | "Profile not found in the Groundwork project" | The profile was deleted, or another Groundwork file is open | Choose another profile; check which Groundwork project the QGIS project opens |
-| A profile without a model | The model's file could not be read | Its row in **Layers** says why; a moved file must go back to its folder, or be added again |
+| A profile without a model | The model's file could not be read | The line under the section says why; a moved file: right-click its layer → **Locate File…** |
 
 ## When a model sits in the wrong place
 

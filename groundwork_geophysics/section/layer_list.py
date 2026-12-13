@@ -3,6 +3,7 @@ a context menu to remove a dataset from its profile. The channels of an array ra
 one row, which shows one channel at a time and steps through them."""
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 
 from qgis.PyQt.QtCore import QByteArray, QEvent, QMimeData, QPoint, QSize, Qt, pyqtSignal
@@ -29,6 +30,12 @@ REMOVE_TEXT = "Remove from Profile…"
 LOCATE_TEXT = "Locate File…"
 LOCATE_TIP = ("The file of this layer is not found. Choose it where it is now: the display "
               "and the placement are kept.")
+#: the panel's line of a layer whose file is not found (the full path in the line's tooltip);
+#: the file is named when the layer's name does not name it
+MISSING_LINE = "{name}: file not found. Right-click the layer and choose " + LOCATE_TEXT
+MISSING_FILE_LINE = ("{name}: file {file} not found. Right-click the layer and choose "
+                     + LOCATE_TEXT)
+MISSING_PATHS_TIP = "Not found:\n{paths}"
 #: after one file was located: the other missing files found beside it
 LOCATED_MORE = "{n} more missing {files} found in the same folder and linked again."
 LOCATED_DIFFER = ("{n} {files} of the same name there {have} other content than the project's "
@@ -63,9 +70,9 @@ DISPLAY_FIELDS = ("scale", "mode", "contour_step", "contour_major", "contour_min
 DISPLAY_TEXT = "Display…"
 MISFIT_TEXT = "Misfit summary…"
 INFO_TEXT = "Dataset info…"
-NO_DATASETS = "No datasets on this profile"
-NO_DATASETS_COLUMNS = ("No datasets on this profile. Soundings and boreholes shown here come "
-                       "from Context Layers.")
+NO_DATASETS = "No datasets on this profile yet: add one with Groundwork › Add Data…"
+NO_DATASETS_COLUMNS = ("No datasets on this profile yet: add one with Groundwork › Add Data… "
+                       "The soundings and boreholes shown here come from Context Layers.")
 APPLY_ALL_TEXT = "Apply Style to All Sections"
 APPLY_ALL_TIP = ("Give every other {what} of the project this model's colours, display "
                  "and contours (shown or hidden stays as it is)")
@@ -87,6 +94,10 @@ HANDLE_TIP = "Drag to change the drawing order (the top row is drawn on top)"
 ROW_MIME = "application/x-groundwork-section-layer"
 SCALE_TIP = "Colour scale and display (cells, smooth, contours, coverage)"
 SCALE_TRACES_TIP = "Colour scale, clip and amplitude display"
+#: the look button of a layer that could not be read: why it is greyed out
+SCALE_MISSING_TIP = ("The file of this layer is not found: right-click the layer and choose "
+                     + LOCATE_TEXT)
+SCALE_OFF_TIP = "This layer could not be read: the line under the section says why"
 #: the row of an array radar's channels: its key among the rows (the others have their
 #: dataset's id)
 CHANNELS_ROW = "channels"
@@ -257,10 +268,16 @@ def depth_text(metres: float) -> str:
     return QLocale().toString(v, "f", decimals)
 
 
-def error_line(layer: SectionLayer) -> str:
+def error_line(layer: SectionLayer, missing: bool = False) -> str:
     """The panel's error line of a layer: its name and error, and for a missing library how
-    to install it."""
-    text = f"{layer_name(layer.dataset)}: {layer.error}"
+    to install it. A layer whose file is not found (``missing``): its name once, and Locate
+    File… (the full path goes to the line's tooltip, ``missing_paths``)."""
+    name = layer_name(layer.dataset)
+    if missing:
+        file = os.path.basename((layer.dataset.source_path or "").replace("\\", "/"))
+        return (MISSING_LINE if not file or file in name else MISSING_FILE_LINE).format(
+            name=name, file=file)
+    text = f"{name}: {layer.error}"
     if layer.missing_library:
         text += " " + INSTALL_HINT.format(name=layer.missing_library)
     return text
@@ -576,7 +593,8 @@ class _LayerRow(QWidget):
         self.scale_button.setEnabled(ok)
         if style.scale is not None:
             self.scale_button.setIcon(ramp_icon(style.scale, 40, 10))
-        self.scale_button.set_summary(_scale_text(layer), self._scale_tip)
+        self.scale_button.set_summary(_scale_text(layer),
+                                      self._scale_tip if ok else self._off_tip(layer))
         d = layer.dataset
         tip = f"{layer_name(d)} (version {d.version})\n{type_label(d.kind)}"
         tip += f"\n{d.source_path}" if d.source_path else ""
@@ -586,6 +604,14 @@ class _LayerRow(QWidget):
         self.check.setIcon(QIcon() if ok else note_icon(ERROR))
         self.check._elide()
         self._share_room()
+
+    def _off_tip(self, layer: SectionLayer) -> str:
+        """Why the colour scale cannot be changed: the layer could not be read."""
+        if layer.missing_library:
+            return NEEDS_LIBRARY_TIP.format(name=layer.missing_library)
+        if self._owner.file_missing(layer.dataset.id):
+            return SCALE_MISSING_TIP
+        return SCALE_OFF_TIP
 
     def _others(self) -> int:
         """Width of the row without the name and the summary: margins, the handle, the
@@ -1021,6 +1047,11 @@ class LayerList(QWidget):
             return
         self._scroll.ensureWidgetVisible(row)
         row.check.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def hide_empty_text(self) -> None:
+        """No profile open: the list says nothing (the panel says what to do next); the
+        next profile's rows show the empty text again where there are none."""
+        self._empty.hide()
 
     def set_columns_shown(self, shown: bool) -> None:
         """A profile without datasets whose section shows soundings or boreholes: the empty
