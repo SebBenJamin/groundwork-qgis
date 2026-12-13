@@ -42,8 +42,9 @@ EXCLUDE_DIR_PATTERNS = ("*_groundwork_3d", "*_groundwork_cache")
 EXCLUDE_FILES = ("*.qto3settings", "*.pyc", "*.pyo", "*~", "*.bak", "*.qgs~", "*.qgz~", "*-wal", "*-shm",
                  "*-journal", "*.aux.xml", ".DS_Store", "Thumbs.db")
 #: a guard against data or build output leaking into the plugin zip (code and the FGDC
-#: patterns were 0.996 MB after Add Data's several files, close to the old 1 MB guard)
-MAX_PLUGIN_BYTES = 1_500_000
+#: patterns were 0.996 MB after Add Data's several files, close to the old 1 MB guard, and
+#: 1.51 MB with the radar SEG-Y reader, past the 1.5 MB one)
+MAX_PLUGIN_BYTES = 2_000_000
 
 
 def version() -> str:
