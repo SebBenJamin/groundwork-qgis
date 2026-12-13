@@ -14,8 +14,7 @@ NEEDS_PROJECT = ("types", "export", "freeze")
 #: a greyed-out control says why (as the Groundwork menu does)
 NO_PROJECT_TIP = "Open or create a Groundwork project first"
 NO_PROFILE_TIP = "Open a profile first"
-FROZEN_TIP = ("A frozen version is shown (read-only); choose “Current” under Version "
-              "to draw and edit")
+FROZEN_TIP = "A frozen version is shown. Choose Current under Version to draw."
 #: what a store that cannot be read or written raises
 STORE_ERRORS = (OSError, ValueError, RuntimeError)
 #: Freeze…'s question: freezing clears the panel's undo history (its steps belong to what

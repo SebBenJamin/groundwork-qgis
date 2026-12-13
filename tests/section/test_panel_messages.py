@@ -32,6 +32,7 @@ def test_without_a_project_the_panel_says_the_next_step_once(bare_dock):
     from groundwork_geophysics.section.dock import HINT_NO_PROJECT
     dock = bare_dock
     assert dock.empty_hint.text() == HINT_NO_PROJECT
+    assert HINT_NO_PROJECT.startswith("No Groundwork project is open. Start one with ")
     assert "Groundwork › New Groundwork Project…" in HINT_NO_PROJECT
     assert "Groundwork › Open Groundwork Project…" in HINT_NO_PROJECT
     assert dock.readout.text() == ""                    # not a second time below
@@ -160,6 +161,7 @@ def test_tools_follow_the_profile_and_a_frozen_version(qgis_app, store_with_mode
     frozen = st.freeze_current("R1")
     ctl.versions.refresh(frozen.id)
     assert not ctl.buttons["polygon"].isEnabled()
+    assert FROZEN_TIP == "A frozen version is shown. Choose Current under Version to draw."
     assert ctl.buttons["polygon"].toolTip() == "Polygon: " + FROZEN_TIP[0].lower() + \
         FROZEN_TIP[1:]
     assert ctl.buttons["types"].toolTip() == FROZEN_TIP

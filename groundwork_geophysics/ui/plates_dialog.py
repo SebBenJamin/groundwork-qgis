@@ -32,8 +32,26 @@ TEMPLATE_LABELS = {"A4_landscape": "A4 landscape", "A4_portrait": "A4 portrait",
 COLUMNS = ("Profile", "Look", "From (m)", "To (m)", "Scale 1:", "VE")
 
 
+#: the safe answer of a question before something is deleted or removed
+KEEP = "Keep"
+
+
 def _new_id() -> str:
     return uuid.uuid4().hex[:12]
+
+
+def ask_destructive(parent, title: str, text: str, act: str) -> bool:
+    """Ask before something that cannot be undone, with buttons named after the answers:
+    ``act`` ("Delete Plate") and ``KEEP``, which is the default and what Esc gives. True
+    when ``act`` was chosen."""
+    box = QMessageBox(QMessageBox.Icon.Question, title, text, QMessageBox.StandardButton.NoButton,
+                      parent)
+    yes = box.addButton(act, QMessageBox.ButtonRole.DestructiveRole)
+    keep = box.addButton(KEEP, QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(keep)
+    box.setEscapeButton(keep)
+    box.exec()
+    return box.clickedButton() is yes
 
 
 def panel_look(provider, profile_id: str) -> FrameLook:
@@ -466,31 +484,25 @@ class PlatesDialog(QDialog):
         self._save()
 
     def confirm_delete(self, plate: PlateSpec) -> bool:
-        """Ask before a plate is deleted (it cannot be undone); No is the default."""
+        """Ask before a plate is deleted (it cannot be undone); Keep is the default."""
         n = len(plate.frames)
         frames = "" if not n else " and its frame" if n == 1 else f" and its {n} frames"
-        answer = QMessageBox.question(
+        return ask_destructive(
             self, "Delete Plate",
             f"Delete {plate_name(plate)}{frames}?\n\nIts layout stays in the project. This "
-            "cannot be undone.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No)
-        return answer == QMessageBox.StandardButton.Yes
+            "cannot be undone.", "Delete Plate")
 
     def confirm_remove_frame(self, plate: PlateSpec, row: int) -> bool:
         """Ask before a frame is removed: its profile, look, range, scale and VE go with it
-        (it cannot be undone); No is the default."""
+        (it cannot be undone); Keep is the default."""
         frame = plate.frames[row]
         profile = next((p.name for p in self._profiles() if p.id == frame.profile_id),
                        "a missing profile")
-        answer = QMessageBox.question(
+        return ask_destructive(
             self, "Remove Frame",
             f"Remove frame {row + 1} ({profile}) from {plate_name(plate)}?\n\nIts look, "
             "range, scale and VE are lost; the layout changes at the next Create / Update "
-            "Plates. This cannot be undone.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No)
-        return answer == QMessageBox.StandardButton.Yes
+            "Plates. This cannot be undone.", "Remove Frame")
 
     def confirm_remake(self, plate: PlateSpec) -> bool:
         """Ask before a new template replaces a plate's existing layout."""
