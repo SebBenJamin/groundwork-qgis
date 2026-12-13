@@ -4,12 +4,24 @@ from __future__ import annotations
 
 from qgis.PyQt.QtGui import QAction, QActionGroup, QPalette
 from qgis.PyQt.QtWidgets import (QComboBox, QHBoxLayout, QInputDialog, QLabel, QMenu,
-                                 QMessageBox, QWidget)
+                                 QMessageBox, QToolButton, QWidget)
 
 DRAW_KEYS = ("line", "polygon", "point", "edit", "undo", "redo", "types")
+#: what each control of the interpretation needs: an open profile, an editable version, or
+#: just a project (undo and redo follow their stack besides)
+NEEDS_PROFILE = ("line", "polygon", "point", "edit", "note", "field_notes")
+NEEDS_PROJECT = ("types", "export", "freeze")
+#: a greyed-out control says why (as the Groundwork menu does)
+NO_PROJECT_TIP = "Open or create a Groundwork project first"
+NO_PROFILE_TIP = "Open a profile first"
+FROZEN_TIP = ("A frozen version is shown (read-only); choose “Current” under Version "
+              "to draw and edit")
 #: what a store that cannot be read or written raises
 STORE_ERRORS = (OSError, ValueError, RuntimeError)
-FREEZE_FAILED = "The version could not be frozen: {error}. Nothing was changed."
+#: Freeze…'s question: freezing clears the panel's undo history (its steps belong to what
+#: was frozen)
+FREEZE_ASK = "Name for the frozen version (the steps before it can no longer be undone)"
+FREEZE_FAILED ="The version could not be frozen: {error}. Nothing was changed."
 RESTORE_FAILED = "The version could not be restored: {error}. Nothing was changed."
 FROZEN_NOT_RESTORED = ("The current interpretation was frozen as \u201c{name}\u201d, but the "
                        "version could not be restored: {error}. The current interpretation "
@@ -132,6 +144,7 @@ class VersionBar:
                 self.ctl.buttons[key].setEnabled(not frozen and (
                     key not in ("undo", "redo") or getattr(self.ctl.undo.stack,
                                                            "can" + key.capitalize())()))
+        self._sync_needs(frozen)
         self.restore_button.setEnabled(frozen)
         if frozen:                      # read-only: said by the combo itself, no extra label
             c = self.combo.palette().color(QPalette.ColorRole.Highlight)
@@ -143,11 +156,34 @@ class VersionBar:
             self.combo.setStyleSheet("")
             self.combo.setToolTip("Interpretation version shown on the section")
 
+    def _sync_needs(self, frozen: bool) -> None:
+        """Grey out what cannot be used now (no project, no profile open, a frozen version
+        shown), its tooltip saying why; enabled again, its own tooltip comes back."""
+        dock = self.ctl.dock
+        project = dock is not None and dock.provider is not None
+        profile = project and dock.current_profile_id() is not None
+        controls = dict(self.ctl.buttons, freeze=self.freeze_button)
+        for key in NEEDS_PROFILE + NEEDS_PROJECT:
+            control = controls.get(key)
+            if control is None:
+                continue
+            tip = control.property("enabled_tip")
+            if tip is None:                         # the first time: its own tooltip
+                tip = control.toolTip()
+                control.setProperty("enabled_tip", tip)
+            why = NO_PROJECT_TIP if not project else \
+                NO_PROFILE_TIP if key in NEEDS_PROFILE and not profile else \
+                FROZEN_TIP if frozen and key in DRAW_KEYS else None
+            control.setEnabled(why is None)
+            if why is not None and isinstance(control, QToolButton):   # the name stays
+                why = f"{tip}: {why[0].lower()}{why[1:]}"
+            control.setToolTip(tip if why is None else why)
+
     def freeze(self) -> None:
         store = self._store()
         if store is None:
             return
-        name = self.ask_name("Name for the frozen version")
+        name = self.ask_name(FREEZE_ASK)
         if not name:
             return
         try:

@@ -96,9 +96,11 @@ another type (in any spelling of upper and lower case) merges the two.
 Before a report, keep what you have, and carry on working:
 
 - **Interpretation → Freeze…** keeps the current interpretation as a named version, for
-  example *Report 1*. A frozen version cannot be changed.
+  example *Report 1*. A frozen version cannot be changed, and the steps before it can no
+  longer be undone.
 - The **Version** list at the end of the row shows a frozen version. Its box is tinted and
-  the tools are off while you look at it. Choose **Current** to go back.
+  the drawing tools are off while you look at it (their tooltips say why). Choose
+  **Current** to go back.
 - **Interpretation → Start from This Version** makes the frozen version you are looking at
   the current one. It offers to freeze your present work first.
 - **Interpretation → Compare With** draws a frozen version faintly behind the current one.

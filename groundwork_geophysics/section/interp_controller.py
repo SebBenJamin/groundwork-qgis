@@ -211,6 +211,7 @@ class InterpController(QObject):
         #: asks the user to confirm a deletion; tests replace it
         self.confirm = lambda text: QMessageBox.question(
             self.dock, "Interpretation", text) == QMessageBox.StandardButton.Yes
+        self.versions.refresh()                 # greyed out, saying why, until a profile opens
         dock.profile_changed.connect(self._profile_changed)
 
     @property
@@ -890,6 +891,8 @@ class InterpController(QObject):
 
     def show_types(self) -> None:
         from ..ui.interp_types import TypesDialog
+        if self.dock.provider is None:          # greyed out then; never raises if called
+            return
         store = self.dock.provider.store
         if not self.writable():
             return
