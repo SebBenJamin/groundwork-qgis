@@ -16,7 +16,7 @@ from qgis.core import (QgsApplication, QgsCoordinateReferenceSystem, QgsLineStri
                        QgsProfilePoint, QgsProject, QgsSettings)
 from qgis.gui import QgsElevationProfileCanvas, QgsPlotToolPan
 from qgis.PyQt import sip
-from qgis.PyQt.QtCore import QEvent, QLineF, QRectF, Qt, QTimer, pyqtSignal
+from qgis.PyQt.QtCore import QEvent, QLineF, QLocale, QRectF, Qt, QTimer, pyqtSignal
 from qgis.PyQt.QtGui import QColor, QKeySequence, QPen, QShortcut
 from qgis.PyQt.QtWidgets import (QApplication, QComboBox, QDockWidget, QDoubleSpinBox,
                                  QGraphicsEllipseItem,
@@ -165,6 +165,11 @@ def _registered_source_for(provider):
 LOCAL_INFO = "Local section: no heights yet, values are depth below the surface"
 #: the line under the section while the ground differs from the interpretation's
 GROUND_CHANGED = "The ground line changed since this interpretation was drawn (by up to {x} m)."
+#: beside that line while pieces of the open profile are switched off in the Layers panel
+HIDDEN_NOTE = "{n} interpretation pieces hidden by layer visibility"
+HIDDEN_NOTE_ONE = "1 interpretation piece hidden by layer visibility"
+HIDDEN_TIP = ("Switched off in QGIS's Layers panel: tick the interpretation layer, its group "
+              "or its symbol there to show them again")
 
 
 class Readout(QLabel):
@@ -384,7 +389,13 @@ class SectionDock(QDockWidget):
         # which electrodes are shown, local section: a long text wraps onto a second line
         self.info = Readout(lines=1, wrap_to=2)
         self.info.hide()
-        from ..ui.notes import ERROR, NoteLabel
+        from ..ui.notes import ERROR, NoteLabel, mute
+        # beside it: how many pieces of the open profile are switched off in QGIS's Layers
+        # panel, so that the section never looks empty without a reason
+        self.hidden_note = NoteLabel(kind=None)
+        mute(self.hidden_note)
+        self.hidden_note.setToolTip(HIDDEN_TIP)
+        self.hidden_note.hide()
         self.errors = NoteLabel(kind=ERROR)
         self.errors.setWordWrap(True)
         self.errors.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -446,6 +457,7 @@ class SectionDock(QDockWidget):
         self.zoom_map_button.clicked.connect(self._zoom_map)
         self.profile_changed.connect(self._sync_zoom_map)
         self.profile_changed.connect(self._sync_steps)
+        self.profile_changed.connect(self._interp_hidden_changed)
         self._sync_zoom_map()
         self._sync_steps()
         top.addWidget(self.zoom_map_button)
@@ -525,7 +537,10 @@ class SectionDock(QDockWidget):
             shortcut.activated.connect(slot)
         layout.addLayout(self.interp.bar)
         layout.addWidget(splitter, 1)
-        layout.addWidget(self.info)
+        info_row = QHBoxLayout()
+        info_row.addWidget(self.info, 1)
+        info_row.addWidget(self.hidden_note)
+        layout.addLayout(info_row)
         layout.addWidget(self.readout)
         layout.addWidget(self.errors)
         self.setWidget(body)
@@ -556,6 +571,10 @@ class SectionDock(QDockWidget):
                 self.provider.on_interp_rebuilt.remove(self._reload_interp_layers)
             if self._on_interp_changed in self.provider.on_interp_change:
                 self.provider.on_interp_change.remove(self._on_interp_changed)
+            if self._on_interp_changed in self.provider.on_interp_shown:
+                self.provider.on_interp_shown.remove(self._on_interp_changed)
+            if self._interp_hidden_changed in self.provider.on_interp_hidden:
+                self.provider.on_interp_hidden.remove(self._interp_hidden_changed)
         clear_sources(self.canvas)
         self._refresh_timer.stop()
         self._interp_timer.stop()
@@ -572,6 +591,9 @@ class SectionDock(QDockWidget):
             provider.on_channel.append(self._on_channel)
             provider.on_interp_rebuilt.append(self._reload_interp_layers)
             provider.on_interp_change.append(self._on_interp_changed)
+            # a tick in QGIS's Layers panel: the section only, as after an edit
+            provider.on_interp_shown.append(self._on_interp_changed)
+            provider.on_interp_hidden.append(self._interp_hidden_changed)
             if self._source is not None:
                 self.canvas.setSources([self._source])
         self._fill_combo()
@@ -663,6 +685,31 @@ class SectionDock(QDockWidget):
             return                              # a whole refresh is on its way: drawn there
         self._update_info()
         self.canvas.refresh()
+
+    def _interp_hidden_changed(self, profile_id=None) -> None:
+        """What of the interpretation the section leaves out changed (switched off in QGIS's
+        Layers panel): the note beside the info line says how many pieces; a hidden piece is
+        neither selected nor snapped to."""
+        if sip.isdeleted(self) or not hasattr(self, "hidden_note"):
+            return
+        current = self.current_profile_id() if self._profile is not None else None
+        if profile_id is not None and profile_id != current:
+            return
+        hidden = self.provider.hidden_pieces(current) \
+            if self.provider is not None and current is not None else {}
+        n = len(hidden)
+        self.hidden_note.setText("" if not n else HIDDEN_NOTE_ONE if n == 1
+                                 else HIDDEN_NOTE.format(n=QLocale().toString(n)))
+        self.hidden_note.setVisible(bool(n))
+        interp = getattr(self, "interp", None)
+        if interp is None:
+            return
+        interp._targets = None                  # snapped to: only what is drawn
+        tool = self.canvas.tool()
+        selected = getattr(tool, "selected", None)
+        if selected is not None and selected.id in hidden and \
+                getattr(tool, "_drag", None) is None:
+            tool.select(None)
 
     # -- the channels of an array radar ----------------------------------------------------------
     def shown_channel(self):

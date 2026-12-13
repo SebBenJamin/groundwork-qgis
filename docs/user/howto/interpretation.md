@@ -66,7 +66,9 @@ reach:
 
 Choose **Edit**:
 
-- click a piece to select it;
+- click a piece to select it: every point of it gets a square handle, in the colour and size
+  of QGIS's digitizing settings (**Settings → Options → Digitizing**), and the point you last
+  clicked is filled;
 - drag one of its points to move it;
 - click an edge of the selected piece to add a point there, and drag it;
 - drag inside a polygon, or **Shift**-drag a line, to move the whole piece;
@@ -204,6 +206,14 @@ certain, dashed for probable, dotted for uncertain. The section draws with the l
 style, so restyle a layer in **Layer Properties → Symbology** and the section follows at once.
 In the [3D view](3d-view.md#stations-and-the-interpretation-in-3d) the pieces take the same
 colours and outlines.
+
+To hide pieces without deleting them, untick their layer, the **Interpretation** group or a
+single legend entry (one feature) in QGIS's **Layers** panel: the section leaves them out at
+once, as the map does, and they can no longer be clicked, selected or snapped to. The line
+under the section counts them, e.g. *3 interpretation pieces hidden by layer visibility*. Tick
+them again to bring them back; nothing is deleted. A piece you draw while its layer or legend
+entry is unticked is saved, and the panel says *Saved, but hidden: …* with what to tick. A
+frozen version you look at or compare with is not affected.
 
 ### Your own fields
 

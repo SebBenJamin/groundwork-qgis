@@ -164,16 +164,22 @@ class WorkbenchProfileResults(QgsAbstractProfileResults):
                 _guarded("context", painter, draw_over_stations, rc, wt, ctx,
                          self.snapshot.stations, measured, topo, (self._z[0], self._z[1]),
                          self.snapshot.layers)
-            if self.snapshot.interpretation or self.snapshot.interp_compare:
+            # what is switched off in QGIS's Layers panel is not drawn at all (the panel's)
+            hidden = self.snapshot.interp_hidden
+            pieces = [p for p in self.snapshot.interpretation if p.id not in hidden]
+            crossings = [(s, [m for m in marks if m.piece_id not in hidden])
+                         for s, marks in self.snapshot.interp_crossings]
+            crossings = [(s, marks) for s, marks in crossings if marks]
+            if pieces or self.snapshot.interp_compare:
                 from .interp_render import draw_interpretation
                 _guarded("interpretation", painter, draw_interpretation, rc, wt,
-                         self.snapshot.interpretation, self.snapshot.interp_features,
+                         pieces, self.snapshot.interp_features,
                          self.snapshot.interp_symbols, self.snapshot.interp_compare,
                          self.snapshot.pale_pieces())
-            if self.snapshot.interp_crossings:
+            if crossings:
                 from .interp_render import draw_crossing_marks
                 _guarded("crossing interpretation", painter, draw_crossing_marks, rc, wt,
-                         self.snapshot.interp_crossings, ctx.points if ctx is not None else [],
+                         crossings, ctx.points if ctx is not None else [],
                          self.snapshot.interp_features, self.snapshot.interp_symbols,
                          ctx.borehole_views if ctx is not None else None)
         finally:
