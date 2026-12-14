@@ -17,7 +17,6 @@ on the same profiles, next to the same context.
 [![Version 0.19.1](https://img.shields.io/badge/version-0.19.1-2b7bb9)](https://github.com/SebBenJamin/groundwork-qgis/releases/latest)
 [![QGIS 4.2+](https://img.shields.io/badge/QGIS-4.2%2B-589632?logo=qgis&logoColor=white)](https://qgis.org)
 [![Licence GPL-2.0-or-later](https://img.shields.io/badge/licence-GPL--2.0--or--later-lightgrey)](LICENSE)
-![Status: experimental](https://img.shields.io/badge/status-experimental-orange)
 
 ![The Gülpe demo in Groundwork: aerial image with the profile and its cores above, the resistivity section with cores and two geology strips below](docs/images/overview.jpg)
 
@@ -125,7 +124,7 @@ Your work is kept in one GeoPackage next to the QGIS project (`<project>_groundw
 
 ## Status and feedback
 
-The plugin is **experimental**: it works on the demos and on real projects, but it is young
+The plugin works on the demos and on real projects, but it is young
 and things still change between versions. Please report problems and wishes as
 [GitHub issues](https://github.com/SebBenJamin/groundwork-qgis/issues): what you did,
 what you expected, what happened, and a screenshot if it helps.
