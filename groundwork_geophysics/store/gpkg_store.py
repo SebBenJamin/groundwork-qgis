@@ -124,7 +124,7 @@ def _migrate_1_to_2(path: Path) -> None:
                             lyr.AlterFieldDefn(old, ogr.FieldDefn("name", ogr.OFTString),
                                                ogr.ALTER_NAME_FLAG)
                         else:
-                            ds.ExecuteSQL(f'UPDATE "{table}" SET "name" = "letter" '
+                            ds.ExecuteSQL(f'UPDATE "{table}" SET "name" = "letter" '  # nosec B608
                                           f"WHERE \"name\" IS NULL OR \"name\" = ''")
                     ds.ExecuteSQL("UPDATE wb_meta SET value = '2' "
                                   "WHERE key = 'schema_version'")

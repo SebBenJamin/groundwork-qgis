@@ -588,7 +588,7 @@ def _update_minimap(layout, store, project, profiles: list) -> None:
     if src.isValid() and dst.isValid() and src != dst:
         try:
             rect = QgsCoordinateTransform(src, dst, project).transformBoundingBox(rect)
-        except Exception:                       # QgsCsException: keep the store extent
+        except Exception:                       # QgsCsException: keep the store extent  # nosec B110
             pass
     m.zoomToExtent(rect)
     m.setCustomProperty(WRITTEN_EXTENT, _extent_key(m.extent()))

@@ -54,7 +54,7 @@ def profile_at(xyz, profiles):
     for profile in profiles:
         try:
             at = _offset(xyz, profile.chainage)
-        except Exception:                        # a profile without a usable line
+        except Exception:                        # a profile without a usable line  # nosec B112
             continue
         if at is not None and (best is None or at[1] < best[0]):
             best = (at[1], profile)

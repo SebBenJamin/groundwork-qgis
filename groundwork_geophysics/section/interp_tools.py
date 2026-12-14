@@ -133,7 +133,7 @@ def digitizing_look() -> tuple[QColor, float]:
             entry = node.childSetting("marker-size-mm")
             if entry is not None and float(entry.valueAsVariant() or 0) > 0:
                 size = float(entry.valueAsVariant())
-    except Exception:                             # noqa: BLE001 - an older QGIS: defaults
+    except Exception:                             # noqa: BLE001 - an older QGIS: defaults  # nosec B110
         pass
     colour.setAlpha(255)
     return colour, size

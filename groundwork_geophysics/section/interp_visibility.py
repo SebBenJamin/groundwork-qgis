@@ -35,5 +35,5 @@ def say_if_hidden(ctl, piece, feature) -> None:
         from ..ids import NAME
         if iface is not None:
             iface.messageBar().pushInfo(NAME, text)
-    except Exception:                           # no QGIS window (tests, a closed bar)
+    except Exception:                           # no QGIS window (tests, a closed bar)  # nosec B110
         pass

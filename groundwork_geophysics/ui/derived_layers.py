@@ -42,7 +42,7 @@ def _rows(store, provider) -> list[tuple]:
     for profile in store.profiles():
         try:
             found = provider.electrodes(profile.id)
-        except Exception:                           # not workable for this profile: skip it
+        except Exception:                           # not workable for this profile: skip it  # nosec B112
             continue
         if found is None or found.kind == "imported" or not len(found.chainage):
             continue

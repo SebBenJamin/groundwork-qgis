@@ -239,7 +239,7 @@ class IntervalStyler:
             try:
                 self.renderer.stopRender(self.ctx)
                 self._all_on.stopRender(self.ctx)
-            except Exception:
+            except Exception:  # nosec B110
                 pass
         return False
 

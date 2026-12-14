@@ -319,7 +319,7 @@ def _array_key(a: np.ndarray) -> tuple:
 
 
 def _digest(*parts) -> str:
-    h = hashlib.sha1()
+    h = hashlib.sha1(usedforsecurity=False)
     for part in parts:
         h.update(part if isinstance(part, bytes) else repr(part).encode("utf-8", "replace"))
     return h.hexdigest()[:16]

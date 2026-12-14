@@ -1211,7 +1211,7 @@ class SectionDock(QDockWidget):
                 parts.append(note)
             try:                                # heights that disagree, and what that does
                 parts += self.provider.height_notes(pid)
-            except Exception:                   # a note must never break the panel
+            except Exception:                   # a note must never break the panel  # nosec B110
                 pass
             try:                                # not while a frozen version is shown
                 if getattr(self, "interp", None) is None or self.interp.writable():
@@ -1239,7 +1239,7 @@ class SectionDock(QDockWidget):
                 from .dock_context import undrawn_note
                 if note := undrawn_note(self):
                     parts.append(note)
-            except Exception:                   # a note must never break the panel
+            except Exception:                   # a note must never break the panel  # nosec B110
                 pass
         text = " · ".join(parts)
         self.info.setText(text[:1].upper() + text[1:])     # a line under the section

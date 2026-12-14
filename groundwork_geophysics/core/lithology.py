@@ -37,6 +37,6 @@ def label_colour(name: str) -> tuple[int, int, int]:
     colours (unlike ``lithology_colour``, which gives every "…sand…" the same yellow), and
     the same text the same colour in every run and on every profile."""
     low = name.lower()
-    h = hashlib.md5(low.encode("utf-8")).digest()
+    h = hashlib.md5(low.encode("utf-8"), usedforsecurity=False).digest()
     r, g, b = colorsys.hls_to_rgb(h[0] / 255.0, 0.78, 0.45 + 0.2 * h[1] / 255.0)
     return int(round(r * 255)), int(round(g * 255)), int(round(b * 255))

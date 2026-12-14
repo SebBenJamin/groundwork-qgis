@@ -34,7 +34,7 @@ def detect(path) -> list[str]:
         try:
             if reader.sniff(path):
                 out.append(name)
-        except Exception:                      # sniff must not break detection
+        except Exception:                      # sniff must not break detection  # nosec B112
             continue
     return out
 

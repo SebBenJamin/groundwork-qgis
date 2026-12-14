@@ -16,7 +16,7 @@ import importlib
 import importlib.metadata
 import importlib.util
 import os
-import subprocess
+import subprocess  # nosec B404
 import sys
 from pathlib import Path
 
@@ -133,7 +133,7 @@ def _run(args: list, timeout: float | None = None) -> tuple:
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0  # no console window popping up
     timeout = PIP_TIMEOUT if timeout is None else timeout
     try:
-        done = subprocess.run([*_python_args(), "-m", "pip", *args], capture_output=True,
+        done = subprocess.run([*_python_args(), "-m", "pip", *args], capture_output=True,  # nosec B603
                               text=True, creationflags=flags, timeout=timeout,
                               cwd=str(libs_dir()))
     except subprocess.TimeoutExpired:

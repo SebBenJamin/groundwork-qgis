@@ -2,6 +2,7 @@
 
 The changes in each release, newest first. Versions before 0.10.0 were called Geophysics Workbench.
 
+- [0.19.2](0.19.2.md): clean-up for the QGIS plugin repository
 - [0.19.1](0.19.1.md): radar from SEG-Y, quicker drawing, interpretation you can switch off
 - [0.19.0](0.19.0.md): array radar, IP, and projects you can pass on
 - [0.18.1](0.18.1.md): an interpolated field from soundings

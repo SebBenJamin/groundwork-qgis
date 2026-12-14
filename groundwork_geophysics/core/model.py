@@ -260,7 +260,7 @@ def profile_from_line(name: str, crs_authid: str, xy: np.ndarray, spacing: float
 
 def file_fingerprint(path: str) -> tuple[float, str]:
     """(mtime, sha1 hex) of a file."""
-    sha = hashlib.sha1()
+    sha = hashlib.sha1(usedforsecurity=False)
     with open(path, "rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             sha.update(chunk)

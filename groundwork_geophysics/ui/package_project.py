@@ -175,9 +175,9 @@ def _vrt_parts(vrt: Path, target: str, names: "_Names", links: dict) -> list:
     """The files a virtual raster or vector points to, as (source, target) in a folder of
     its own beside it; a .vrt among them is followed down. ``links`` collects source key ->
     target for rewriting the copies."""
-    import xml.etree.ElementTree as ET
+    import xml.etree.ElementTree as ET  # nosec B405
     try:
-        tree = ET.parse(vrt)
+        tree = ET.parse(vrt)  # nosec B314
     except (ET.ParseError, OSError):
         return []
     folder = f"{os.path.dirname(target)}/{Path(target).stem}_files"
@@ -197,9 +197,9 @@ def _vrt_parts(vrt: Path, target: str, names: "_Names", links: dict) -> list:
 def _rewrite_vrt(source: Path, copy: Path, folder: Path, links: dict) -> None:
     """Make the copied .vrt ``copy`` (of ``source``) point to the packed copies of its
     files, relative to itself; a file that is not packed is left as its name only."""
-    import xml.etree.ElementTree as ET
+    import xml.etree.ElementTree as ET  # nosec B405
     try:
-        tree = ET.parse(copy)
+        tree = ET.parse(copy)  # nosec B314
     except (ET.ParseError, OSError):
         return
     for element, named in _vrt_elements(tree, source):
@@ -461,7 +461,7 @@ def scrub_store(path: Path, mapped: dict) -> int:
             columns = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')
                        if "TEXT" in (r[2] or "").upper()]
             for column in columns:
-                rows = con.execute(f'SELECT rowid, "{column}" FROM "{table}" '
+                rows = con.execute(f'SELECT rowid, "{column}" FROM "{table}" '  # nosec B608
                                    f'WHERE "{column}" IS NOT NULL').fetchall()
                 for rowid, text in rows:
                     if not isinstance(text, str) or not text:
@@ -477,7 +477,7 @@ def scrub_store(path: Path, mapped: dict) -> int:
                     elif ABSOLUTE.match(text):
                         new = _scrubbed(text, mapped)[1]
                     if new is not None:
-                        con.execute(f'UPDATE "{table}" SET "{column}" = ? WHERE rowid = ?',
+                        con.execute(f'UPDATE "{table}" SET "{column}" = ? WHERE rowid = ?',  # nosec B608
                                     (new, rowid))
                         changed += 1
         con.commit()

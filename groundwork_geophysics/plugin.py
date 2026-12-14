@@ -692,7 +692,7 @@ class WorkbenchPlugin:
                     try:
                         if self.provider.is_local(profile.id):
                             local.add(profile.id)
-                    except Exception:
+                    except Exception:  # nosec B112
                         continue
                 # each profile's context is gathered once
                 with_boreholes = profiles_with_boreholes(self.store, self.provider)

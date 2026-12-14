@@ -774,7 +774,7 @@ def _cloud_signature(section_layer, profile, topo) -> str:
     """A short stable fingerprint of what a cloud is made of (also its file name)."""
     mesh, style = section_layer.mesh, section_layer.style
     sc = style.scale
-    h = hashlib.sha1()
+    h = hashlib.sha1(usedforsecurity=False)
     for a in (mesh.vertices, mesh.values, mesh.coverage, profile.xy,
               *(() if topo is None else topo)):
         if a is not None:
@@ -791,7 +791,7 @@ def _trace_signature(section_layer, profile, topo) -> str:
     from ..section.display_render import _placement
     placed, style = section_layer.traces, section_layer.style
     sc = style.scale
-    h = hashlib.sha1()
+    h = hashlib.sha1(usedforsecurity=False)
     read = None if section_layer.level_cache is None else section_layer.level_cache[1]
     h.update(read.encode() if read else
              np.ascontiguousarray(placed.section.amplitudes).tobytes())
@@ -1074,7 +1074,7 @@ def _interp_signature(interpretation) -> str:
     if not interpretation:
         return ""
     pieces, features, symbols = interpretation[:3]
-    h = hashlib.sha1()
+    h = hashlib.sha1(usedforsecurity=False)
     if len(interpretation) > 4 and interpretation[4]:       # the pieces drawn paler
         h.update(repr(sorted(interpretation[4])).encode())
     for piece in pieces:
@@ -1099,7 +1099,7 @@ def _picture_signature(layers, profile, topo, interpretation=None, gap: float = 
     ``level`` (``picture.budget_level``) when that makes it coarser: a picture the level
     leaves as it is keeps its file, at level 0 the one it always had."""
     from ..section import picture
-    h = hashlib.sha1()
+    h = hashlib.sha1(usedforsecurity=False)
     for section_layer in layers:
         style = section_layer.style
         h.update((_cloud_signature(section_layer, profile, topo) if section_layer.mesh is not None
@@ -1410,7 +1410,7 @@ def _contour_look(style) -> tuple:
 
 def contours_path(store, dataset_id: str, signature: tuple) -> Path:
     """Where a model's 3D contour lines are kept: ``<dataset id>-<hash>.contours.npz``."""
-    digest = hashlib.sha1(repr(signature).encode("utf-8", "replace")).hexdigest()[:10]
+    digest = hashlib.sha1(repr(signature).encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:10]
     return cloud_folder(store) / f"{dataset_id}-{digest}.contours.npz"
 
 
@@ -1572,7 +1572,7 @@ def _name_format(store, project):
     try:
         if profiles is not None and profiles.labeling() is not None:
             return QgsTextFormat(profiles.labeling().settings().format())
-    except Exception:                               # rule-based or odd labelling: defaults
+    except Exception:                               # rule-based or odd labelling: defaults  # nosec B110
         pass
     return QgsTextFormat()
 
@@ -1972,7 +1972,7 @@ def _hidden(store, choice: Choice) -> tuple:
     for pid in sorted(choice.boreholes):
         try:
             out.append((pid, tuple(sorted(store.hidden_boreholes(pid)))))
-        except Exception:
+        except Exception:  # nosec B112
             continue
     return tuple(out)
 

@@ -480,7 +480,7 @@ class InterpStoreMixin:
         pieces = self.pieces(version_id)
         with self._tx() as ds:
             for name in DERIVED:
-                ds.ExecuteSQL(f"DELETE FROM {name}")
+                ds.ExecuteSQL(f"DELETE FROM {name}")  # nosec B608
             self._derived_rows(ds, pieces, feats, chainage_by_profile, places)
 
     def update_derived(self, version_id: str, piece_ids, feature_ids, chainage_by_profile: dict,
@@ -504,7 +504,7 @@ class InterpStoreMixin:
         if where is None:
             return
         for name in DERIVED:
-            ds.ExecuteSQL(f"DELETE FROM {name} WHERE {where}")
+            ds.ExecuteSQL(f"DELETE FROM {name} WHERE {where}")  # nosec B608
         pieces = [self._piece_from(f) for f in self._select(
             ds.GetLayerByName("interp_pieces"), _among(piece_ids, feature_ids))]
         ids = {p.feature_id for p in pieces if p.feature_id}
