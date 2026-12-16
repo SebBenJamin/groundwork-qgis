@@ -100,5 +100,5 @@ def _combined(plates, path: Path) -> None:
 def _mm(layout, page) -> tuple[float, float]:
     from qgis.core import QgsUnitTypes
     size = layout.renderContext().measurementConverter().convert(
-        page.sizeWithUnits(), QgsUnitTypes.LayoutMillimeters)
+        page.sizeWithUnits(), QgsUnitTypes.LayoutUnit.LayoutMillimeters)
     return size.width(), size.height()
