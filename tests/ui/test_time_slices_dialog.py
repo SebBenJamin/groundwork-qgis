@@ -277,17 +277,35 @@ def test_a_large_slice_carries_overviews_and_its_cells_as_they_are(world, tmp_pa
     assert tl._overview_factors(4, 6) == []
 
 
-def test_several_slices_follow_each_other_and_the_note_says_which(world):
-    from groundwork_geophysics.ui.time_slices_dialog import TimeSlicesDialog
+def test_several_slices_share_the_window_and_the_note_says_which(world):
+    """From and To hold all the slices: the number cuts that time into equal parts."""
+    from groundwork_geophysics.ui.time_slices_dialog import TOO_THIN, TimeSlicesDialog
     store, provider, project, a, b = world
     dialog = TimeSlicesDialog(store, provider, project)
     dialog.from_spin.setValue(10.0)
-    dialog.to_spin.setValue(16.0)
+    dialog.to_spin.setValue(28.0)
     dialog.count_spin.setValue(3)
     assert dialog.windows() == [(10.0, 16.0), (16.0, 22.0), (22.0, 28.0)]
     assert dialog.window_note.text().startswith("3 slices of 6 ns, from 10–16 ns to 22–28 ns; "
                                                 "about ")
+    dialog.to_spin.setValue(20.0)                       # not a whole tenth each: no gap, no lap
+    assert dialog.windows() == [(10.0, 13.3), (13.3, 16.7), (16.7, 20.0)]
+    dialog.to_spin.setValue(10.2)                       # thinner than a tenth of a ns
+    assert dialog.problems() == [TOO_THIN] and not dialog.ok_button.isEnabled()
+    assert dialog.window_note.text() == ""
     dialog.deleteLater()
+
+
+def test_a_choice_kept_by_an_earlier_version_gives_the_slices_it_gave():
+    """Then From-To was the first slice and the others followed it."""
+    import json
+
+    from groundwork_geophysics.ui.time_slices_dialog import SliceSettings
+    old = SliceSettings.from_json(json.dumps({"t_from": 20.0, "t_to": 32.0, "count": 2}))
+    assert (old.t_from, old.t_to, old.count) == (20.0, 44.0, 2)
+    assert SliceSettings.from_json(old.to_json()) == old            # and is kept as read
+    one = SliceSettings.from_json(json.dumps({"t_from": 20.0, "t_to": 32.0, "count": 1}))
+    assert (one.t_from, one.t_to) == (20.0, 32.0)
 
 
 def test_ok_waits_for_a_profile_and_a_window(world):
@@ -370,7 +388,7 @@ def test_the_dialog_remembers_its_last_choice_in_the_project(world):
     dialog = TimeSlicesDialog(store, provider, project)
     dialog.profile_list.item(0).setCheckState(Qt.CheckState.Unchecked)
     dialog.from_spin.setValue(20.0)
-    dialog.to_spin.setValue(32.0)
+    dialog.to_spin.setValue(44.0)
     dialog.count_spin.setValue(2)
     dialog.cell_spin.setValue(0.1)
     dialog.fill_spin.setValue(0)
@@ -380,7 +398,7 @@ def test_the_dialog_remembers_its_last_choice_in_the_project(world):
     dialog.accept()
     dialog.deleteLater()
     saved = read_settings(project)
-    assert saved == SliceSettings(t_from=20.0, t_to=32.0, count=2, cell=0.1, fill=0,
+    assert saved == SliceSettings(t_from=20.0, t_to=44.0, count=2, cell=0.1, fill=0,
                                   background=False, unticked=[a.id])
     assert saved.dewow_ns is None                       # the window offered is not a choice
     again = TimeSlicesDialog(store, provider, project)

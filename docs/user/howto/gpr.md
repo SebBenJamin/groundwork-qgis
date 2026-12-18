@@ -309,8 +309,8 @@ the next show as shapes on the map. **Groundwork → Time Slices…**:
 Zenodo record 20817026, CC BY 4.0.*
 
 1. Tick the profiles (**Select All** for the whole survey).
-2. Type the window **From** and **To** in ns after time zero. **Number of slices** above 1 makes
-   that many slices of the same thickness one after the other. With one velocity for all, the
+2. Type the window **From** and **To** in ns after time zero. **Number of slices** above 1 cuts
+   that window into as many slices of the same thickness. With one velocity for all, the
    line below gives the window as depth.
 3. Choose the **Cell size** (all traces in a cell are averaged) and **Fill gaps up to** (empty
    cells this close to cells with traces take their neighbours' mean; **Off** leaves them

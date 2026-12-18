@@ -45,6 +45,7 @@ AUTOMATIC = "Automatic"
 #: beside the dewow window, as the Display dialog labels it
 WINDOW_LABEL = "Window"
 NO_THICKNESS = "To must be later than From."
+TOO_THIN = "Too many slices for this time window: each would be thinner than 0.1 ns."
 DEWOW_TIP = ("The slow drift of each trace is taken off as a running mean over this time. "
              f"{AUTOMATIC}: {fmt_trim(DEWOW_PERIODS, 1)} periods of each radargram's antenna "
              "frequency, measured from its traces when the file does not state it")
@@ -56,19 +57,22 @@ LEVEL_TIP = ("Antennas and swaths differ in strength as a whole. Each radargram,
 FILL_TIP = ("Empty cells this close to a cell with traces take the mean of their neighbours; "
             "0 leaves every cell without a trace empty")
 CELL_TIP = "The size of the slice's cells; all traces that fall into a cell are averaged"
-COUNT_TIP = ("More than one: slices of the same thickness one after the other, starting at "
-             "From, each a layer of its own")
+COUNT_TIP = ("More than one: the time from From to To is cut into this many slices of the "
+             "same thickness, each a layer of its own")
 NOT_CHANGED = "The radargrams are not changed."
 
 
 @dataclass
 class SliceSettings:
     """The dialog's last choice. Times in ns; ``t_from`` / ``t_to`` None: offered from the
-    recorded time; ``dewow_ns`` None: the window offered for the radargrams (0: fitted to
-    each); ``unticked``: the ids of the profiles left out."""
+    recorded time, and they hold all ``count`` slices between them (``spans``; a choice kept
+    by an earlier version had the first slice between them and is read as what it gave);
+    ``dewow_ns`` None: the window offered for the radargrams (0: fitted to each);
+    ``unticked``: the ids of the profiles left out."""
     t_from: float | None = None
     t_to: float | None = None
     count: int = 1
+    spans: bool = True
     cell: float = DEFAULT_CELL
     fill: int = DEFAULT_FILL
     dewow: bool = True
@@ -101,6 +105,9 @@ class SliceSettings:
         out.cell = DEFAULT_CELL if cell is None else cell
         out.fill = DEFAULT_FILL if fill is None else int(fill)
         out.count = 1 if count is None else min(MAX_SLICES, int(count))
+        if raw.get("spans") is not True and out.t_from is not None and out.t_to is not None:
+            # kept by a version whose From-To was the first slice: the same slices as then
+            out.t_to = round(out.t_from + out.count * (out.t_to - out.t_from), 1)
         for key in ("dewow", "background", "level"):
             if isinstance(raw.get(key), bool):
                 setattr(out, key, raw[key])
@@ -339,9 +346,9 @@ class TimeSlicesDialog(QDialog):
     def windows(self) -> list[tuple[float, float]]:
         """The (from, to) of every slice asked for, in ns after time zero."""
         first, last = self.from_spin.value(), self.to_spin.value()
-        thick = round(last - first, 1)
-        return [(round(first + i * thick, 1), round(first + (i + 1) * thick, 1))
-                for i in range(self.count_spin.value())]
+        n = self.count_spin.value()
+        edges = [round(first + i * (last - first) / n, 1) for i in range(n)] + [round(last, 1)]
+        return list(zip(edges[:-1], edges[1:]))
 
     def options(self) -> SliceOptions:
         self.suggest()
@@ -369,6 +376,8 @@ class TimeSlicesDialog(QDialog):
         out = [] if self.profile_ids() else [NO_PROFILE]
         if not self.to_spin.value() > self.from_spin.value():
             out.append(NO_THICKNESS)
+        elif any(not b > a for a, b in self.windows()):
+            out.append(TOO_THIN)
         return out
 
     def accept(self):
@@ -393,12 +402,12 @@ class TimeSlicesDialog(QDialog):
                 f"{fmt_trim(v, 3)} m/ns")
 
     def _window_text(self) -> str:
-        if self.problems() and NO_THICKNESS in self.problems():
+        if {NO_THICKNESS, TOO_THIN} & set(self.problems()):
             return ""
         windows = self.windows()
         parts = []
         if len(windows) > 1:
-            thick = fmt_trim(windows[0][1] - windows[0][0], 1)
+            thick = fmt_trim((windows[-1][1] - windows[0][0]) / len(windows), 1)
             parts.append(f"{len(windows)} slices of {thick} ns, from "
                          f"{window_text(*windows[0])} to {window_text(*windows[-1])}")
         depth = self._depth_text(windows[0][0], windows[-1][1])
