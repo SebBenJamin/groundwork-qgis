@@ -1215,7 +1215,7 @@ class WorkbenchPlugin:
             self._slices_dialog.raise_()
             self._slices_dialog.activateWindow()
             return
-        QGuiApplication.setOverrideCursor(QtNs.CursorShape.WaitCursor)   # a file may be read
+        QGuiApplication.setOverrideCursor(QtNs.CursorShape.WaitCursor)   # the store is read
         try:
             dialog = TimeSlicesDialog(self.store, self.provider, QgsProject.instance(),
                                       self.iface.mainWindow())

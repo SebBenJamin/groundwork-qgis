@@ -24,6 +24,11 @@ class ReaderResult:
     z_kind: str                      # "elevation" | "depth" | "local" | "unknown"
     provenance: dict = field(default_factory=dict)
     traces: TraceSection | None = None
+    #: a radargram placed by positions of its own (its GPS, a coordinate file): those
+    #: positions, (n, 2) in their own CRS, as they were read along with the traces and kept
+    #: with the remembered read (``section.data.run_job``); empty when they could not be read,
+    #: None when they were not asked for. Readers leave it None
+    positions: np.ndarray | None = None
 
     def __post_init__(self):
         if (self.mesh is None) == (self.traces is None):

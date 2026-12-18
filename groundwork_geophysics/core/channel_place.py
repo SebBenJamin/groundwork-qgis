@@ -109,6 +109,17 @@ class ChannelTrack:
         keep = _kept(s, xy, float(tolerance))
         self._s, self._xy = s[keep], xy[keep]
 
+    @classmethod
+    def of_kept(cls, knots, xy) -> "ChannelTrack":
+        """The track another one kept (its ``knots`` and ``xy``), with these places as they
+        are: none is left out again. Raises ValueError when there are fewer than two."""
+        track = cls.__new__(cls)
+        track._s = np.array(knots, dtype=np.float64).ravel()
+        track._xy = np.array(xy, dtype=np.float64).reshape(-1, 2)
+        if len(track._s) != len(track._xy) or len(track._s) < 2:
+            raise ValueError("a track needs at least two places")
+        return track
+
     @property
     def knots(self) -> np.ndarray:
         """The distances along the profile at which the track bends."""

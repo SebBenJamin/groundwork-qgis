@@ -124,3 +124,26 @@ def test_profile_properties_measures_again_after_its_move(qgis_app, fake_iface, 
     assert dlg.remeasured == 5
     assert _offsets(store, p)["c3"] == pytest.approx(-1.0, abs=0.03)
     dlg.deleteLater()
+
+
+def test_the_ways_and_positions_are_kept_so_a_later_click_reads_no_file(tracked, monkeypatch):
+    """A click in another session finds the channels by their kept ways; without those, by
+    the positions kept with the channels' reads; the same channel each time."""
+    from groundwork_geophysics.section import data
+    store, p = tracked
+    _moved(store, p)
+    click = np.array([0.2, 0.24])
+    first = SectionDataProvider(store).channel_at(click, 0.05)
+    assert first[:2] == (p.id, "c5")
+    assert (cache_folder(store) / "track_ways.npz").is_file()
+    asked = []
+    real = data.file_positions
+    monkeypatch.setattr(data, "file_positions", lambda *a: asked.append(a) or real(*a))
+    assert SectionDataProvider(store).channel_at(click, 0.05) == first and not asked
+    # the channels opened once: their reads keep the positions
+    prov = SectionDataProvider(store)
+    for d in store.datasets(p.id):
+        assert prov._read(d, store.profile(p.id)).positions.shape == (d.provenance["n_traces"], 2)
+    (cache_folder(store) / "track_ways.npz").unlink()
+    asked.clear()
+    assert SectionDataProvider(store).channel_at(click, 0.05) == first and not asked

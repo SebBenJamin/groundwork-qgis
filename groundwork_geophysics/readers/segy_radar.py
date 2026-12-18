@@ -247,7 +247,11 @@ def _heads(path: Path) -> _Heads:
     return heads
 
 
-def _scan(segyio, f, path: Path, endian: str) -> _Heads:
+def _scan(segyio, f, path: Path, endian: str, until=None) -> _Heads:
+    """The headers of the open file ``f``. ``until(heads)``: only what the positions need
+    (``_position_heads``): no delay and no elevations, and the position fields only up to
+    the first one ``until`` takes (the fields are read column by column, each a pass over
+    the file)."""
     tf = segyio.TraceField
 
     def column(name):
@@ -258,12 +262,22 @@ def _scan(segyio, f, path: Path, endian: str) -> _Heads:
         text = _segy.decode_text(fh.read(3200))
     heads = _Heads(n=n, n_samples=len(f.samples),
                    raw_dt=float(segyio.tools.dt(f, fallback_dt=0.0)),
-                   delay=float(column("DelayRecordingTime")[0]) if n else 0.0, endian=endian,
+                   delay=float(column("DelayRecordingTime")[0]) if n and until is None
+                   else 0.0, endian=endian,
                    sample_format=int(f.bin[segyio.BinField.Format]), text=text)
     if not n:
         return heads
-    scalar = _powers(column("SourceGroupScalar"))
-    heads.scalar = int(column("SourceGroupScalar")[0])
+    heads.lines = {"inline": column("INLINE_3D"), "crossline": column("CROSSLINE_3D")}
+    counts = {k: len(np.unique(v)) for k, v in heads.lines.items()}
+    for key, other in (("inline", "crossline"), ("crossline", "inline")):
+        if 2 <= counts[key] <= MAX_CHANNELS and counts[other] > counts[key] and \
+                (heads.channel_field is None or counts[key] < counts[heads.channel_field]):
+            heads.channel_field = key
+    if heads.channel_field is not None:
+        heads.channels = tuple(int(v) for v in np.unique(heads.lines[heads.channel_field]))
+    scalars = column("SourceGroupScalar")
+    scalar = _powers(scalars)
+    heads.scalar = int(scalars[0])
     units = int(column("CoordinateUnits")[0])
     heads.geographic = units in (2, 3)
     flat = []
@@ -276,20 +290,17 @@ def _scan(segyio, f, path: Path, endian: str) -> _Heads:
                 flat.append(name)
             xy = _segy._scaled(raw, scalar[:, None])
             heads.coords[name] = xy / 3600.0 if units == 2 else xy
+            heads.flat = tuple(flat)
+            if until is not None and until(heads):
+                return heads
     heads.flat = tuple(flat)
+    if until is not None:
+        return heads
     elevation = column("SourceSurfaceElevation")
     if not elevation.any():
         elevation = column("ReceiverGroupElevation")
     if elevation.any():
         heads.elevation = _segy._scaled(elevation, _powers(column("ElevationScalar")))
-    heads.lines = {"inline": column("INLINE_3D"), "crossline": column("CROSSLINE_3D")}
-    counts = {k: len(np.unique(v)) for k, v in heads.lines.items()}
-    for key, other in (("inline", "crossline"), ("crossline", "inline")):
-        if 2 <= counts[key] <= MAX_CHANNELS and counts[other] > counts[key] and \
-                (heads.channel_field is None or counts[key] < counts[heads.channel_field]):
-            heads.channel_field = key
-    if heads.channel_field is not None:
-        heads.channels = tuple(int(v) for v in np.unique(heads.lines[heads.channel_field]))
     return heads
 
 
@@ -454,11 +465,50 @@ def gps_positions(source) -> tuple[np.ndarray, int]:
     """``(easting and northing (n, 2) of each trace in the order recorded, 0)``: the trace
     headers' positions as they are, in the file's CRS (``RadarInfo.positions_crs``).
     ValueError when the headers hold none that change."""
-    found = _look(source)
-    if found.field is None:
-        raise ValueError(f"{found.file.name}: the trace headers hold no positions; choose "
+    file, named = split_source(source)
+    stat = Path(file).stat()
+    with _LOCK:
+        known = (str(Path(file)), stat.st_size, stat.st_mtime_ns) in _CACHE
+    if known:                                   # the headers are at hand: as for a read
+        found = _look(source)
+        heads, field, idx, name = found.heads, found.field, found.idx, found.file.name
+    else:                                       # only the header columns the positions need
+        heads, field, idx, name = _position_heads(Path(file), named.get("channel"))
+    if field is None:
+        raise ValueError(f"{name}: the trace headers hold no positions; choose "
                          "another way to place the traces.")
-    return np.array(found.heads.coords[found.field][found.idx], dtype=np.float64), 0
+    return np.array(heads.coords[field][idx], dtype=np.float64), 0
+
+
+def _position_heads(file: Path, channel) -> tuple[_Heads, str | None, np.ndarray, str]:
+    """(headers, position field, trace indices, file name) of ``channel`` of ``file`` as
+    ``_look`` finds them, with only the header columns the positions need read (the trace
+    numbers, scalar, units and the position fields up to the one taken); the same errors.
+    These headers are not kept (``_heads`` keeps whole ones)."""
+    name = file.name
+
+    def found(heads) -> bool:
+        try:
+            idx = _indices(heads, channel, name)
+        except ValueError:
+            return False
+        return _position_field(heads, idx) is not None
+
+    segyio = _segy._segyio()
+    f, endian = _segy._open(segyio, file)
+    with f:
+        heads = _scan(segyio, f, file, endian, until=found)
+    if heads.n < 2:
+        raise ValueError(f"{name}: the file holds fewer than 2 traces.")
+    if heads.raw_dt <= 0:
+        raise ValueError(f"{name}: the file gives no sample interval.")
+    grid = _volume(heads)
+    if grid is not None:
+        raise ValueError(f"{name}: this is a 3D volume ({grid[0]} in-lines × {grid[1]} "
+                         "cross-lines). Groundwork shows radargrams along lines and the "
+                         "channels of a swath.")
+    idx = _indices(heads, channel, name)
+    return heads, _position_field(heads, idx), idx, name
 
 
 def _samples(file: Path, idx: np.ndarray) -> np.ndarray:
