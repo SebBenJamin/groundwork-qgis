@@ -1206,6 +1206,9 @@ class SectionDataProvider:
         self.borehole_source: Callable[[list], dict] | None = None
         #: the same for soundings, from the point layers alone (``sounding_keys``)
         self.sounding_source: Callable[[list], dict] | None = None
+        #: (profiles, point layer id) -> {profile id: ids of the layer's soundings its
+        #: section shows, before hiding} (``ContextGatherer.shown_sounding_ids``)
+        self.shown_soundings_source: Callable[[list, str], dict] | None = None
         #: the ids of the layers the last context gather skipped (``ContextGatherer.skipped``)
         self.skipped_layers: Callable[[], set] | None = None
         #: the ids of the project's layers a profile may take heights from: the elevation
@@ -3018,11 +3021,25 @@ class SectionDataProvider:
     def profiles_without_fill(self, layer_id: str) -> list[str]:
         """The profiles that show two or more soundings of point layer ``layer_id`` and have
         no fill of them yet (where Fill Between Soundings would offer it), in the store's
-        order. A profile whose context cannot be gathered is left out."""
+        order. A profile whose context cannot be gathered is left out. A profile whose
+        context is not gathered yet is answered from the soundings alone
+        (``shown_soundings_source``), all such profiles in one go."""
         out = []
         with self.store.reading():              # one open file for every profile's questions
-            for profile in self.store.profiles():
-                if self.fill_of(profile.id, layer_id) is not None:
+            todo = [p for p in self.store.profiles() if self.fill_of(p.id, layer_id) is None]
+            light: dict[str, list] = {}
+            if self.shown_soundings_source is not None:
+                try:
+                    light = self.shown_soundings_source(
+                        [p for p in todo if not self._gathered.has(p.id)], layer_id)
+                except Exception:               # gathered one by one instead  # nosec B110
+                    light = {}
+            for profile in todo:
+                if profile.id in light:
+                    hidden = self.hidden_keys(profile.id)
+                    if sum(1 for sid in light[profile.id]
+                           if (layer_id, sid) not in hidden) >= 2:
+                        out.append(profile.id)
                     continue
                 try:
                     sets = self.sounding_sets(profile.id)

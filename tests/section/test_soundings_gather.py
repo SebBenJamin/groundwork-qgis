@@ -586,3 +586,46 @@ def test_the_layer_table_is_read_once_for_many_profiles_and_follows_changes(gath
         table.rollBack()
     [s1, _s2] = _soundings(g.items_for(lines[1]))
     assert list(s1.tops) == [0, 2, 5, 8]
+
+
+@pytest.mark.parametrize("crs", [AUTH, "EPSG:4647"])
+def test_the_soundings_shown_are_found_without_gathering_the_context(project, crs):
+    # fill on all asks every profile which soundings it shows: from the point layer and the
+    # layer table alone, the same as the gathered context (no id, no layers, a layer
+    # without a top, a negative resistivity and beyond a line's end are not shown)
+    from qgis.core import QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsPointXY
+
+    from groundwork_geophysics.core.context_settings import ContextSettings
+    from groundwork_geophysics.core.model import Profile
+    points = _layer(project, "Point", "Soundings", "id:string&field=name:string"
+                    "&field=elevation:double&field=doi:double&field=residual:double", crs=crs)
+    table = _layer(project, "None", "Sounding layers",
+                   "id:string&field=top:double&field=bottom:double&field=resistivity:double")
+    ct = QgsCoordinateTransform(QgsCoordinateReferenceSystem(AUTH),
+                                QgsCoordinateReferenceSystem(crs), project)
+    rng = np.random.default_rng(5)
+    for k in range(120):
+        x, y = rng.uniform(-50, 450), rng.uniform(-50, 250)
+        p = ct.transform(QgsPointXY(500000.0 + x, 5600000.0 + y))
+        sid = "" if k % 17 == 0 else f"s{k}"
+        _add(points, f"POINT({p.x()} {p.y()})", [sid, sid, None, None, None])
+        if k % 13 == 0:
+            continue                                # no layers
+        top = None if k % 11 == 0 else 0.0
+        value = -5.0 if k % 7 == 0 else 30.0
+        for t, b, v in ((top, 4.0, value), (4.0, None, 50.0)):
+            _add(table, "", [sid, t, b, v])
+    profiles = [Profile(f"p{j}", f"P{j}", np.array([[500000.0 + 40 * j, 5600000.0],
+                                                    [500000.0 + 40 * j + 30, 5600200.0]]),
+                        AUTH) for j in range(10)]
+    g = _gatherer(project, ContextSettings(buffer=5.0, soundings=[
+        _setting(points, table, distance=15.0), _setting(points, table, distance=4.0)]))
+    try:
+        light = g.shown_sounding_ids(profiles, points.id())
+        assert sum(map(len, light.values())) > 10
+        for p in profiles:
+            gathered = [q.bid for q in g.items_for(p).points if q.kind == "sounding"]
+            assert sorted(light[p.id]) == sorted(gathered)
+        assert g.shown_sounding_ids(profiles, "another layer") == {p.id: [] for p in profiles}
+    finally:
+        g.close()

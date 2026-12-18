@@ -962,3 +962,24 @@ def test_the_note_asks_the_canvas_nothing_without_soundings(qgis_app, dock, monk
     monkeypatch.setattr(dock.canvas, "plotArea", lambda: asked.append(1))
     assert undrawn_note(dock) == ""
     assert asked == []
+
+
+def test_the_fill_offer_is_answered_from_the_soundings_alone_where_not_gathered(qgis_app, dock):
+    # profiles whose context is not gathered are asked of the soundings in one go; one
+    # hidden in a profile is not counted there, as on the drawn section
+    prov, _a = _three_profiles(dock)
+    want = prov.profiles_without_fill("pts")
+    prov.notify_changed()                       # nothing gathered any more
+    asked = []
+
+    def shown(profiles, layer_id):
+        asked.append(sorted(p.id for p in profiles))
+        return {p.id: (["S10", "S30"] if p.id == "p2" else []) for p in profiles}
+    prov.shown_soundings_source = shown
+    gathered = []
+    real = prov.context_source
+    prov.context_source = lambda profile: gathered.append(profile.id) or real(profile)
+    assert prov.profiles_without_fill("pts") == want == ["p2"]
+    assert asked == [["p2", "p3"]] and gathered == []
+    prov.store.set_boreholes_hidden("p2", [("pts", "S30")], True)
+    assert prov.profiles_without_fill("pts") == []
