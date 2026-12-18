@@ -113,7 +113,8 @@ def test_a_look_change_opens_the_project_file_a_few_times(qgis_app, swaths):
         "untick": _change(qgis_app, dock, opened, lambda: ll.set_visible(did, False)),
         "tick": _change(qgis_app, dock, opened, lambda: ll.set_visible(did, True)),
     }
-    assert all(0 < n <= MOST_OPENS for n in counts.values()), counts
+    # answers kept from an unchanged file may need no opening at all
+    assert all(0 <= n <= MOST_OPENS for n in counts.values()), counts
     assert not any(args and args[0] for args in opened)     # nothing was written
 
 

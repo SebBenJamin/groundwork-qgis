@@ -484,6 +484,8 @@ def scrub_store(path: Path, mapped: dict) -> int:
         con.execute("VACUUM")                   # what was replaced leaves the file
     finally:
         con.close()
+        from ..store.gpkg_store import note_written
+        note_written(path)                      # a copy; were it ever opened, read afresh
     return changed
 
 
