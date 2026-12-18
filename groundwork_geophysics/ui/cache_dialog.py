@@ -41,7 +41,7 @@ LIMIT_GROUP = "Limit"
 LIMIT_LABEL = "Keep the cache under"
 LIMIT_TIP = ("When the cache grows over this size, the files used longest ago are deleted, "
              "left-overs first. Off: nothing is ever deleted by itself.")
-LIMIT_NOTE = ("For every project on this computer. Left-overs go first, then the files used "
+LIMIT_NOTE = ("For every project on this computer. Leftovers go first, then the files used "
               "longest ago; the profile open in the section is spared.")
 OVER = "The cache is over the limit: files are deleted after this window is closed."
 DELETE_LEFTOVERS = "Delete Leftovers"
