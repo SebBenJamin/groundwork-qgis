@@ -529,6 +529,52 @@ def test_the_levelling_along_each_line_is_off_at_first_and_kept_when_ticked(worl
     assert "levelled along each line over 6.5 m" in tl.made_with(1, 2, dialog.options())
 
 
+def _keep_frequencies(store, hz_by_dataset):
+    import json
+
+    from groundwork_geophysics.section import time_slices as sl
+    from groundwork_geophysics.section.data import cache_folder
+    folder = cache_folder(store)
+    folder.mkdir(parents=True, exist_ok=True)
+    kept = {f"{i}-0123456789ab|1e-09|0": hz for i, hz in hz_by_dataset.items()}
+    (folder / sl.FREQUENCIES_FILE).write_text(
+        json.dumps({"format": sl.FREQUENCY_FORMAT, "frequencies": kept}), encoding="utf-8")
+    sl._frequencies.clear()
+
+
+def test_a_slice_thinner_than_a_period_gets_a_hint_only_when_the_frequency_is_known(world):
+    """Only a hint under the time window: when the ticked radargrams' dominant frequency was
+    measured and agrees, and a slice is thinner than one period; never a block."""
+    from groundwork_geophysics.ui.time_slices_dialog import TimeSlicesDialog
+    store, provider, project, a, b = world
+    ids = [d.id for p in (a, b) for d in store.datasets(p.id)]
+    dialog = TimeSlicesDialog(store, provider, project)
+    dialog.from_spin.setValue(20.0)
+    dialog.to_spin.setValue(22.0)
+    assert "period" not in dialog.window_note.text()             # nothing known: nothing said
+    _keep_frequencies(store, {i: 200e6 for i in ids})            # 5 ns
+    dialog._sync()
+    note = dialog.window_note.text()
+    assert "The slice is thinner than one period of these radargrams' dominant frequency " \
+           "(about 5.0 ns)" in note
+    assert dialog.ok_button.isEnabled()                          # only a hint
+    dialog.count_spin.setValue(2)
+    assert "Each slice is thinner" in dialog.window_note.text()
+    dialog.count_spin.setValue(1)
+    dialog.to_spin.setValue(26.0)                                # 6 ns: thick enough
+    assert "period" not in dialog.window_note.text()
+    dialog.to_spin.setValue(22.0)
+    assert len(ids) >= 3
+    spread = {i: (60e6, 200e6, 600e6)[k % 3] for k, i in enumerate(ids)}
+    _keep_frequencies(store, spread)                             # they disagree
+    dialog._sync()
+    assert "period" not in dialog.window_note.text()
+    _keep_frequencies(store, {i: None for i in ids})             # no peak (stepped frequency)
+    dialog._sync()
+    assert "period" not in dialog.window_note.text()
+    dialog.deleteLater()
+
+
 def test_a_slice_layer_says_how_it_was_made(world, qgis_app):
     from groundwork_geophysics.section.time_slices import SliceOptions
     from groundwork_geophysics.ui import time_slice_layers as tl

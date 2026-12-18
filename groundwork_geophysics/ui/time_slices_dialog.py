@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field
 from qgis.core import QgsProject
 from qgis.gui import QgsCollapsibleGroupBox, QgsDoubleSpinBox, QgsSpinBox
 from qgis.PyQt import sip
-from qgis.PyQt.QtCore import Qt, QTimer
+from qgis.PyQt.QtCore import QLocale, Qt, QTimer
 from qgis.PyQt.QtGui import QGuiApplication
 from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QGridLayout, QGroupBox,
                                  QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
@@ -22,7 +22,7 @@ from ..core.numbers import fmt_trim
 from ..core.time_slice import RADIUS_SPACINGS
 from ..section.scale_dialog import DEWOW_TEXT
 from ..section.time_slices import (DEWOW_PERIODS, RadarProfile, SliceOptions, dewow_is_measured,
-                                   radar_profiles, shared_velocity, shortest_record,
+                                   known_frequency, radar_profiles, shared_velocity, shortest_record,
                                    suggested_dewow)
 from .focus_order import set_reading_order
 from .help import add_help_button
@@ -82,6 +82,11 @@ MEASURE_CHOICES = {
                        "stand out, and so does noise"),
 }
 MEASURE_TIP = "What each trace gives for the slice from its samples in the time window"
+#: said under the time window when a slice is thinner than about one period (``THIN_SHARE``
+#: of it) of the radargrams' dominant frequency
+THIN = ("{which} thinner than one period of these radargrams' dominant frequency (about "
+        "{period} ns): single wavelets may show as speckle; a thicker slice is calmer.")
+THIN_SHARE = 0.9
 DEFAULT_RUNNING = 10.0
 RUNNING_TIP = ("Each radargram is brought to the level of the others on its profile place by "
                "place, with the median over this length along the line: stripes that come "
@@ -269,6 +274,7 @@ class TimeSlicesDialog(QDialog):
         self.dewow_spin.setClearValue(self._suggested_ns)
         if self._saved_dewow is None and not self._dewow_typed:     # never over the user's
             self.dewow_spin.setValue(self._suggested_ns)
+        self._sync()                            # a frequency measured now: the note
 
     # -- building ----------------------------------------------------------------------------
     def _profiles_group(self, saved: SliceSettings) -> QGroupBox:
@@ -518,7 +524,24 @@ class TimeSlicesDialog(QDialog):
         if depth:
             parts.append(depth)
         text = "; ".join(parts)
-        return text[:1].upper() + text[1:]
+        text = text[:1].upper() + text[1:]
+        hint = self._thin_text(windows)
+        return f"{text}\n{hint}" if text and hint else (text or hint)
+
+    def _thin_text(self, windows) -> str:
+        """A sentence when the slices are thinner than one period of the ticked radargrams'
+        dominant frequency, where it is known and trustworthy (``known_frequency``); ""
+        otherwise. Only a hint: nothing is blocked or changed."""
+        ticked = set(self.profile_ids())
+        hz = known_frequency(self.store, [p for p in self.profiles if p.id in ticked])
+        if not hz:
+            return ""
+        period = 1.0 / hz / NS
+        thick = min(b - a for a, b in windows)
+        if thick >= THIN_SHARE * period:
+            return ""
+        which = "Each slice is" if len(windows) > 1 else "The slice is"
+        return THIN.format(which=which, period=QLocale().toString(round(period, 1), "f", 1))
 
     def _sync(self, *_args) -> None:
         for w in (self.dewow_label, self.dewow_spin):

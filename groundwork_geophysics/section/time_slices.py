@@ -268,6 +268,47 @@ def save_frequencies() -> None:
                     pass
 
 
+#: the dominant frequencies kept for the radargrams agree when at least this share of them
+#: lies within ``_AGREE`` (a factor) of their median
+_AGREE_SHARE, _AGREE = 2 / 3, 1.5
+#: and are worth a statement when at least this many radargrams have one
+_AGREE_LEAST = 3
+
+
+def known_frequency(store, profiles: list[RadarProfile]) -> float | None:
+    """The dominant frequency (Hz) of the radargrams of ``profiles`` as it was measured
+    already and kept beside their remembered reads (nothing is read or measured here): the
+    median of theirs, when at least three have one (or all, when there are fewer) and they
+    agree (two thirds within a factor 1.5 of it; a radargram whose spectrum showed no peak
+    does not agree). None otherwise: then nothing is said about it."""
+    from .data import cache_folder
+    try:
+        with _frequency_lock:
+            kept = dict(_known_frequencies(cache_folder(store)))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    if not kept:
+        return None
+    by_dataset: dict[str, list] = {}
+    for key, hz in kept.items():
+        by_dataset.setdefault(key.split("|", 1)[0].rsplit("-", 1)[0], []).append(hz)
+    ids = [d.id for p in profiles for d in p.datasets]
+    found = []
+    for i in ids:
+        values = by_dataset.get(i)
+        if values:
+            numbers = [v for v in values if v]
+            found.append(float(np.median(numbers)) if numbers else None)
+    if not found or len(found) < min(_AGREE_LEAST, len(ids)):
+        return None
+    numbers = [v for v in found if v]
+    if not numbers:
+        return None
+    median = float(np.median(numbers))
+    agree = sum(1 for v in numbers if median / _AGREE <= v <= median * _AGREE)
+    return median if agree >= _AGREE_SHARE * len(found) else None
+
+
 def dewow_is_measured(profiles: list[RadarProfile]) -> bool:
     """Whether ``suggested_dewow`` reads a radargram for its suggestion: none of the
     radargrams of ``profiles`` states its antenna's frequency."""
