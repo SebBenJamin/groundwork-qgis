@@ -221,7 +221,8 @@ def made_with(t_from: float, t_to: float, options: SliceOptions, used: int = 0,
         steps.append("background removed")
     if options.level:
         steps.append("radargrams and profiles levelled")
-    parts.append(f"Each trace: {MEASURE_WORDS.get('mean')} in the window"
+    measure = MEASURE_WORDS.get(options.measure, MEASURE_WORDS["mean"])
+    parts.append(f"Each trace: {measure} in the window"
                  + (f"; {', '.join(steps)}." if steps else "."))
     if radius:
         parts.append(f"Grid: {m(options.cell)} cells, each the weighted mean of the traces "
@@ -234,7 +235,8 @@ def made_with(t_from: float, t_to: float, options: SliceOptions, used: int = 0,
 
 
 #: what is taken of each trace in the window, in the words of a slice's abstract
-MEASURE_WORDS = {"mean": "the mean absolute amplitude"}
+MEASURE_WORDS = {"mean": "the mean absolute amplitude", "envelope": "the mean of the envelope",
+                 "rms": "the root mean square", "max": "the largest absolute amplitude"}
 
 
 def _describe(layer: QgsRasterLayer, about: str) -> None:

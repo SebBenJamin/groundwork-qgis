@@ -479,6 +479,33 @@ def test_the_weighted_gridding_is_offered_kept_and_handed_on(world):
     assert (odd.gridding, odd.radius) == ("cells", None)
 
 
+def test_the_value_per_trace_is_offered_kept_and_handed_on(world):
+    from qgis.PyQt.QtCore import Qt
+
+    from groundwork_geophysics.ui import time_slice_layers as tl
+    from groundwork_geophysics.ui.time_slices_dialog import (SliceSettings, TimeSlicesDialog,
+                                                             read_settings)
+    store, provider, project, a, b = world
+    dialog = TimeSlicesDialog(store, provider, project)
+    combo = dialog.measure_combo
+    assert [combo.itemData(i) for i in range(combo.count())] == ["mean", "envelope", "rms",
+                                                                 "max"]
+    assert combo.currentData() == "mean" and dialog.options().measure == "mean"
+    assert all(combo.itemData(i, Qt.ItemDataRole.ToolTipRole) for i in range(combo.count()))
+    combo.setCurrentIndex(combo.findData("envelope"))
+    assert dialog.options().measure == "envelope"
+    dialog.accept()
+    dialog.deleteLater()
+    assert read_settings(project).measure == "envelope"
+    again = TimeSlicesDialog(store, provider, project)
+    assert again.measure_combo.currentData() == "envelope"
+    again.deleteLater()
+    assert SliceSettings.from_json('{"measure": "median"}').measure == "mean"
+    assert SliceSettings.from_json('{"count": 2}').measure == "mean"
+    about = tl.made_with(20, 26, again.options(), 2)
+    assert "Each trace: the mean of the envelope in the window" in about
+
+
 def test_a_slice_layer_says_how_it_was_made(world, qgis_app):
     from groundwork_geophysics.section.time_slices import SliceOptions
     from groundwork_geophysics.ui import time_slice_layers as tl

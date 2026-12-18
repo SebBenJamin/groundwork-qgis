@@ -266,6 +266,34 @@ def test_the_weighted_gridding_takes_its_radius_from_the_traces_or_as_typed(worl
     assert np.isfinite(typed.grids[0].values).sum() > finite.sum()
 
 
+def test_each_measure_per_trace_does_what_it_says(world):
+    """Mean (as always), envelope, RMS and maximum of each trace in the window; the envelope
+    worked out on the windows and a margin is that of the whole filtered record."""
+    from groundwork_geophysics.core.time_slice import envelope, window_values
+    from groundwork_geophysics.core.trace_section import DisplayGain, display_values
+    from groundwork_geophysics.section.data import _reserved, run_job
+    store, provider, a, b = world
+    line = sl.prepare(store, provider, [a.id])[0]
+    result = run_job(line.read.job)
+    sec, prov = result.traces, result.provenance
+    t0 = sl._time_zero(line.read.dataset, prov)
+    skip = min(sec.n_samples, _reserved(prov))
+    first = sec.first + skip * sec.step
+    gain = DisplayGain(dewow_window=4 * NS, background="all")
+    full = display_values(sec, gain, skip=skip)[:, skip:]
+    got = {m: sl._window_values(sec, gain, skip, first, t0, WINDOW, m)[0]
+           for m in ("mean", "envelope", "rms", "max")}
+    want_env = window_values(envelope(full), first, sec.step, t0, *WINDOW[0])
+    np.testing.assert_allclose(got["envelope"], want_env, rtol=0.02)
+    assert np.array_equal(got["mean"], window_values(full, first, sec.step, t0, *WINDOW[0]))
+    ok = np.isfinite(got["mean"])
+    assert ok.any()
+    assert (got["max"][ok] >= got["rms"][ok]).all() and (got["rms"][ok] >= got["mean"][ok]).all()
+    options = sl.SliceOptions(cell=1.0, fill=0, measure="max")
+    slices = sl.time_slices(store, provider, [a.id, b.id], WINDOW, options)
+    assert slices.grids[0] is not None and np.isfinite(slices.grids[0].values).any()
+
+
 def test_frequencies_kept_by_the_earlier_measurement_are_measured_again(world, monkeypatch):
     """The dominant frequency was measured differently before (about half the real one on
     some radars): a project's kept frequencies of that format are not used."""

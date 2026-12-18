@@ -24,8 +24,9 @@ from typing import Callable
 import numpy as np
 
 from ..core.dataset_types import is_radar_kind
-from ..core.time_slice import (SliceGrid, bin_grid, dominant_frequency, levelled, offset_xy,
-                               offered_radius, weighted_grid, window_samples, window_values)
+from ..core.time_slice import (ENVELOPE_MARGIN, SliceGrid, bin_grid, dominant_frequency,
+                               envelope, levelled, offered_radius, offset_xy, weighted_grid,
+                               window_samples, window_values)
 from ..core.trace_section import DisplayGain, display_columns, display_values
 from ..readers.errors import plain_error
 from .data import RadarRead, _antenna_mhz, _number_or_nan, _reserved, run_job
@@ -54,8 +55,9 @@ class SliceOptions:
 
     ``gridding``: "cells" each cell the mean of the traces in it (and ``fill``), "weighted"
     the weighted mean of the traces within ``radius`` metres (``core.time_slice
-    .weighted_grid``; None: ``offered_radius`` of the traces at hand). The defaults give
-    the slices as they always were."""
+    .weighted_grid``; None: ``offered_radius`` of the traces at hand). ``measure``: what is
+    taken of each trace in the window (``core.time_slice.MEASURES``). The defaults give the
+    slices as they always were."""
     cell: float = 0.05
     fill: int = 2
     dewow: bool = True
@@ -64,6 +66,7 @@ class SliceOptions:
     level: bool = True
     gridding: str = "cells"
     radius: float | None = None
+    measure: str = "mean"
 
 
 @dataclass
@@ -335,7 +338,8 @@ def _line_values(line: SliceLine, windows, options: SliceOptions):
                                                          read.job.cache_file)
     gain = DisplayGain(dewow_window=window, background="all" if options.background else "")
     first = section.first + skip * section.step
-    per_window = _window_values(section, gain, skip, first, time_zero, windows)
+    per_window = _window_values(section, gain, skip, first, time_zero, windows,
+                                options.measure)
     if not any(np.isfinite(v).any() for v in per_window):
         raise _LeftOut(OUTSIDE_RECORD)
     # the positions kept with the read: the file's headers are not read again
@@ -348,21 +352,29 @@ def _line_values(line: SliceLine, windows, options: SliceOptions):
 
 
 def _window_values(section, gain: DisplayGain, skip: int, first: float, time_zero: float,
-                   windows) -> list:
+                   windows, measure: str = "mean") -> list:
     """One array of window values per window of the radargram's traces filtered by ``gain``:
     only the samples the windows hold are filtered (``display_columns``, the same values as
-    the filters over the whole record), all of them when the filters cannot work on a part."""
+    the filters over the whole record), all of them when the filters cannot work on a part.
+    ``measure``: what is taken of each trace (``core.time_slice.MEASURES``); the envelope
+    is taken over the windows and ``ENVELOPE_MARGIN`` samples (or the windows' span) on
+    either side."""
     ns = section.n_samples - skip
     spans = [window_samples(ns, first, section.step, time_zero, a, b) for a, b in windows]
     spans = [(lo, hi) for lo, hi in spans if hi > lo]
     if not spans:
         return [np.full(section.n_traces, np.nan) for _ in windows]
     lo, hi = min(s[0] for s in spans), max(s[1] for s in spans)
+    if measure == "envelope":                   # the envelope needs the wavelets around
+        margin = max(ENVELOPE_MARGIN, hi - lo)
+        lo, hi = max(0, lo - margin), min(ns, hi + margin)
     values = display_columns(section, gain, lo, hi, skip=skip)
     if values is None:
         values, lo = display_values(section, gain, skip=skip)[:, skip:], 0
-    return [window_values(values, first, section.step, time_zero, a, b, start=lo, n=ns)
-            for a, b in windows]
+    if measure == "envelope":
+        values = envelope(values)
+    return [window_values(values, first, section.step, time_zero, a, b, start=lo, n=ns,
+                          measure=measure) for a, b in windows]
 
 
 def compute(lines: list[SliceLine], windows, options: SliceOptions,

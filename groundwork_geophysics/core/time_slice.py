@@ -62,11 +62,13 @@ def window_samples(n: int, first: float, step: float, time_zero: float, t_from: 
 
 def window_values(values: np.ndarray, first: float, step: float, time_zero: float,
                   t_from: float, t_to: float, *, start: int = 0,
-                  n: int | None = None) -> np.ndarray:
+                  n: int | None = None, measure: str = "mean") -> np.ndarray:
     """One number per trace of ``values`` (traces x samples): the mean absolute amplitude of
     the samples whose time after ``time_zero`` lies in ``[t_from, t_to)`` (seconds; ``first``
     and ``step`` the time of the first sample and between samples). NaN samples are left out;
-    a trace without a sample in the window gives NaN.
+    a trace without a sample in the window gives NaN. ``measure`` (``MEASURES``): "rms" the
+    root mean square, "max" the largest absolute amplitude instead; "envelope" is the mean
+    as well, of the envelope (``envelope``) the caller passes as ``values``.
 
     ``values`` may hold a part of the record: its columns are the samples from ``start`` of
     a record of ``n`` samples (the times still count from ``first``); it must hold the
@@ -79,8 +81,36 @@ def window_values(values: np.ndarray, first: float, step: float, time_zero: floa
     a = np.abs(values[:, lo - start:hi - start].astype(np.float64))
     ok = np.isfinite(a)
     count = ok.sum(axis=1)
+    if measure == "max":
+        return np.where(count > 0, np.where(ok, a, -np.inf).max(axis=1), np.nan)
+    if measure == "rms":
+        np.divide(np.where(ok, a * a, 0.0).sum(axis=1), count, out=out, where=count > 0)
+        return np.sqrt(out)
     np.divide(np.where(ok, a, 0.0).sum(axis=1), count, out=out, where=count > 0)
     return out
+
+
+#: what a slice takes of each trace in its window: the mean absolute amplitude, the mean of
+#: the envelope, the root mean square, the largest absolute amplitude
+MEASURES = ("mean", "envelope", "rms", "max")
+
+
+def envelope(values: np.ndarray) -> np.ndarray:
+    """The envelope of each trace of ``values`` (traces x samples): the magnitude of its
+    analytic signal (Hilbert transform along the trace), float32; NaN samples count as zero
+    and stay NaN. Near the ends of ``values`` it is a little off where they cut through a
+    wavelet: give it samples beyond those needed (``ENVELOPE_MARGIN``)."""
+    from scipy.signal import hilbert
+    a = np.asarray(values, dtype=np.float64)
+    bad = ~np.isfinite(a)
+    out = np.abs(hilbert(np.where(bad, 0.0, a), axis=1)).astype(np.float32)
+    out[bad] = np.nan
+    return out
+
+
+#: samples taken beyond a slice's window on either side for its envelope: at least this
+#: many, and at least as many as the windows span
+ENVELOPE_MARGIN = 64
 
 
 def levelled(values: np.ndarray, keys: np.ndarray) -> np.ndarray:

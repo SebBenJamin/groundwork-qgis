@@ -70,6 +70,18 @@ RADIUS_TIP = ("Traces this close to a cell count for it. "
               f"{AUTOMATIC}: {fmt_trim(RADIUS_SPACINGS, 1)} times the larger of the distance between neighbouring traces along a line and between "
               "neighbouring lines, measured from the traces' positions")
 MAX_RADIUS = 100.0
+#: what is taken of each trace in the window (``SliceOptions.measure``): the choice, its tip
+MEASURE_CHOICES = {
+    "mean": ("Mean Absolute Amplitude", "The mean of the samples' strength in the window"),
+    "envelope": ("Envelope", "The mean of the wave's envelope (its outline) in the window: "
+                             "a little calmer, less dependent on where a wavelet's peaks "
+                             "fall"),
+    "rms": ("RMS", "The root mean square of the samples in the window: strong samples "
+                   "count more than in the mean"),
+    "max": ("Maximum", "The strongest sample in the window: single strong reflections "
+                       "stand out, and so does noise"),
+}
+MEASURE_TIP = "What each trace gives for the slice from its samples in the time window"
 COUNT_TIP = ("More than one: the time from From to To is cut into this many slices of the "
              "same thickness, each a layer of its own")
 NOT_CHANGED = "The radargrams are not changed."
@@ -96,6 +108,8 @@ class SliceSettings:
     #: "cells" or "weighted" (``SliceOptions.gridding``); ``radius`` m, None: automatic
     gridding: str = "cells"
     radius: float | None = None
+    #: what is taken of each trace (``SliceOptions.measure``)
+    measure: str = "mean"
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))
@@ -131,6 +145,8 @@ class SliceSettings:
             out.unticked = [str(v) for v in raw["unticked"]]
         if raw.get("gridding") in GRIDDINGS:
             out.gridding = raw["gridding"]
+        if raw.get("measure") in MEASURE_CHOICES:
+            out.measure = raw["measure"]
         radius = number("radius", MIN_CELL)
         out.radius = None if radius is None else min(MAX_RADIUS, radius)
         return out
@@ -370,12 +386,23 @@ class TimeSlicesDialog(QDialog):
         self.not_changed.setObjectName("slice_not_changed")
         self.dewow_label = QLabel(WINDOW_LABEL)
         self.dewow_label.setBuddy(self.dewow_spin)
-        grid.addWidget(self.dewow_check, 0, 0)
-        grid.addWidget(self.dewow_label, 0, 1)
-        grid.addWidget(self.dewow_spin, 0, 2)
-        grid.addWidget(self.background_check, 1, 0, 1, 4)
-        grid.addWidget(self.level_check, 2, 0, 1, 4)
-        grid.addWidget(self.not_changed, 3, 0, 1, 4)
+        self.measure_combo = QComboBox()
+        self.measure_combo.setObjectName("slice_measure")
+        for i, (key, (text, tip)) in enumerate(MEASURE_CHOICES.items()):
+            self.measure_combo.addItem(text, key)
+            self.measure_combo.setItemData(i, tip, Qt.ItemDataRole.ToolTipRole)
+        self.measure_combo.setCurrentIndex(max(0, self.measure_combo.findData(saved.measure)))
+        self.measure_combo.setToolTip(MEASURE_TIP)
+        measure_label = QLabel("Value per trace")
+        measure_label.setBuddy(self.measure_combo)
+        grid.addWidget(measure_label, 0, 0)
+        grid.addWidget(self.measure_combo, 0, 1, 1, 2)
+        grid.addWidget(self.dewow_check, 1, 0)
+        grid.addWidget(self.dewow_label, 1, 1)
+        grid.addWidget(self.dewow_spin, 1, 2)
+        grid.addWidget(self.background_check, 2, 0, 1, 4)
+        grid.addWidget(self.level_check, 3, 0, 1, 4)
+        grid.addWidget(self.not_changed, 5, 0, 1, 4)
         grid.setColumnStretch(3, 1)
         self.dewow_check.toggled.connect(self._sync)
         return group
@@ -401,7 +428,8 @@ class TimeSlicesDialog(QDialog):
                             background=self.background_check.isChecked(),
                             level=self.level_check.isChecked(),
                             gridding=self.gridding_combo.currentData(),
-                            radius=self._radius())
+                            radius=self._radius(),
+                            measure=self.measure_combo.currentData())
 
     def _radius(self) -> float | None:
         """The radius typed (m), None for automatic."""
@@ -420,7 +448,8 @@ class TimeSlicesDialog(QDialog):
             dewow_ns=None if dewow == self._suggested_ns else dewow,
             background=self.background_check.isChecked(), level=self.level_check.isChecked(),
             unticked=[p.id for p in self.profiles if p.id not in ticked],
-            gridding=self.gridding_combo.currentData(), radius=self._radius())
+            gridding=self.gridding_combo.currentData(), radius=self._radius(),
+            measure=self.measure_combo.currentData())
 
     def problems(self) -> list[str]:
         out = [] if self.profile_ids() else [NO_PROFILE]

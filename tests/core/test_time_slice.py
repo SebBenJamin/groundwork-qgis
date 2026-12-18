@@ -37,6 +37,25 @@ def test_levelled_leaves_a_line_with_too_few_values_and_nan_as_they_are():
     assert out[20] == 50.0 and np.isnan(out[21])
 
 
+def test_window_values_take_the_rms_or_the_largest_amplitude_when_asked():
+    a = np.array([[0, 1, -2, 3, -4, 5], [9, 9, 2, np.nan, 2, 2]], dtype=np.float32)
+    rms = ts.window_values(a, 0.0, 1e-9, 1e-9, 1e-9, 4e-9, measure="rms")
+    assert rms == pytest.approx([np.sqrt((4 + 9 + 16) / 3), 2.0])
+    top = ts.window_values(a, 0.0, 1e-9, 1e-9, 1e-9, 4e-9, measure="max")
+    assert top.tolist() == [4.0, 2.0]
+    assert np.isnan(ts.window_values(a, 0.0, 1e-9, 0.0, 9e-9, 12e-9, measure="max")).all()
+
+
+def test_the_envelope_is_the_outline_of_the_wave():
+    t = np.arange(400) * 1e-10
+    a = np.array([3.0 * np.sin(2 * np.pi * 2e8 * t), 1.5 * np.cos(2 * np.pi * 3e8 * t)])
+    a[1, 7] = np.nan
+    env = ts.envelope(a)
+    assert env.dtype == np.float32 and np.isnan(env[1, 7])
+    np.testing.assert_allclose(env[0, 50:350], 3.0, rtol=0.02)
+    np.testing.assert_allclose(env[1, 50:350], 1.5, rtol=0.02)
+
+
 def _levelled_one_by_one(values, keys):
     """The levelling as it was written first: group after group (the reference)."""
     values = np.asarray(values, dtype=np.float64)
