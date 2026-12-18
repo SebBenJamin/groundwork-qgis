@@ -65,8 +65,11 @@ class ImportPlan:
     elevation: str = "file"                   # "file" | "layer" | "none"
     append_to: int | None = None              # index of an existing entry
     profiles_per_line: bool = False
-    leave_out_stored: bool = True             # repeats of soundings already in the project
-    leave_out_twice: bool = True              # repeats within these files
+    # repeats of soundings already in the project / within these files: True leaves out
+    # every repeat, False none, None (as the dialog starts) only those exactly the same as
+    # the other sounding; one only nearly the same is imported then
+    leave_out_stored: bool | None = None
+    leave_out_twice: bool | None = None
 
 
 @dataclass
@@ -579,16 +582,21 @@ def repeat_kinds(kept, xy, entries, source, project) -> list[tuple[frozenset, fr
     return out
 
 
-def leave_out_doubles(kept, xy, heights, entries, source, project, stored: bool = True,
-                      twice: bool = True) -> tuple:
+def leave_out_doubles(kept, xy, heights, entries, source, project,
+                      stored: bool | None = None, twice: bool | None = None) -> tuple:
     """(kept, xy, heights, left out) without the soundings that equal one stored in an entry
-    of the project (``STORED``, when ``stored``) or an earlier one of the same import
-    (``TWICE``, when ``twice``): the same place to 1 cm and the same layers (``repeats``).
-    Unticked, a repeat is imported like any other sounding."""
+    of the project (``STORED``) or an earlier one of the same import (``TWICE``): the same
+    place to 1 cm and the same layers (``repeats``). Per kind True leaves out every such
+    repeat, False none (imported like any other sounding), None only those exactly the
+    same as the other sounding, so one only nearly the same is imported."""
+    def leaves(choice, kind, kinds, exact) -> bool:
+        return kind in kinds and (choice is True or (choice is None and kind in exact))
+
     out_kept, out_xy, out_heights, left = [], [], [], []
-    for s, q, h, kinds in zip(kept, xy, heights, repeats(kept, xy, entries, source, project)):
-        why = STORED if stored and STORED in kinds else TWICE if twice and TWICE in kinds \
-            else None
+    for s, q, h, (kinds, exact) in zip(kept, xy, heights,
+                                       repeat_kinds(kept, xy, entries, source, project)):
+        why = STORED if leaves(stored, STORED, kinds, exact) else \
+            TWICE if leaves(twice, TWICE, kinds, exact) else None
         if why is not None:
             left.append((s.name, why))
         else:

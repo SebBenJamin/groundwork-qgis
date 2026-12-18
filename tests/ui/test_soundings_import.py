@@ -390,7 +390,10 @@ def test_doubles_and_soundings_already_imported_are_left_out(project_store, tmp_
             cells = [f"{float(c):.3g}" if "E" in c else c for c in cells]
         rounded.append(",".join(cells))
     twin.write_text("\n".join(rounded) + "\n", encoding="ascii")
-    first = run_import(_plan([xyz, twin]), st, prj, settings)
+    # only nearly the same: imported unless asked to leave them out (the default leaves out
+    # exact repeats only, as the dialog does)
+    assert run_import(_plan([xyz, twin]), st, prj, _settings()).imported == 6
+    first = run_import(_plan([xyz, twin], leave_out_twice=True), st, prj, settings)
     assert first.imported == 3
     assert first.message == ("3 soundings on 1 line imported; 3 left out: the same sounding "
                              "twice (Station1, Station2, Station3). " + NOWHERE)
@@ -1428,3 +1431,25 @@ def test_exact_repeats_inside_the_files_stay_ticked(project_store, tmp_path, mak
     dlg = make_dialog(prj, st, [same])
     assert dlg.twice_check.isVisibleTo(dlg) and dlg.twice_check.isChecked()
     assert dlg.twice_check.text() == "Leave out 1 sounding that comes twice in these files"
+
+
+def test_a_script_import_leaves_out_only_exact_repeats_by_default(project_store, tmp_path):
+    # the same rule without the dialog: near-equal records are imported, exactly equal ones
+    # left out; True leaves out every repeat, False none
+    from groundwork_geophysics.ui.soundings_import import STORED, TWICE, run_import
+    st, prj = project_store
+    rows = [(1, 500000.0, 6200000.0, 100.0, 20.0), (2, 500000.0, 6200000.0, 100.0, 20.0),
+            (3, 500050.0, 6200000.0, 50.0, 20.0), (4, 500050.0, 6200000.0, 50.2, 20.0)]
+    path = _model_file(tmp_path / "s.inv", rows)
+    assert _plan([path]).leave_out_twice is None and _plan([path]).leave_out_stored is None
+    settings = _settings()
+    first = run_import(_plan([path]), st, prj, settings)
+    assert first.imported == 3 and [why for _n, why in first.left_out] == [TWICE]
+    # into the same entry again: every record is an exact repeat of a stored one
+    again = run_import(_plan([path], append_to=0), st, prj, settings)
+    assert again.imported == 0 and sorted(w for _n, w in again.left_out) == [STORED] * 4
+    every = _model_file(tmp_path / "e.inv", rows)
+    assert run_import(_plan([every], leave_out_twice=True, leave_out_stored=False),
+                      st, prj, _settings()).imported == 2
+    assert run_import(_plan([every], leave_out_twice=False, leave_out_stored=False),
+                      st, prj, _settings()).imported == 4
