@@ -364,7 +364,8 @@ class _LeftOut(Exception):
 
 def _line_values(line: SliceLine, windows, options: SliceOptions):
     """(map position of each trace, one array of window values per window, the distance of
-    each trace along its profile) of one radargram. Raises ``_LeftOut`` with the reason, or what reading it raises."""
+    each trace along its profile) of one radargram. Raises ``_LeftOut`` with the reason, or
+    what reading it raises."""
     read = line.read
     if read.job is None:
         raise _LeftOut(read.error or NO_LINE)

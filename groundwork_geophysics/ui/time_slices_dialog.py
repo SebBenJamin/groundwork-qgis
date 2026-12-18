@@ -67,8 +67,9 @@ GRIDDING_TIP = ("Traces in the Cell: each cell shows the mean of the traces that
                 "side by side, and blurs what is smaller than the radius. A cell with no trace "
                 "within the radius stays empty")
 RADIUS_TIP = ("Traces this close to a cell count for it. "
-              f"{AUTOMATIC}: {fmt_trim(RADIUS_SPACINGS, 1)} times the larger of the distance between neighbouring traces along a line and between "
-              "neighbouring lines, measured from the traces' positions")
+              f"{AUTOMATIC}: {fmt_trim(RADIUS_SPACINGS, 1)} times the larger of the distance "
+              "between neighbouring traces along a line and between neighbouring lines, "
+              "measured from the traces' positions")
 MAX_RADIUS = 100.0
 #: what is taken of each trace in the window (``SliceOptions.measure``): the choice, its tip
 MEASURE_CHOICES = {
