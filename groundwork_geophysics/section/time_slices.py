@@ -191,7 +191,7 @@ def _measured_frequency(section, time_zero: float, skip: int) -> float | None:
 #: changes or the frequency is measured differently (``core.time_slice.dominant_frequency``,
 #: ``_measured_frequency``): the frequencies are keyed by the remembered read
 #: (``core.read_cache.READ_FORMAT``), not by the plugin's version
-FREQUENCY_FORMAT = 1
+FREQUENCY_FORMAT = 2                    # 2: measured on the reflections (half before)
 FREQUENCIES_FILE = "dewow_frequencies.json"
 _frequency_lock = threading.Lock()
 #: cache folder -> {key: Hz or None} read from its file and measured since (this session)

@@ -242,6 +242,31 @@ def test_the_dominant_frequency_is_measured_once_per_radargram_and_kept(world, m
     assert len(measured) == 4
 
 
+def test_frequencies_kept_by_the_earlier_measurement_are_measured_again(world, monkeypatch):
+    """The dominant frequency was measured differently before (about half the real one on
+    some radars): a project's kept frequencies of that format are not used."""
+    import json
+
+    from groundwork_geophysics.section.data import cache_folder
+    store, provider, a, b = world
+    assert sl.FREQUENCY_FORMAT >= 2
+    fitted = sl.SliceOptions(cell=1.0, fill=0, dewow=True, background=False, level=False)
+    sl.time_slices(store, provider, [b.id], WINDOW, fitted)
+    path = cache_folder(store) / sl.FREQUENCIES_FILE
+    kept = json.loads(path.read_text(encoding="utf-8"))
+    kept["format"] = 1
+    kept["frequencies"] = {key: 1e6 for key in kept["frequencies"]}
+    path.write_text(json.dumps(kept), encoding="utf-8")
+    sl._frequencies.clear()
+    measured = []
+    real = sl.dominant_frequency
+    monkeypatch.setattr(sl, "dominant_frequency",
+                        lambda *args: measured.append(1) or real(*args))
+    sl.time_slices(store, provider, [b.id], WINDOW, fitted)
+    assert measured == [1]
+    assert json.loads(path.read_text(encoding="utf-8"))["format"] == sl.FREQUENCY_FORMAT
+
+
 def test_a_frequency_that_could_not_be_measured_is_not_kept(world, monkeypatch):
     """A measurement that fails (memory runs short) gives the window from the recorded time
     this once, as before, and is tried again next time; it is never kept as no frequency."""

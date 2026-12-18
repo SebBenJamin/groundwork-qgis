@@ -1,4 +1,4 @@
-"""Time slices: one number per trace, levelled between lines and put on a grid."""
+﻿"""Time slices: one number per trace, levelled between lines and put on a grid."""
 import numpy as np
 import pytest
 
@@ -118,21 +118,56 @@ def test_offset_xy_moves_to_the_left_of_the_lines_direction():
     assert right == pytest.approx(np.array([[2.0, -0.25]]))
 
 
-def test_dominant_frequency_finds_the_band_under_drift_and_an_interference_line():
-    rng = np.random.default_rng(3)
-    step, n = 0.2e-9, 512
+def _radargram(f0, step, traces=120, seed=3, noise=0.05, late_noise=0.0):
+    """A made-up radargram of an antenna whose wavelet (Ricker) peaks at ``f0``: a direct
+    wave and its ringing alike in every trace, dipping reflections and diffractions that run
+    on from trace to trace and fade with time, the slow drift, noise of each trace (more of it
+    in the late record with ``late_noise``) and an interference line."""
+    rng = np.random.default_rng(seed)
+    period = 1.0 / f0
+    n = int(round(40 * period / step))                              # 40 periods recorded
     t = np.arange(n) * step
-    traces = []
-    for _ in range(60):
-        wavelets = np.zeros(n)
-        for at in rng.uniform(15e-9, 95e-9, 12):              # echoes of a 200 MHz antenna
-            arg = (np.pi * 200e6 * (t - at)) ** 2
-            wavelets += rng.normal() * (1 - 2 * arg) * np.exp(-arg)
-        drift = 40.0 * np.exp(-t / 40e-9)                     # the slow "wow"
-        line = 0.5 * np.sin(2 * np.pi * 900e6 * t)            # a transmitter nearby
-        traces.append(wavelets + drift + line + 100.0)
-    f = ts.dominant_frequency(np.array(traces), step)
-    assert f is not None and 150e6 < f < 280e6
+    x = np.arange(traces) * 0.05
+
+    def ricker(at):
+        arg = (np.pi * f0 * (t[None, :] - at[:, None])) ** 2
+        return (1 - 2 * arg) * np.exp(-arg)
+    out = np.zeros((traces, n))
+    out += 5 * ricker(np.full(traces, 3 * period))                  # direct wave
+    out += 0.8 * np.sin(2 * np.pi * 0.4 * f0 * t) * np.exp(-t / (12 * period))   # ringing
+    for k in range(14):                                             # dipping reflections
+        at0 = rng.uniform(6, 0.55 * n * step / period) * period
+        dip = rng.uniform(-0.3, 0.3) * period
+        out += np.exp(-at0 / (25 * period)) * rng.choice([-1, 1]) * ricker(at0 + dip * x)
+    for k in range(5):                                              # diffractions
+        x0, at0 = rng.uniform(0, x[-1]), rng.uniform(8, 40) * period
+        out += 0.7 * ricker(np.hypot(at0, (x - x0) / 0.05 * 0.2 * period))
+    out += rng.normal(0, noise, out.shape) * (1 + late_noise * t / t[-1])
+    out += 30 * np.exp(-t / (60 * period)) + 100.0                 # the slow "wow"
+    nyquist = 0.5 / step
+    if 3.5 * f0 < nyquist:                                          # a transmitter nearby
+        out += 0.3 * np.sin(2 * np.pi * 3.5 * f0 * t + rng.uniform(0, 6, (traces, 1)))
+    return out
+
+
+@pytest.mark.parametrize("f0, step", [(100e6, 0.8e-9), (200e6, 0.2e-9), (200e6, 0.1e-9),
+                                      (400e6, 0.1e-9), (400e6, 0.05e-9), (900e6, 0.02e-9),
+                                      (1.6e9, 0.0125e-9)])
+def test_dominant_frequency_is_the_wavelets_at_several_frequencies_and_sample_intervals(
+        f0, step):
+    """Whatever the antenna and the sampling, the measure is the reflections' wavelet, not
+    the drift, the ringing all traces share, the noise or an interference line."""
+    for late in (0.0, 8.0):                     # also with a noisy late record
+        f = ts.dominant_frequency(_radargram(f0, step, late_noise=late), step,
+                                  start=int(round(2 / f0 / step)))
+        assert f is not None and 0.8 * f0 < f < 1.25 * f0, (f0, step, late, f)
+
+
+def test_dominant_frequency_finds_the_band_under_drift_and_an_interference_line():
+    step = 0.2e-9
+    a = _radargram(200e6, step, seed=8, noise=0.2)
+    f = ts.dominant_frequency(a, step)
+    assert f is not None and 160e6 < f < 250e6
 
 
 def test_dominant_frequency_of_traces_without_a_band_is_none():

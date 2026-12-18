@@ -161,45 +161,60 @@ def _grown(grid: np.ndarray) -> np.ndarray:
     return np.where(np.isfinite(grid), grid, mean)
 
 
-#: traces looked at for the dominant frequency, and where its search starts: after this
-#: share of the trace behind time zero (the direct wave is left out), tried three times
-_SPECTRUM_TRACES = 400
-_SPECTRUM_STARTS = (0.1, 0.25, 0.4)
-#: points per octave of the smoothed spectrum, the running median over them (a single
-#: interference line vanishes, a bump of about half an octave stays), and by which factor a
-#: peak must stand above its surroundings
-_PER_OCTAVE, _MEDIAN_POINTS, _PROMINENCE = 12, 5, 1.3
+#: pairs of neighbouring traces looked at for the dominant frequency (at most)
+_SPECTRUM_PAIRS = 200
+#: the parts of the record behind time zero looked at (shares of it): from just behind the
+#: direct wave to the middle of the record, where the reflections are; three parts, the
+#: median of what they find counts
+_SPECTRUM_PARTS = ((0.05, 0.4), (0.1, 0.5), (0.15, 0.6))
+#: with at least this many traces looked at, what all of them share is taken off first
+_BACKGROUND_TRACES = 16
+#: points per octave of the smoothed spectrum, the running median over them (a band of
+#: an octave or more stays, a line or bump narrower than about a third of an octave
+#: vanishes), and by which factor a peak must stand above its surroundings
+_PER_OCTAVE, _MEDIAN_POINTS, _PROMINENCE = 12, 9, 1.3
 
 
 def dominant_frequency(values: np.ndarray, step: float, start: int = 0) -> float | None:
-    """The frequency (Hz) at which the traces of ``values`` (traces x samples, ``step``
-    seconds apart) carry most of their signal after sample ``start`` (time zero), measured
-    from the data alone; None when the spectrum has no peak.
+    """The frequency (Hz) at which the reflections in the traces of ``values`` (traces x
+    samples, in recording order, ``step`` seconds apart) are strongest after sample
+    ``start`` (time zero), measured from the data alone; None when the spectrum has no peak.
 
-    The slow drift of a trace ("wow") is the strongest part of a raw spectrum and an
-    interference line the sharpest, so neither a plain maximum nor a centre of mass finds
-    the antenna's band. Here the median spectrum of up to 400 traces is smoothed on a
-    logarithmic frequency axis and its highest *local* peak is taken: the drift is a slope
-    at the edge, not a peak. Three starts behind the direct wave are tried and the median of
-    what they find is returned."""
+    What a radargram holds besides its reflections easily outweighs them in a spectrum: the
+    slow drift of each trace ("wow"), the antenna's ringing and the direct wave (the same in
+    every trace), the noise of the late record where a lossy ground has left no reflections,
+    and interference lines. So the median trace of the traces looked at is taken off (what
+    all share), only the record from just behind the direct wave to its middle counts, and
+    the spectrum is the mean cross-spectrum of neighbouring traces: a reflection runs on
+    from one trace to the next, noise does not, so noise averages out. The spectrum is
+    smoothed on a logarithmic frequency axis wide enough to drop narrow lines, and its
+    highest *local* peak is taken (the drift is a slope at the edge, not a peak). Three
+    parts of the record are tried and the median of what they find is returned."""
     from scipy.ndimage import median_filter
     from scipy.signal import find_peaks
 
     values = np.asarray(values)
-    n = values.shape[1]
+    nt = values.shape[0]
+    if nt < 2:
+        return None
+    first = np.unique(np.linspace(0, nt - 2, min(nt - 1, _SPECTRUM_PAIRS)).astype(int))
+    take = np.concatenate([first, first + 1])
+    rows = np.nan_to_num(values[take, max(0, int(start)):].astype(np.float64))
+    if len(rows) >= _BACKGROUND_TRACES:
+        rows = rows - np.median(rows, axis=0)
+    n = rows.shape[1]
     found = []
-    for share in _SPECTRUM_STARTS:
-        s0 = int(start + share * (n - start))
-        part = values[:, s0:]
+    for a, b in _SPECTRUM_PARTS:
+        part = rows[:, int(a * n):int(b * n)]
         length = part.shape[1]
         if length < 32 or not len(part):
             continue
-        if len(part) > _SPECTRUM_TRACES:
-            part = part[np.linspace(0, len(part) - 1, _SPECTRUM_TRACES).astype(int)]
-        part = np.nan_to_num(part.astype(np.float64))
         part = (part - part.mean(axis=1, keepdims=True)) * np.hanning(length)
         size = 1 << int(np.ceil(np.log2(4 * length)))
-        amplitude = np.median(np.abs(np.fft.rfft(part, size, axis=1)), axis=0)
+        spectra = np.fft.rfft(part, size, axis=1)
+        k = len(first)                          # trace i of a pair beside trace i + k
+        cross = np.mean((spectra[:k] * np.conj(spectra[k:])).real, axis=0)
+        amplitude = np.sqrt(np.clip(cross, 0.0, None))
         f = np.fft.rfftfreq(size, step)
         low, high = 2.0 / (length * step), f[-1]
         if not high > low or not amplitude[1:].max() > 0:
