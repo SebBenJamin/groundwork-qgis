@@ -312,9 +312,12 @@ Zenodo record 20817026, CC BY 4.0.*
 2. Type the window **From** and **To** in ns after time zero. **Number of slices** above 1 cuts
    that window into as many slices of the same thickness. With one velocity for all, the
    line below gives the window as depth.
-3. Choose the **Cell size** (all traces in a cell are averaged) and **Fill gaps up to** (empty
-   cells this close to cells with traces take their neighbours' mean; **Off** leaves them
-   empty).
+3. Choose the **Cell size** and the **Cell value**: **Traces in the Cell** averages the traces
+   that fall into each cell, and **Fill gaps up to** lets empty cells this close take their
+   neighbours' mean (**Off** leaves them empty). **Weighted within a Radius** gives each cell
+   the mean of all traces within the **Radius**, nearer ones counting more: calmer, without the
+   speckle of single traces, but what is smaller than the radius is blurred. **Automatic**
+   takes three times the larger of the trace spacing and the distance between lines.
 4. Press **OK**. The slices are made in the background; QGIS's task bar shows the progress and
    can cancel.
 
@@ -323,14 +326,26 @@ after its window (`slice_20-32ns.tif`), and a layer in the group **Time slices**
 it in QGIS like any raster. The same window made again replaces its file and keeps the layer
 and its style.
 
-The three steps under **Picture** change only the slice, never the radargrams:
+When the radargrams' dominant frequency is known (measured when a slice was made with the
+automatic dewow window) and a slice is thinner than about one period, the line under the window
+says so: such thin slices cut through single wavelets and look speckled.
 
+The steps under **Picture** change only the slice, never the radargrams:
+
+- **Value per trace**: **Mean Absolute Amplitude** of the samples in the window, the
+  **Envelope** (a little calmer), the **RMS** or the **Maximum** (single strong reflections
+  stand out, and so does noise).
 - **Remove drift (dewow)**, with a **Window** fitted to the antenna; **Automatic** fits it to
   each radargram.
 - **Remove background (mean trace of each line)** takes away the antenna's ringing. A flat layer
   along a whole line goes too: read such a layer in the profile.
 - **Level lines and channels** brings every radargram and every profile to the same median, so
   that channels and swaths of different strength do not show as stripes.
+- **Level along each line over** a length (off at first) does the same place by place, with
+  the median over that length along the line: stripes that come and go along a line fade. It
+  costs this: anything that runs along a line for longer than the length is weakened too.
+
+The layer's metadata (**Layer Properties → Metadata**) says how the slice was made.
 
 Reading a slice:
 

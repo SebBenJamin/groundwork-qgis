@@ -277,6 +277,40 @@ def test_a_large_slice_carries_overviews_and_its_cells_as_they_are(world, tmp_pa
     assert tl._overview_factors(4, 6) == []
 
 
+def test_the_overviews_average_the_cells_and_keep_the_gaps_empty(world, tmp_path):
+    """Zoomed out, a pixel shows the mean of the cells it covers (calmer than one picked cell);
+    an empty cell (NaN, the slice's no-data) is left out of the mean and never becomes a
+    value, and an overview cell over empty cells only stays empty."""
+    from osgeo import gdal
+
+    from groundwork_geophysics.ui import time_slice_layers as tl
+    store = world[0]
+    rng = np.random.default_rng(5)
+    values = (rng.random((304, 1104)) + 1.0).astype(np.float32)
+    values[:41, :71] = np.nan                           # a gap not on the overview's blocks
+    values[100:132, 200:264] = np.nan                   # one on whole 8 x 8 blocks
+    values[rng.random(values.shape) < 0.3] = np.nan     # scattered empty cells
+    path = tmp_path / "gaps.tif"
+    tl.write_geotiff(path, SliceGrid(values, 0.0, 15.0, 0.05), tl.crs_wkt(store.crs_authid))
+    ds = gdal.Open(str(path))
+    band = ds.GetRasterBand(1)
+    assert band.GetOverviewCount() == 2
+    for k in range(2):
+        f = 2 ** (k + 1)
+        got = band.GetOverview(k).ReadAsArray()
+        blocks = values.reshape(304 // f, f, 1104 // f, f).transpose(0, 2, 1, 3)
+        blocks = blocks.reshape(304 // f, 1104 // f, f * f)
+        empty = ~np.isfinite(blocks).any(axis=2)
+        assert empty.any() and (~empty).any()
+        np.testing.assert_array_equal(np.isnan(got), empty)
+        lo, hi = np.nanmin(blocks[~empty], axis=1), np.nanmax(blocks[~empty], axis=1)
+        assert ((got[~empty] >= lo - 1e-6) & (got[~empty] <= hi + 1e-6)).all()
+        if k == 0:                                      # 2 x 2: the mean of the cells' values
+            np.testing.assert_allclose(got[~empty], np.nanmean(blocks[~empty], axis=1),
+                                       rtol=1e-6)
+    ds = None
+
+
 def test_several_slices_share_the_window_and_the_note_says_which(world):
     """From and To hold all the slices: the number cuts that time into equal parts."""
     from groundwork_geophysics.ui.time_slices_dialog import TOO_THIN, TimeSlicesDialog
@@ -412,6 +446,152 @@ def test_the_dialog_remembers_its_last_choice_in_the_project(world):
     again.deleteLater()
     assert SliceSettings.from_json("not json") == SliceSettings()
     assert SliceSettings.from_json('{"cell": 0.001, "count": "x", "fill": -3}') == SliceSettings()
+
+
+def test_the_weighted_gridding_is_offered_kept_and_handed_on(world):
+    """Grid: the cells' way with Fill gaps (as always) or the weighted mean within a radius,
+    its radius automatic or typed; kept with the dialog's choice; settings kept by an earlier
+    version open with the cells' way."""
+    from groundwork_geophysics.ui.time_slices_dialog import (SliceSettings, TimeSlicesDialog,
+                                                             read_settings)
+    store, provider, project, a, b = world
+    dialog = TimeSlicesDialog(store, provider, project)
+    dialog.show()
+    assert dialog.gridding_combo.currentData() == "cells"
+    assert dialog.fill_spin.isVisible() and not dialog.radius_spin.isVisible()
+    assert dialog.options().gridding == "cells" and dialog.options().radius is None
+    dialog.gridding_combo.setCurrentIndex(dialog.gridding_combo.findData("weighted"))
+    assert dialog.radius_spin.isVisible() and not dialog.fill_spin.isVisible()
+    assert dialog.radius_spin.text() == "Automatic" and dialog.options().radius is None
+    dialog.radius_spin.setValue(0.3)
+    assert (dialog.options().gridding, dialog.options().radius) == ("weighted", 0.3)
+    dialog.accept()
+    dialog.deleteLater()
+    saved = read_settings(project)
+    assert (saved.gridding, saved.radius) == ("weighted", 0.3)
+    assert SliceSettings.from_json(saved.to_json()) == saved
+    again = TimeSlicesDialog(store, provider, project)
+    assert again.gridding_combo.currentData() == "weighted" and again.radius_spin.value() == 0.3
+    again.deleteLater()
+    old = SliceSettings.from_json('{"t_from": 20.0, "t_to": 32.0, "spans": true}')
+    assert (old.gridding, old.radius) == ("cells", None)
+    odd = SliceSettings.from_json('{"gridding": "kriging", "radius": -1}')
+    assert (odd.gridding, odd.radius) == ("cells", None)
+
+
+def test_the_value_per_trace_is_offered_kept_and_handed_on(world):
+    from qgis.PyQt.QtCore import Qt
+
+    from groundwork_geophysics.ui import time_slice_layers as tl
+    from groundwork_geophysics.ui.time_slices_dialog import (SliceSettings, TimeSlicesDialog,
+                                                             read_settings)
+    store, provider, project, a, b = world
+    dialog = TimeSlicesDialog(store, provider, project)
+    combo = dialog.measure_combo
+    assert [combo.itemData(i) for i in range(combo.count())] == ["mean", "envelope", "rms",
+                                                                 "max"]
+    assert combo.currentData() == "mean" and dialog.options().measure == "mean"
+    assert all(combo.itemData(i, Qt.ItemDataRole.ToolTipRole) for i in range(combo.count()))
+    combo.setCurrentIndex(combo.findData("envelope"))
+    assert dialog.options().measure == "envelope"
+    dialog.accept()
+    dialog.deleteLater()
+    assert read_settings(project).measure == "envelope"
+    again = TimeSlicesDialog(store, provider, project)
+    assert again.measure_combo.currentData() == "envelope"
+    again.deleteLater()
+    assert SliceSettings.from_json('{"measure": "median"}').measure == "mean"
+    assert SliceSettings.from_json('{"count": 2}').measure == "mean"
+    about = tl.made_with(20, 26, again.options(), 2)
+    assert "Each trace: the mean of the envelope in the window" in about
+
+
+def test_the_levelling_along_each_line_is_off_at_first_and_kept_when_ticked(world):
+    from groundwork_geophysics.ui import time_slice_layers as tl
+    from groundwork_geophysics.ui.time_slices_dialog import (RUNNING_TIP, SliceSettings,
+                                                             TimeSlicesDialog, read_settings)
+    store, provider, project, a, b = world
+    dialog = TimeSlicesDialog(store, provider, project)
+    assert not dialog.running_check.isChecked() and not dialog.running_spin.isEnabled()
+    assert dialog.running_spin.value() == 10.0 and not dialog.options().running
+    assert "weakened" in RUNNING_TIP and dialog.running_check.toolTip() == RUNNING_TIP
+    dialog.running_check.setChecked(True)
+    dialog.running_spin.setValue(6.5)
+    assert dialog.running_spin.isEnabled()
+    assert (dialog.options().running, dialog.options().running_length) == (True, 6.5)
+    dialog.accept()
+    dialog.deleteLater()
+    saved = read_settings(project)
+    assert (saved.running, saved.running_m) == (True, 6.5)
+    assert SliceSettings.from_json(saved.to_json()) == saved
+    old = SliceSettings.from_json('{"level": false}')
+    assert (old.running, old.running_m) == (False, 10.0)
+    assert "levelled along each line over 6.5 m" in tl.made_with(1, 2, dialog.options())
+
+
+def _keep_frequencies(store, hz_by_dataset):
+    import json
+
+    from groundwork_geophysics.section import time_slices as sl
+    from groundwork_geophysics.section.data import cache_folder
+    folder = cache_folder(store)
+    folder.mkdir(parents=True, exist_ok=True)
+    kept = {f"{i}-0123456789ab|1e-09|0": hz for i, hz in hz_by_dataset.items()}
+    (folder / sl.FREQUENCIES_FILE).write_text(
+        json.dumps({"format": sl.FREQUENCY_FORMAT, "frequencies": kept}), encoding="utf-8")
+    sl._frequencies.clear()
+
+
+def test_a_slice_thinner_than_a_period_gets_a_hint_only_when_the_frequency_is_known(world):
+    """Only a hint under the time window: when the ticked radargrams' dominant frequency was
+    measured and agrees, and a slice is thinner than one period; never a block."""
+    from groundwork_geophysics.ui.time_slices_dialog import TimeSlicesDialog
+    store, provider, project, a, b = world
+    ids = [d.id for p in (a, b) for d in store.datasets(p.id)]
+    dialog = TimeSlicesDialog(store, provider, project)
+    dialog.from_spin.setValue(20.0)
+    dialog.to_spin.setValue(22.0)
+    assert "period" not in dialog.window_note.text()             # nothing known: nothing said
+    _keep_frequencies(store, {i: 200e6 for i in ids})            # 5 ns
+    dialog._sync()
+    note = dialog.window_note.text()
+    assert "The slice is thinner than one period of these radargrams' dominant frequency " \
+           "(about 5.0 ns)" in note
+    assert dialog.ok_button.isEnabled()                          # only a hint
+    dialog.count_spin.setValue(2)
+    assert "Each slice is thinner" in dialog.window_note.text()
+    dialog.count_spin.setValue(1)
+    dialog.to_spin.setValue(26.0)                                # 6 ns: thick enough
+    assert "period" not in dialog.window_note.text()
+    dialog.to_spin.setValue(22.0)
+    assert len(ids) >= 3
+    spread = {i: (60e6, 200e6, 600e6)[k % 3] for k, i in enumerate(ids)}
+    _keep_frequencies(store, spread)                             # they disagree
+    dialog._sync()
+    assert "period" not in dialog.window_note.text()
+    _keep_frequencies(store, {i: None for i in ids})             # no peak (stepped frequency)
+    dialog._sync()
+    assert "period" not in dialog.window_note.text()
+    dialog.deleteLater()
+
+
+def test_a_slice_layer_says_how_it_was_made(world, qgis_app):
+    from groundwork_geophysics.section.time_slices import SliceOptions
+    from groundwork_geophysics.ui import time_slice_layers as tl
+    store, provider, project, a, b = world
+    outcomes = []
+    options = SliceOptions(cell=1.0, dewow=True, dewow_window=4e-9, gridding="weighted",
+                           radius=2.5)
+    tl.start(store, provider, project, [a.id, b.id], [(20, 26)], options, outcomes.append)
+    _wait(qgis_app, lambda: bool(outcomes))
+    about = tl.slice_layers(project)["20-26"].metadata().abstract()
+    assert about.startswith("Time slice 20–26 ns after each radargram's time zero, from ")
+    assert "drift removed (dewow over 4.0 ns)" in about and "background removed" in about
+    assert "weighted mean of the traces within 2.50 m" in about
+    assert about.endswith("the radargrams are not changed.")
+    plain = tl.made_with(20, 26, SliceOptions(), 3)
+    assert "a window fitted to each radargram" in plain
+    assert "each the mean of its traces, gaps filled up to 2 cells" in plain
 
 
 def test_the_dialog_follows_the_interface_rules(world):

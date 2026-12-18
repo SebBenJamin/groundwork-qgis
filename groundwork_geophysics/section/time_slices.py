@@ -24,9 +24,10 @@ from typing import Callable
 import numpy as np
 
 from ..core.dataset_types import is_radar_kind
-from ..core.time_slice import (SliceGrid, bin_grid, dominant_frequency, levelled, offset_xy,
-                               window_values)
-from ..core.trace_section import DisplayGain, display_values
+from ..core.time_slice import (ENVELOPE_MARGIN, SliceGrid, bin_grid, dominant_frequency,
+                               envelope, levelled, offered_radius, offset_xy, running_levelled,
+                               weighted_grid, window_samples, window_values)
+from ..core.trace_section import DisplayGain, display_columns, display_values
 from ..readers.errors import plain_error
 from .data import RadarRead, _antenna_mhz, _number_or_nan, _reserved, run_job
 
@@ -50,13 +51,26 @@ class SliceOptions:
     a filled one and still be filled (``fill``; 0 fills none), and the picture-only steps:
     ``dewow`` over ``dewow_window`` seconds (None: fitted to each radargram,
     ``dewow_window_of``), ``background`` (the mean trace of each radargram taken off) and
-    ``level`` (radargrams, then profiles, brought to one median)."""
+    ``level`` (radargrams, then profiles, brought to one median).
+
+    ``gridding``: "cells" each cell the mean of the traces in it (and ``fill``), "weighted"
+    the weighted mean of the traces within ``radius`` metres (``core.time_slice
+    .weighted_grid``; None: ``offered_radius`` of the traces at hand). ``measure``: what is
+    taken of each trace in the window (``core.time_slice.MEASURES``). ``running``: after
+    the levelling, each radargram brought to its profile's level place by place, over
+    ``running_length`` metres along the line (``core.time_slice.running_levelled``). The
+    defaults give the slices as they always were."""
     cell: float = 0.05
     fill: int = 2
     dewow: bool = True
     dewow_window: float | None = None
     background: bool = True
     level: bool = True
+    gridding: str = "cells"
+    radius: float | None = None
+    measure: str = "mean"
+    running: bool = False
+    running_length: float = 10.0
 
 
 @dataclass
@@ -82,11 +96,13 @@ class SliceLine:
 class SliceResult:
     """``grids``: one ``SliceGrid`` per time window asked for, None where no trace has a
     sample in it; ``left_out``: (profile and radargram, why) of every radargram that is not
-    in the slices; ``used``: how many are; ``cancelled``: stopped before the end (no grids)."""
+    in the slices; ``used``: how many are; ``cancelled``: stopped before the end (no grids);
+    ``radius``: the radius (m) the weighted gridding used, None for the cells' way."""
     grids: list = field(default_factory=list)
     left_out: list = field(default_factory=list)
     used: int = 0
     cancelled: bool = False
+    radius: float | None = None
 
 
 def radar_profiles(store) -> list[RadarProfile]:
@@ -191,7 +207,7 @@ def _measured_frequency(section, time_zero: float, skip: int) -> float | None:
 #: changes or the frequency is measured differently (``core.time_slice.dominant_frequency``,
 #: ``_measured_frequency``): the frequencies are keyed by the remembered read
 #: (``core.read_cache.READ_FORMAT``), not by the plugin's version
-FREQUENCY_FORMAT = 1
+FREQUENCY_FORMAT = 2                    # 2: measured on the reflections (half before)
 FREQUENCIES_FILE = "dewow_frequencies.json"
 _frequency_lock = threading.Lock()
 #: cache folder -> {key: Hz or None} read from its file and measured since (this session)
@@ -252,6 +268,47 @@ def save_frequencies() -> None:
                     pass
 
 
+#: the dominant frequencies kept for the radargrams agree when at least this share of them
+#: lies within ``_AGREE`` (a factor) of their median
+_AGREE_SHARE, _AGREE = 2 / 3, 1.5
+#: and are worth a statement when at least this many radargrams have one
+_AGREE_LEAST = 3
+
+
+def known_frequency(store, profiles: list[RadarProfile]) -> float | None:
+    """The dominant frequency (Hz) of the radargrams of ``profiles`` as it was measured
+    already and kept beside their remembered reads (nothing is read or measured here): the
+    median of theirs, when at least three have one (or all, when there are fewer) and they
+    agree (two thirds within a factor 1.5 of it; a radargram whose spectrum showed no peak
+    does not agree). None otherwise: then nothing is said about it."""
+    from .data import cache_folder
+    try:
+        with _frequency_lock:
+            kept = dict(_known_frequencies(cache_folder(store)))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    if not kept:
+        return None
+    by_dataset: dict[str, list] = {}
+    for key, hz in kept.items():
+        by_dataset.setdefault(key.split("|", 1)[0].rsplit("-", 1)[0], []).append(hz)
+    ids = [d.id for p in profiles for d in p.datasets]
+    found = []
+    for i in ids:
+        values = by_dataset.get(i)
+        if values:
+            numbers = [v for v in values if v]
+            found.append(float(np.median(numbers)) if numbers else None)
+    if not found or len(found) < min(_AGREE_LEAST, len(ids)):
+        return None
+    numbers = [v for v in found if v]
+    if not numbers:
+        return None
+    median = float(np.median(numbers))
+    agree = sum(1 for v in numbers if median / _AGREE <= v <= median * _AGREE)
+    return median if agree >= _AGREE_SHARE * len(found) else None
+
+
 def dewow_is_measured(profiles: list[RadarProfile]) -> bool:
     """Whether ``suggested_dewow`` reads a radargram for its suggestion: none of the
     radargrams of ``profiles`` states its antenna's frequency."""
@@ -306,8 +363,8 @@ class _LeftOut(Exception):
 
 
 def _line_values(line: SliceLine, windows, options: SliceOptions):
-    """(map position of each trace, one array of window values per window) of one
-    radargram. Raises ``_LeftOut`` with the reason, or what reading it raises."""
+    """(map position of each trace, one array of window values per window, the distance of
+    each trace along its profile) of one radargram. Raises ``_LeftOut`` with the reason, or what reading it raises."""
     read = line.read
     if read.job is None:
         raise _LeftOut(read.error or NO_LINE)
@@ -325,19 +382,44 @@ def _line_values(line: SliceLine, windows, options: SliceOptions):
         window = options.dewow_window or dewow_window_of(provenance, section, time_zero, skip,
                                                          read.job.cache_file)
     gain = DisplayGain(dewow_window=window, background="all" if options.background else "")
-    values = display_values(section, gain, skip=skip)[:, skip:]
     first = section.first + skip * section.step
-    per_window = [window_values(values, first, section.step, time_zero, a, b)
-                  for a, b in windows]
+    per_window = _window_values(section, gain, skip, first, time_zero, windows,
+                                options.measure)
     if not any(np.isfinite(v).any() for v in per_window):
         raise _LeftOut(OUTSIDE_RECORD)
     # the positions kept with the read: the file's headers are not read again
     own = read.positions(section.n_traces, result.positions) if read.positions is not None \
         else None
-    if own is not None:             # placed by coordinates: each trace where it was recorded
-        return own, per_window
     s = section.x if read.dmap is None else np.asarray(read.dmap(section.x), dtype=np.float64)
-    return offset_xy(line.chainage, s, line.offset), per_window
+    if own is not None:             # placed by coordinates: each trace where it was recorded
+        return own, per_window, s
+    return offset_xy(line.chainage, s, line.offset), per_window, s
+
+
+def _window_values(section, gain: DisplayGain, skip: int, first: float, time_zero: float,
+                   windows, measure: str = "mean") -> list:
+    """One array of window values per window of the radargram's traces filtered by ``gain``:
+    only the samples the windows hold are filtered (``display_columns``, the same values as
+    the filters over the whole record), all of them when the filters cannot work on a part.
+    ``measure``: what is taken of each trace (``core.time_slice.MEASURES``); the envelope
+    is taken over the windows and ``ENVELOPE_MARGIN`` samples (or the windows' span) on
+    either side."""
+    ns = section.n_samples - skip
+    spans = [window_samples(ns, first, section.step, time_zero, a, b) for a, b in windows]
+    spans = [(lo, hi) for lo, hi in spans if hi > lo]
+    if not spans:
+        return [np.full(section.n_traces, np.nan) for _ in windows]
+    lo, hi = min(s[0] for s in spans), max(s[1] for s in spans)
+    if measure == "envelope":                   # the envelope needs the wavelets around
+        margin = max(ENVELOPE_MARGIN, hi - lo)
+        lo, hi = max(0, lo - margin), min(ns, hi + margin)
+    values = display_columns(section, gain, lo, hi, skip=skip)
+    if values is None:
+        values, lo = display_values(section, gain, skip=skip)[:, skip:], 0
+    if measure == "envelope":
+        values = envelope(values)
+    return [window_values(values, first, section.step, time_zero, a, b, start=lo, n=ns,
+                          measure=measure) for a, b in windows]
 
 
 def compute(lines: list[SliceLine], windows, options: SliceOptions,
@@ -348,7 +430,7 @@ def compute(lines: list[SliceLine], windows, options: SliceOptions,
     every radargram; ``cancelled`` is asked before each one."""
     windows = [(float(a), float(b)) for a, b in windows]
     out = SliceResult()
-    xy, values, dataset_key, profile_key = [], [[] for _ in windows], [], []
+    xy, values, dataset_key, profile_key, along = [], [[] for _ in windows], [], [], []
     profile_numbers: dict[str, int] = {}
     try:
         for i, line in enumerate(lines):
@@ -359,7 +441,8 @@ def compute(lines: list[SliceLine], windows, options: SliceOptions,
                 got = _line_values(line, windows, options)
             except Exception as exc:            # noqa: BLE001 - named, the rest is made
                 got = exc
-            _take(out, line, got, i, xy, values, dataset_key, profile_key, profile_numbers)
+            _take(out, line, got, i, xy, values, dataset_key, profile_key, profile_numbers,
+                  along)
             if progress is not None:
                 progress((i + 1) / len(lines))
     finally:
@@ -369,6 +452,9 @@ def compute(lines: list[SliceLine], windows, options: SliceOptions,
         return out
     xy = np.concatenate(xy)
     dataset_key, profile_key = np.concatenate(dataset_key), np.concatenate(profile_key)
+    along = np.concatenate(along)
+    if options.gridding == "weighted":
+        out.radius = options.radius if options.radius else offered_radius(xy, dataset_key)
     for per_line in values:
         v = np.concatenate(per_line)
         if not np.isfinite(v).any():
@@ -376,12 +462,15 @@ def compute(lines: list[SliceLine], windows, options: SliceOptions,
             continue
         if options.level:
             v = levelled(levelled(v, dataset_key), profile_key)
-        out.grids.append(bin_grid(xy, v, options.cell, options.fill))
+        if options.running:
+            v = running_levelled(v, dataset_key, profile_key, along, options.running_length)
+        out.grids.append(weighted_grid(xy, v, options.cell, out.radius) if out.radius
+                         else bin_grid(xy, v, options.cell, options.fill))
     return out
 
 
 def _take(out: SliceResult, line: SliceLine, got, i: int, xy, values, dataset_key,
-          profile_key, profile_numbers) -> None:
+          profile_key, profile_numbers, along) -> None:
     """One radargram's values into the lists of ``compute`` (its order), or its reason into
     ``left_out``."""
     if isinstance(got, _LeftOut):
@@ -390,8 +479,9 @@ def _take(out: SliceResult, line: SliceLine, got, i: int, xy, values, dataset_ke
         path = line.read.job.path if line.read.job is not None else ""
         out.left_out.append((line.name, plain_error(got, path) if path else str(got)))
     else:
-        line_xy, per_window = got
+        line_xy, per_window, s = got
         xy.append(line_xy)
+        along.append(np.asarray(s, dtype=np.float64))
         for kept, new in zip(values, per_window):
             kept.append(new)
         dataset_key.append(np.full(len(line_xy), i))

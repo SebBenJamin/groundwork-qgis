@@ -104,10 +104,13 @@ def write_geotiff(path: Path, grid: SliceGrid, wkt: str) -> None:
         band.WriteArray(values)
         # coarser copies inside the file for the map zoomed out (picture only, the cells'
         # values stay as they are): the map does not read every cell to draw the whole
-        # slice. Nearest, as the map samples the cells without them
+        # slice. Each overview cell is the mean of the cells it covers, as zoomed out a
+        # screen pixel stands for all of them (one picked cell would show its noise);
+        # GDAL leaves the no-data cells (NaN) out of the mean, and an overview cell over
+        # no-data cells only stays no-data
         factors = _overview_factors(rows, cols)
         if factors:
-            ds.BuildOverviews("NEAREST", factors)
+            ds.BuildOverviews("AVERAGE", factors)
         ds.FlushCache()
     finally:
         ds = None                               # closes the file
@@ -200,21 +203,73 @@ def _replace(project: QgsProject, new: Path, path: Path) -> None:
             gdal.Unlink(_HOLD)
 
 
+def made_with(t_from: float, t_to: float, options: SliceOptions, used: int = 0,
+              radius: float | None = None) -> str:
+    """How a slice was made, in plain words (the layer's abstract): the window (ns), the
+    options, the radargrams ``used`` and the ``radius`` the weighted gridding took."""
+    def m(v: float) -> str:
+        return f"{QLocale().toString(float(v), 'f', 2)} m"
+    def ns(v: float) -> str:
+        return f"{QLocale().toString(round(float(v) / NS, 1), 'f', 1)} ns"
+    parts = [f"Time slice {window_text(t_from, t_to)} after each radargram's time zero"
+             + (f", from {used} radargrams." if used else ".")]
+    steps = []
+    if options.dewow:
+        steps.append("drift removed (dewow over " + (ns(options.dewow_window) if
+                     options.dewow_window else "a window fitted to each radargram") + ")")
+    if options.background:
+        steps.append("background removed")
+    if options.level:
+        steps.append("radargrams and profiles levelled")
+    if options.running:
+        steps.append("levelled along each line over "
+                     f"{QLocale().toString(float(options.running_length), 'f', 1)} m")
+    measure = MEASURE_WORDS.get(options.measure, MEASURE_WORDS["mean"])
+    parts.append(f"Each trace: {measure} in the window"
+                 + (f"; {', '.join(steps)}." if steps else "."))
+    if radius:
+        parts.append(f"Grid: {m(options.cell)} cells, each the weighted mean of the traces "
+                     f"within {m(radius)}.")
+    else:
+        fill = (f", gaps filled up to {options.fill} cells" if options.fill else "")
+        parts.append(f"Grid: {m(options.cell)} cells, each the mean of its traces{fill}.")
+    parts.append("A picture made from the traces; the radargrams are not changed.")
+    return " ".join(parts)
+
+
+#: what is taken of each trace in the window, in the words of a slice's abstract
+MEASURE_WORDS = {"mean": "the mean absolute amplitude", "envelope": "the mean of the envelope",
+                 "rms": "the root mean square", "max": "the largest absolute amplitude"}
+
+
+def _describe(layer: QgsRasterLayer, about: str) -> None:
+    """``about`` as the layer's abstract (Layer Properties → Metadata); nothing when empty."""
+    if not about:
+        return
+    metadata = layer.metadata()
+    metadata.setAbstract(about)
+    layer.setMetadata(metadata)
+
+
 def show_slice(store, project: QgsProject, new: Path, t_from: float, t_to: float,
-               shown: tuple[float, float] | None) -> tuple[QgsRasterLayer, bool]:
+               shown: tuple[float, float] | None, about: str = ""
+               ) -> tuple[QgsRasterLayer, bool]:
     """Put the slice file ``new`` (written under another name) in the place of the window's
     file and show it: the layer of that window when the project has one (it keeps its style),
-    else a new layer in the group "Time slices". Returns (the layer, True when it was there
+    else a new layer in the group "Time slices". ``about``: how the slice was made
+    (``made_with``), the layer's abstract. Returns (the layer, True when it was there
     already). Raises OSError when the window's file cannot be replaced."""
     path = slice_path(store, t_from, t_to)
     key = window_key(t_from, t_to)
     _replace(project, Path(new), path)
     layer = slice_layers(project).get(key)
     if layer is not None and _same_file(layer.source(), path) and layer.isValid():
+        _describe(layer, about)
         return layer, True
     if layer is not None:                       # its file was moved or lost: shown anew
         layer.setDataSource(str(path), layer.name(), "gdal")
         if layer.isValid():
+            _describe(layer, about)
             return layer, True
         project.removeMapLayer(layer.id())
     layer = QgsRasterLayer(str(path), f"Time slice {window_text(t_from, t_to)}", "gdal")
@@ -222,6 +277,7 @@ def show_slice(store, project: QgsProject, new: Path, t_from: float, t_to: float
         raise OSError(f"{path.name} could not be opened as a layer.")
     layer.setCustomProperty(_FLAG, key)
     _style(layer, shown)
+    _describe(layer, about)
     project.addMapLayer(layer, False)
     _group(project).insertLayer(0, layer)
     return layer, False
@@ -235,6 +291,7 @@ class Written:
     t_to: float
     path: Path
     shown: tuple[float, float] | None
+    about: str = ""
 
 
 @dataclass
@@ -305,7 +362,9 @@ class TimeSlicesTask(QgsTask):
                 path = self.folder / f"slice_{window_key(a, b)}ns.tif.new"
                 try:
                     write_geotiff(path, grid, self.wkt)
-                    self.written.append(Written(a, b, path, limits(grid)))
+                    self.written.append(Written(
+                        a, b, path, limits(grid),
+                        made_with(a, b, self.options, self.result.used, self.result.radius)))
                 except (OSError, RuntimeError) as exc:
                     self.errors.append(f"The time slice {window_text(a, b)} could not be "
                                        f"written: {exc}")
@@ -335,7 +394,7 @@ def finish(store, project: QgsProject, task: TimeSlicesTask) -> Outcome:
         text = window_text(item.t_from, item.t_to)
         try:
             _layer, was_there = show_slice(store, project, item.path, item.t_from, item.t_to,
-                                           item.shown)
+                                           item.shown, item.about)
         except OSError as exc:
             name = slice_path(store, item.t_from, item.t_to).name
             out.errors.append(IN_USE.format(name=name) if isinstance(exc, PermissionError)
