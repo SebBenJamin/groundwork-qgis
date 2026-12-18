@@ -30,11 +30,26 @@ def dock(qgis_app, store_with_model, make_dock):
     store = store_with_model[0]
     d = make_dock(store)
     d.open_profile(store.profiles()[0].id)
-    for _ in range(50):
-        qgis_app.processEvents()
-        if not d.is_busy():
-            break
+    _settled(qgis_app, d)
     return d
+
+
+def _settled(app, d, timeout_s=10.0) -> None:
+    """Until the panel has drawn and nothing more is on its way: the view fits and the line
+    under the section follow the drawing on timers, and a test's clicks are placed from the
+    view as it ends up (a click placed before the fit can land outside the plot)."""
+    import time
+    timers = [getattr(d, name, None) for name in ("_refresh_timer", "_channel_timer",
+                                                  "_info_timer", "_interp_timer")]
+    end = time.perf_counter() + timeout_s
+    quiet = 0
+    while time.perf_counter() < end:
+        app.processEvents()
+        idle = not d.is_busy() and not any(t is not None and t.isActive() for t in timers)
+        quiet = quiet + 1 if idle else 0
+        if quiet >= 5:
+            return
+        time.sleep(0.005)
 
 
 def test_draw_tool_collects_and_finishes(qgis_app, dock):
