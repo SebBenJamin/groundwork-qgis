@@ -104,10 +104,13 @@ def write_geotiff(path: Path, grid: SliceGrid, wkt: str) -> None:
         band.WriteArray(values)
         # coarser copies inside the file for the map zoomed out (picture only, the cells'
         # values stay as they are): the map does not read every cell to draw the whole
-        # slice. Nearest, as the map samples the cells without them
+        # slice. Each overview cell is the mean of the cells it covers, as zoomed out a
+        # screen pixel stands for all of them (one picked cell would show its noise);
+        # GDAL leaves the no-data cells (NaN) out of the mean, and an overview cell over
+        # no-data cells only stays no-data
         factors = _overview_factors(rows, cols)
         if factors:
-            ds.BuildOverviews("NEAREST", factors)
+            ds.BuildOverviews("AVERAGE", factors)
         ds.FlushCache()
     finally:
         ds = None                               # closes the file

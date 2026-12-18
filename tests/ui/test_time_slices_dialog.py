@@ -277,6 +277,40 @@ def test_a_large_slice_carries_overviews_and_its_cells_as_they_are(world, tmp_pa
     assert tl._overview_factors(4, 6) == []
 
 
+def test_the_overviews_average_the_cells_and_keep_the_gaps_empty(world, tmp_path):
+    """Zoomed out, a pixel shows the mean of the cells it covers (calmer than one picked cell);
+    an empty cell (NaN, the slice's no-data) is left out of the mean and never becomes a
+    value, and an overview cell over empty cells only stays empty."""
+    from osgeo import gdal
+
+    from groundwork_geophysics.ui import time_slice_layers as tl
+    store = world[0]
+    rng = np.random.default_rng(5)
+    values = (rng.random((304, 1104)) + 1.0).astype(np.float32)
+    values[:41, :71] = np.nan                           # a gap not on the overview's blocks
+    values[100:132, 200:264] = np.nan                   # one on whole 8 x 8 blocks
+    values[rng.random(values.shape) < 0.3] = np.nan     # scattered empty cells
+    path = tmp_path / "gaps.tif"
+    tl.write_geotiff(path, SliceGrid(values, 0.0, 15.0, 0.05), tl.crs_wkt(store.crs_authid))
+    ds = gdal.Open(str(path))
+    band = ds.GetRasterBand(1)
+    assert band.GetOverviewCount() == 2
+    for k in range(2):
+        f = 2 ** (k + 1)
+        got = band.GetOverview(k).ReadAsArray()
+        blocks = values.reshape(304 // f, f, 1104 // f, f).transpose(0, 2, 1, 3)
+        blocks = blocks.reshape(304 // f, 1104 // f, f * f)
+        empty = ~np.isfinite(blocks).any(axis=2)
+        assert empty.any() and (~empty).any()
+        np.testing.assert_array_equal(np.isnan(got), empty)
+        lo, hi = np.nanmin(blocks[~empty], axis=1), np.nanmax(blocks[~empty], axis=1)
+        assert ((got[~empty] >= lo - 1e-6) & (got[~empty] <= hi + 1e-6)).all()
+        if k == 0:                                      # 2 x 2: the mean of the cells' values
+            np.testing.assert_allclose(got[~empty], np.nanmean(blocks[~empty], axis=1),
+                                       rtol=1e-6)
+    ds = None
+
+
 def test_several_slices_share_the_window_and_the_note_says_which(world):
     """From and To hold all the slices: the number cuts that time into equal parts."""
     from groundwork_geophysics.ui.time_slices_dialog import TOO_THIN, TimeSlicesDialog
