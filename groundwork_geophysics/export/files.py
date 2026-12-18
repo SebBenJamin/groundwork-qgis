@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import csv
+import itertools
 import re
 import struct
 from dataclasses import dataclass, field
@@ -356,62 +357,247 @@ def write_dxf(scene: Scene, path, cancelled=None, progress=None) -> int:
     line when it is closed), and it looks a new entity's layer up in a plain list of the
     layers it has to add: a survey with thousands of soundings took a minute and a half. So
     the drawing is written into memory and goes to disk at once, and its layers are named
-    in the header it starts from (as it would add them, in the same order)."""
-    import uuid
+    in the header it starts from (as it would add them, in the same order).
 
-    from osgeo import gdal, ogr
+    Held in memory at once, a large drawing would be there twice when OGR closes it. So the
+    entities are made as they are written (their layers are worked out beforehand,
+    ``_drawing_plan``), and a drawing of more than ``_DXF_PIECE`` entities is written in
+    pieces: each piece a drawing of its own in memory whose handles go on from the piece
+    before (as one drawing would number them), its entities gathered in a file beside the
+    drawing; the drawing is then put together from them and the last piece's header (its
+    handle seed, the extents of all pieces) and end. It is the same file as one written in
+    one go."""
     path = Path(path)
-    driver = ogr.GetDriverByName("DXF")
     if path.exists():
         path.unlink()
-    entities = list(_drawing(scene))
+    try:
+        return _write_drawing(scene, path, *_drawing_plan(scene), cancelled, progress)
+    except _OtherLayers:                        # not as planned: the layers as they come
+        names = list(dict.fromkeys(layer for layer, _k, _c, _s in _drawing(scene)))
+        total = sum(1 for _e in _drawing(scene))
+        return _write_drawing(scene, path, names, total, cancelled, progress)
+
+
+def _write_drawing(scene: Scene, path: Path, names: list, total: int, cancelled,
+                   progress) -> int:
+    """``write_dxf`` with the drawing's layers ``names`` (in the order they first come)
+    and about ``total`` entities; ``_OtherLayers`` (no file left) when the entities' layers
+    are not those."""
+    import uuid
+
+    from osgeo import gdal
     folder = f"/vsimem/groundwork_{uuid.uuid4().hex}"
-    mem = f"{folder}/{path.name}"
     options = []
-    header = _header_text([layer for layer, _k, _c, _s in entities])
+    header = _header_text(names)
+    # pieces only when the header names every layer: OGR adds none when it closes a piece,
+    # so each piece's header and end are the drawing's
+    pieces = header is not None and total > _DXF_PIECE and \
+        len(_plain_layers(names)) == len([n for n in names if n != "0"])
     if header is not None:
         gdal.FileFromMemBuffer(f"{folder}/header.dxf", header.encode("ascii"))
         options = [f"HEADER={folder}/header.dxf"]
-    ds = driver.CreateDataSource(mem, options=options)
-    if ds is None:
-        raise OSError(f"cannot create {path}")
-    count = 0
+    part = path.with_name(path.name + ".part")
     done = False
     try:
-        lyr = ds.CreateLayer("entities", None, ogr.wkbUnknown)
-        defn = lyr.GetLayerDefn()
-        i_layer = defn.GetFieldIndex("Layer")
-        for layer, kind, coords, style in entities:
-            if count % 2000 == 0:
-                if cancelled is not None and cancelled():
-                    raise Stopped()
-                if progress is not None:
-                    progress(count / len(entities))
-            f = ogr.Feature(defn)
-            f.SetFieldString(i_layer, layer)
-            xyz = np.ascontiguousarray(coords, dtype="<f8").reshape(-1, 3)
-            if kind == POINTS:
-                wkb = _POINT_WKB + xyz[0].tobytes()
-            else:
-                wkb = _LINE_WKB + struct.pack("<I", len(xyz)) + xyz.tobytes()
-            f.SetGeometryDirectly(ogr.CreateGeometryFromWkb(wkb))
-            if style:
-                f.SetStyleString(style)
-            lyr.CreateFeature(f)
-            count += 1
-        lyr = None
-        ds = None                               # the drawing is finished (in memory)
-        _from_memory(mem, path)
+        told = _Told(cancelled, progress, total, names)
+        if not pieces or not _write_pieces(_drawing(scene), folder, options, path, part,
+                                           told):
+            # in one go (a piece did not look as expected: written again in one go)
+            told = _Told(cancelled, progress, total, names)
+            mem = f"{folder}/{path.name}"
+            _write_piece(_drawing(scene), mem, options, None, told, None)
+            told.check_all()
+            _from_memory(mem, path)
+        else:
+            told.check_all()
         done = True
     finally:
-        lyr = ds = None
         try:
             gdal.RmdirRecursive(folder)
         except RuntimeError:                    # nothing there (exceptions switched on)
             pass
+        part.unlink(missing_ok=True)
         if not done:
             path.unlink(missing_ok=True)
+    return told.count
+
+
+class _OtherLayers(Exception):
+    """The drawing's entities are on other layers than planned (``_drawing_plan``)."""
+
+
+#: entities a piece of a large drawing holds (``write_dxf``): some 30 MB of DXF text
+_DXF_PIECE = 100_000
+#: where OGR puts a drawing's entities between its header and its end
+_ENTITIES = b"  2\nENTITIES\n"
+_END = b"  0\nENDSEC\n  0\nSECTION\n  2\nOBJECTS\n"
+#: the header's extents, which OGR sets when it closes a drawing from what it holds (its
+#: other such value, $HANDSEED, is the last piece's own)
+_EXTMIN, _EXTMAX = b"$EXTMIN", b"$EXTMAX"
+
+
+#: entities written between two questions whether the export was stopped
+_ASK_EVERY = 2000
+
+
+class _Told:
+    """Asks ``cancelled()`` (``Stopped``) and tells ``progress(fraction)`` every
+    ``_ASK_EVERY`` entities of a drawing of about ``total``, and checks that the entities'
+    layers first come in the order of ``layers`` (``_OtherLayers``)."""
+
+    def __init__(self, cancelled, progress, total: int, layers: list):
+        self.cancelled, self.progress, self.total, self.count = cancelled, progress, total, 0
+        self.layers, self.seen = layers, set()
+
+    def step(self, layer: str) -> None:
+        if self.count % _ASK_EVERY == 0:
+            if self.cancelled is not None and self.cancelled():
+                raise Stopped()
+            if self.progress is not None:
+                self.progress(min(1.0, self.count / max(1, self.total)))
+        self.count += 1
+        if layer not in self.seen:
+            if len(self.seen) >= len(self.layers) or self.layers[len(self.seen)] != layer:
+                raise _OtherLayers()
+            self.seen.add(layer)
+
+    def check_all(self) -> None:
+        """Every layer planned came."""
+        if len(self.seen) != len(self.layers):
+            raise _OtherLayers()
+
+
+def _write_pieces(entities, folder: str, options: list, path: Path, part: Path,
+                  told: _Told) -> bool:
+    """``entities`` as the drawing ``path``, written in pieces of ``_DXF_PIECE`` (see
+    ``write_dxf``); False (``path`` not written) when a piece does not look as expected
+    (its entities not once between its header and its end, or no handle at their end)."""
+    from osgeo import gdal
+    mem = f"{folder}/piece.dxf"
+    first, last, extents = None, None, {}
+    with open(part, "wb") as out:
+        while True:
+            if not _write_piece(entities, mem, options, first, told, _DXF_PIECE):
+                break
+            text = _read_memory(mem)
+            gdal.Unlink(mem)
+            if text.count(_ENTITIES) != 1 or text.count(_END) != 1:
+                return False
+            head, rest = text.split(_ENTITIES)
+            body, tail = rest.split(_END)
+            out.write(body)
+            # the next piece goes on with the handle after this one's last entity's
+            at = body.rfind(b"\n  5\n") + 5
+            handle = body[at:body.find(b"\n", at)] if at >= 5 else b""
+            if not re.fullmatch(rb"[0-9A-F]+", handle):
+                return False
+            first = int(handle, 16) + 1
+            for name, pick in ((_EXTMIN, min), (_EXTMAX, max)):
+                extents[name] = _extent(head, name, extents.get(name), pick)
+            last = (head, tail)
+    if last is None:
+        return False
+    head, tail = last
+    for name in (_EXTMIN, _EXTMAX):             # of the whole drawing, not the last piece
+        if extents[name] is not None:
+            head = head.replace(_variable(head, name), extents[name][0])
+    with open(path, "wb") as f, open(part, "rb") as entities_file:
+        f.write(head + _ENTITIES)
+        while True:
+            data = entities_file.read(1 << 24)
+            if not data:
+                break
+            f.write(data)
+        f.write(_END + tail)
+    return True
+
+
+def _variable(head: bytes, name: bytes) -> bytes:
+    """The header variable ``name`` as written: its name and (code, value) lines."""
+    start = head.index(name + b"\n")
+    end = head.find(b"\n  9\n", start)
+    return head[start:end if end >= 0 else head.index(b"\n  0\n", start)]
+
+
+def _extent(head: bytes, name: bytes, before, pick):
+    """(text, {code: (value, text)}) of the header's extent ``name`` merged with
+    ``before`` by ``pick`` (min or max) per coordinate, each value's text as OGR wrote it;
+    None when the header has none."""
+    try:
+        text = _variable(head, name)
+    except ValueError:
+        return before
+    lines = text.split(b"\n")[1:]
+    values = {lines[i].strip(): (float(lines[i + 1]), lines[i + 1])
+              for i in range(0, len(lines) - 1, 2)}
+    if before is not None:
+        values = {code: pick(v, before[1].get(code, v), key=lambda x: x[0])
+                  for code, v in values.items()}
+    lines = [text.split(b"\n")[0]] + [part for i in range(0, len(lines) - 1, 2)
+                                      for part in (lines[i], values[lines[i].strip()][1])]
+    return b"\n".join(lines), values
+
+
+def _read_memory(mem: str) -> bytes:
+    from osgeo import gdal
+    f = gdal.VSIFOpenL(mem, "rb")
+    if f is None:
+        raise OSError(f"cannot read {mem}")
+    try:
+        gdal.VSIFSeekL(f, 0, 2)
+        size = gdal.VSIFTellL(f)
+        gdal.VSIFSeekL(f, 0, 0)
+        return bytes(gdal.VSIFReadL(1, size, f))
+    finally:
+        gdal.VSIFCloseL(f)
+
+
+def _write_piece(entities, mem: str, options: list, first, told: _Told, limit) -> int:
+    """Up to ``limit`` (None: all) of ``entities`` as the drawing ``mem`` (closed when it
+    returns), its first handle ``first`` (None: OGR's own first); the number written. None
+    left to write after a piece: no drawing is made. The entities are made a batch at a
+    time and then written (made and written by turns one by one, both went slower)."""
+    from osgeo import ogr
+    entities = iter(entities)
+
+    def batch(count: int) -> list:
+        n = _BATCH if limit is None else min(_BATCH, limit - count)
+        return list(itertools.islice(entities, n))
+    items = batch(0)
+    if not items and first is not None:
+        return 0
+    ds = ogr.GetDriverByName("DXF").CreateDataSource(
+        mem, options=options + ([] if first is None else [f"FIRST_ENTITY={first}"]))
+    if ds is None:
+        raise OSError(f"cannot create {mem}")
+    count = 0
+    try:
+        lyr = ds.CreateLayer("entities", None, ogr.wkbUnknown)
+        defn = lyr.GetLayerDefn()
+        i_layer = defn.GetFieldIndex("Layer")
+        while items:
+            for layer, kind, coords, style in items:
+                told.step(layer)
+                f = ogr.Feature(defn)
+                f.SetFieldString(i_layer, layer)
+                xyz = np.ascontiguousarray(coords, dtype="<f8").reshape(-1, 3)
+                if kind == POINTS:
+                    wkb = _POINT_WKB + xyz[0].tobytes()
+                else:
+                    wkb = _LINE_WKB + struct.pack("<I", len(xyz)) + xyz.tobytes()
+                f.SetGeometryDirectly(ogr.CreateGeometryFromWkb(wkb))
+                if style:
+                    f.SetStyleString(style)
+                lyr.CreateFeature(f)
+            count += len(items)
+            items = batch(count) if limit is None or count < limit else []
+    finally:
+        lyr = ds = None                         # closed: OGR puts the drawing together
     return count
+
+
+#: entities made at once before they are written (``_write_piece``)
+_BATCH = 5000
 
 
 def _drawing(scene: Scene):
@@ -443,6 +629,38 @@ def _drawing(scene: Scene):
             yield dxf_text(f"Contours - {e.name} - {level} {unit}".strip()), LINES, xyz, None
 
 
+def _drawing_plan(scene: Scene) -> tuple[list, int]:
+    """The layers of ``_drawing``'s entities in the order they first come, and how many
+    entities there are, worked out without making them (the layers are checked as the
+    entities are written, ``_Told``)."""
+    from .gather import BOREHOLES, SOUNDINGS, STATIONS
+    names, total = {}, 0
+    for e in scene.elements:
+        texts = next((v.texts for v in e.values if v.texts is not None), None)
+        n = 0
+        if e.kind == POINTS:
+            n = len(e.vertices) * (2 if e.group == STATIONS and texts is not None else 1)
+        elif e.kind == LINES:
+            cells = np.asarray(e.cells).reshape(-1, 2)
+            if len(cells):                      # a run more wherever one does not go on
+                n = 1 + int(np.count_nonzero(cells[1:, 0] != cells[:-1, 1]))
+            if e.group in (BOREHOLES, SOUNDINGS):
+                if texts is not None:
+                    said = sum(1 for text, _c in zip(texts, cells) if text)
+                else:
+                    table = e.table.columns if e.table is not None else {}
+                    said = min(len(cells), len(table.get("resistivity_ohm.m", [])))
+                n += 1 + said
+        if n:
+            names.setdefault(dxf_text(f"{e.group} - {e.name}"), None)
+        total += n
+        for level, _xyz in e.contours:
+            unit = e.values[0].unit if e.values else ""
+            names.setdefault(dxf_text(f"Contours - {e.name} - {level} {unit}".strip()), None)
+            total += 1
+    return list(names), total
+
+
 #: well-known binary of a 3D point and the start of a 3D line (little endian, 25D types)
 _POINT_WKB = struct.pack("<BI", 1, 0x80000001)
 _LINE_WKB = struct.pack("<BI", 1, 0x80000002)
@@ -471,17 +689,23 @@ def _header_text(layers: list) -> str | None:
         return None
     if text.count(_LAYER_ZERO) != 1:
         return None
-    names = list(dict.fromkeys(layers))
-    folded: dict = {}
-    for name in names:
-        folded[name.casefold()] = folded.get(name.casefold(), 0) + 1
-    plain = [n for n in names if n != "0" and folded[n.casefold()] == 1 and n == n.strip()
-             and n.isprintable()]
+    plain = _plain_layers(layers)
     if not plain or len(plain) > _MOST_LAYERS:
         return None
     records = "".join(_LAYER_ZERO.replace("  5\n10\n", f"  5\n{_FIRST_HANDLE + i:X}\n")
                       .replace("  2\n0\n", f"  2\n{name}\n") for i, name in enumerate(plain))
     return text.replace(_LAYER_ZERO, _LAYER_ZERO + records)
+
+
+def _plain_layers(layers: list) -> list:
+    """The layers (once each, in order) that ``_header_text`` names in the header: not "0",
+    no other differing only in case, no spaces at an end, printable."""
+    names = list(dict.fromkeys(layers))
+    folded: dict = {}
+    for name in names:
+        folded[name.casefold()] = folded.get(name.casefold(), 0) + 1
+    return [n for n in names if n != "0" and folded[n.casefold()] == 1 and n == n.strip()
+            and n.isprintable()]
 
 
 def _from_memory(mem: str, path: Path, chunk: int = 1 << 24) -> None:

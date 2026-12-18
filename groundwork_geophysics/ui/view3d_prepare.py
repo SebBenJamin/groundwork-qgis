@@ -134,14 +134,18 @@ def run_job3d(job: Job3D) -> None:
         v3._contour_rows(job.path, job.profile, job.dataset, job.section_layer, job.topo)
 
 
-def keep_results(jobs) -> list:
+def keep_results(jobs, cells: bool = True) -> list:
     """Hand the cells made by ``jobs`` to the next fill (main thread, after the task); the
-    jobs that made nothing (asked for no more)."""
+    jobs that made nothing (asked for no more). Without ``cells`` (the preparation was
+    cancelled: no fill follows) the cells made are let go instead of being kept until
+    some later fill, and are made again when asked for."""
     failed = []
     for job in jobs:
         if job.kind != "cells":
             if not job.path.exists():
                 failed.append(job)
+        elif not cells:
+            job.result = None
         elif job.result is None:
             failed.append(job)
         else:
