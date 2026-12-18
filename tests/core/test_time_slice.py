@@ -56,6 +56,70 @@ def test_the_envelope_is_the_outline_of_the_wave():
     np.testing.assert_allclose(env[1, 50:350], 1.5, rtol=0.02)
 
 
+def _running_one_by_one(values, line, group, along, length):
+    """The running levelling written plainly, step by step and line by line (reference)."""
+    width = length / 20
+    out = values.copy()
+    ok = np.isfinite(values) & np.isfinite(along)
+    step = np.floor(np.where(ok, along, 0) / width).astype(int)
+    for g in np.unique(group):
+        mine = ok & (group == g)
+        s0 = step[mine].min()
+        n = step[mine].max() - s0 + 1
+
+        def run(sel):
+            med = np.full(n, np.nan)
+            for k in range(n):
+                v = values[sel & (step - s0 == k)]
+                if len(v):
+                    med[k] = np.median(v)
+            res = np.full(n, np.nan)
+            for k in range(n):
+                seg = med[max(0, k - 10):k + 11]
+                seg = seg[np.isfinite(seg)]
+                if len(seg):
+                    res[k] = np.median(seg)
+            return res
+        ref = run(mine)
+        for ln in np.unique(line[mine]):
+            sel = mine & (line == ln)
+            own = run(sel)
+            f = ref[step[sel] - s0] / own[step[sel] - s0]
+            out[sel] = values[sel] * np.where(np.isfinite(f) & (f > 0), f, 1.0)
+    return out
+
+
+def test_running_levelled_is_the_plain_step_by_step_levelling():
+    rng = np.random.default_rng(2)
+    for _ in range(15):
+        lines = int(rng.integers(1, 9))
+        sizes = rng.integers(5, 300, lines)
+        line = np.repeat(np.arange(lines), sizes)
+        group = line // int(rng.integers(1, 4))
+        along = np.concatenate([np.sort(rng.uniform(0, 60, n)) for n in sizes])
+        values = rng.lognormal(0, 0.5, len(line))
+        values[rng.random(len(line)) < 0.1] = np.nan
+        length = float(rng.choice([2.0, 10.0, 25.0]))
+        got = ts.running_levelled(values, line, group, along, length)
+        np.testing.assert_allclose(got, _running_one_by_one(values, line, group, along, length),
+                                   rtol=1e-12, equal_nan=True)
+
+
+def test_running_levelled_takes_off_a_stripe_that_comes_and_goes_and_keeps_short_things():
+    x = np.arange(0.0, 60.0, 0.05)
+    line = np.repeat(np.arange(4), len(x))
+    along = np.tile(x, 4)
+    values = np.ones(len(line))
+    values[(line == 2) & (along > 30)] = 3.0                # channel 3 stronger on the far half
+    spot = (line == 1) & (np.abs(along - 15) < 0.5)         # a 1 m long feature
+    values[spot] = 5.0
+    out = ts.running_levelled(values, line, np.zeros(len(line)), along, 10.0)
+    far = (line == 2) & (along > 36)
+    assert out[far] == pytest.approx(1.0)                   # the stripe is gone
+    assert out[spot] == pytest.approx(5.0)                  # the short feature stays
+    assert out[(line == 0)] == pytest.approx(1.0)
+
+
 def _levelled_one_by_one(values, keys):
     """The levelling as it was written first: group after group (the reference)."""
     values = np.asarray(values, dtype=np.float64)

@@ -221,6 +221,9 @@ def made_with(t_from: float, t_to: float, options: SliceOptions, used: int = 0,
         steps.append("background removed")
     if options.level:
         steps.append("radargrams and profiles levelled")
+    if options.running:
+        steps.append("levelled along each line over "
+                     f"{QLocale().toString(float(options.running_length), 'f', 1)} m")
     measure = MEASURE_WORDS.get(options.measure, MEASURE_WORDS["mean"])
     parts.append(f"Each trace: {measure} in the window"
                  + (f"; {', '.join(steps)}." if steps else "."))

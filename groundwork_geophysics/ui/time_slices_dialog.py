@@ -82,6 +82,11 @@ MEASURE_CHOICES = {
                        "stand out, and so does noise"),
 }
 MEASURE_TIP = "What each trace gives for the slice from its samples in the time window"
+DEFAULT_RUNNING = 10.0
+RUNNING_TIP = ("Each radargram is brought to the level of the others on its profile place by "
+               "place, with the median over this length along the line: stripes that come "
+               "and go along the line fade. It costs this: anything that runs along a line "
+               "for longer than this length is weakened as well")
 COUNT_TIP = ("More than one: the time from From to To is cut into this many slices of the "
              "same thickness, each a layer of its own")
 NOT_CHANGED = "The radargrams are not changed."
@@ -110,6 +115,9 @@ class SliceSettings:
     radius: float | None = None
     #: what is taken of each trace (``SliceOptions.measure``)
     measure: str = "mean"
+    #: the levelling along each line (``SliceOptions.running``) and its length, m
+    running: bool = False
+    running_m: float = DEFAULT_RUNNING
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))
@@ -147,6 +155,10 @@ class SliceSettings:
             out.gridding = raw["gridding"]
         if raw.get("measure") in MEASURE_CHOICES:
             out.measure = raw["measure"]
+        if isinstance(raw.get("running"), bool):
+            out.running = raw["running"]
+        running_m = number("running_m", 0.5)
+        out.running_m = DEFAULT_RUNNING if running_m is None else min(10000.0, running_m)
         radius = number("radius", MIN_CELL)
         out.radius = None if radius is None else min(MAX_RADIUS, radius)
         return out
@@ -402,6 +414,16 @@ class TimeSlicesDialog(QDialog):
         grid.addWidget(self.dewow_spin, 1, 2)
         grid.addWidget(self.background_check, 2, 0, 1, 4)
         grid.addWidget(self.level_check, 3, 0, 1, 4)
+        self.running_check = QCheckBox("Level along each line over")
+        self.running_check.setObjectName("slice_running")
+        self.running_check.setChecked(saved.running)
+        self.running_check.setToolTip(RUNNING_TIP)
+        self.running_spin = _spin("slice_running_length", 0.5, 10000.0, 1, " m", RUNNING_TIP)
+        self.running_spin.setClearValue(DEFAULT_RUNNING)
+        self.running_spin.setValue(saved.running_m)
+        grid.addWidget(self.running_check, 4, 0)
+        grid.addWidget(self.running_spin, 4, 1, 1, 2)
+        self.running_check.toggled.connect(self._sync)
         grid.addWidget(self.not_changed, 5, 0, 1, 4)
         grid.setColumnStretch(3, 1)
         self.dewow_check.toggled.connect(self._sync)
@@ -429,7 +451,9 @@ class TimeSlicesDialog(QDialog):
                             level=self.level_check.isChecked(),
                             gridding=self.gridding_combo.currentData(),
                             radius=self._radius(),
-                            measure=self.measure_combo.currentData())
+                            measure=self.measure_combo.currentData(),
+                            running=self.running_check.isChecked(),
+                            running_length=round(self.running_spin.value(), 1))
 
     def _radius(self) -> float | None:
         """The radius typed (m), None for automatic."""
@@ -449,7 +473,8 @@ class TimeSlicesDialog(QDialog):
             background=self.background_check.isChecked(), level=self.level_check.isChecked(),
             unticked=[p.id for p in self.profiles if p.id not in ticked],
             gridding=self.gridding_combo.currentData(), radius=self._radius(),
-            measure=self.measure_combo.currentData())
+            measure=self.measure_combo.currentData(), running=self.running_check.isChecked(),
+            running_m=round(self.running_spin.value(), 1))
 
     def problems(self) -> list[str]:
         out = [] if self.profile_ids() else [NO_PROFILE]
@@ -498,6 +523,7 @@ class TimeSlicesDialog(QDialog):
     def _sync(self, *_args) -> None:
         for w in (self.dewow_label, self.dewow_spin):
             w.setEnabled(self.dewow_check.isChecked())
+        self.running_spin.setEnabled(self.running_check.isChecked())
         weighted = self.gridding_combo.currentData() == "weighted"
         for w in (self.fill_label, self.fill_spin):
             w.setVisible(not weighted)

@@ -506,6 +506,29 @@ def test_the_value_per_trace_is_offered_kept_and_handed_on(world):
     assert "Each trace: the mean of the envelope in the window" in about
 
 
+def test_the_levelling_along_each_line_is_off_at_first_and_kept_when_ticked(world):
+    from groundwork_geophysics.ui import time_slice_layers as tl
+    from groundwork_geophysics.ui.time_slices_dialog import (RUNNING_TIP, SliceSettings,
+                                                             TimeSlicesDialog, read_settings)
+    store, provider, project, a, b = world
+    dialog = TimeSlicesDialog(store, provider, project)
+    assert not dialog.running_check.isChecked() and not dialog.running_spin.isEnabled()
+    assert dialog.running_spin.value() == 10.0 and not dialog.options().running
+    assert "weakened" in RUNNING_TIP and dialog.running_check.toolTip() == RUNNING_TIP
+    dialog.running_check.setChecked(True)
+    dialog.running_spin.setValue(6.5)
+    assert dialog.running_spin.isEnabled()
+    assert (dialog.options().running, dialog.options().running_length) == (True, 6.5)
+    dialog.accept()
+    dialog.deleteLater()
+    saved = read_settings(project)
+    assert (saved.running, saved.running_m) == (True, 6.5)
+    assert SliceSettings.from_json(saved.to_json()) == saved
+    old = SliceSettings.from_json('{"level": false}')
+    assert (old.running, old.running_m) == (False, 10.0)
+    assert "levelled along each line over 6.5 m" in tl.made_with(1, 2, dialog.options())
+
+
 def test_a_slice_layer_says_how_it_was_made(world, qgis_app):
     from groundwork_geophysics.section.time_slices import SliceOptions
     from groundwork_geophysics.ui import time_slice_layers as tl

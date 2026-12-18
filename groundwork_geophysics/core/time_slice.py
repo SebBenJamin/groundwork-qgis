@@ -9,6 +9,7 @@ regular grid at the traces' map positions. The traces themselves are never chang
 """
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -125,21 +126,88 @@ def levelled(values: np.ndarray, keys: np.ndarray) -> np.ndarray:
     target = float(np.median(values[ok]))
     _, inverse = np.unique(np.asarray(keys), return_inverse=True)
     inverse = inverse.reshape(-1)
-    groups = int(inverse.max()) + 1
-    # every group's median at once: its values sorted, the middle one or the mean of the
-    # middle two (as np.median takes it)
-    order = np.lexsort((values[ok], inverse[ok]))
-    ranked = values[ok][order]
-    count = np.bincount(inverse[ok], minlength=groups)
-    begin = np.concatenate([[0], np.cumsum(count)[:-1]])
-    upper = ranked[np.minimum(begin + count // 2, max(0, len(ranked) - 1))]
-    lower = ranked[np.minimum(begin + (count - 1) // 2, max(0, len(ranked) - 1))]
-    median = np.where(count % 2 == 1, upper, (lower + upper) / 2.0)
+    count, median = _group_medians(inverse[ok], values[ok], int(inverse.max()) + 1)
     use = (count >= _MIN_FOR_LEVEL) & (median > 0)
     with np.errstate(divide="ignore", invalid="ignore"):
         factor = target / median
     scaled = use[inverse]
     out[scaled] = values[scaled] * factor[inverse[scaled]]
+    return out
+
+
+def _group_medians(group: np.ndarray, values: np.ndarray, groups: int):
+    """(how many values, their median) of each group ``0 … groups - 1`` (``group`` one whole
+    number per value, ``values`` finite), all at once: the group's values sorted, the middle
+    one or the mean of the middle two, as ``np.median`` takes it. NaN for an empty group."""
+    order = np.lexsort((values, group))
+    ranked = values[order]
+    count = np.bincount(group, minlength=groups)
+    if not len(ranked):
+        return count, np.full(groups, np.nan)
+    begin = np.concatenate([[0], np.cumsum(count)[:-1]])
+    upper = ranked[np.minimum(begin + count // 2, len(ranked) - 1)]
+    lower = ranked[np.minimum(begin + (count - 1) // 2, len(ranked) - 1)]
+    median = np.where(count % 2 == 1, upper, (lower + upper) / 2.0)
+    return count, np.where(count > 0, median, np.nan)
+
+
+#: the running levelling works on steps of this share of its length along the line
+_RUNNING_STEPS = 20
+#: values of the running median worked on at once (memory)
+_RUNNING_BLOCK = 1 << 22
+
+
+def running_levelled(values: np.ndarray, line_keys: np.ndarray, group_keys: np.ndarray,
+                     along: np.ndarray, length: float) -> np.ndarray:
+    """``values`` with each line (``line_keys``) scaled, place by place, so that its running
+    median over ``length`` (along the line; ``along`` the distance of each value) equals the
+    running median of all lines of its group (``group_keys``: an array's channels of one
+    pass) at the same distance: a channel that is stronger or weaker in stretches comes to
+    the level of its neighbours there. What runs along a line for longer than ``length`` is
+    weakened with it. The medians are taken over steps of ``length / 20``; where a line has
+    no value within the length it is left as it is. NaN stays NaN."""
+    values = np.asarray(values, dtype=np.float64)
+    along = np.asarray(along, dtype=np.float64)
+    out = values.copy()
+    ok = np.isfinite(values) & np.isfinite(along)
+    if not ok.any() or not length > 0:
+        return out
+    width = float(length) / _RUNNING_STEPS
+    _, line = np.unique(np.asarray(line_keys), return_inverse=True)
+    _, group = np.unique(np.asarray(group_keys), return_inverse=True)
+    line, group = line.reshape(-1), group.reshape(-1)
+    step = np.zeros(len(values), np.int64)
+    step[ok] = np.floor(along[ok] / width).astype(np.int64)
+    groups, lines = int(group.max()) + 1, int(line.max()) + 1
+    big = np.iinfo(np.int64).max
+    first = np.full(groups, big)
+    np.minimum.at(first, group[ok], step[ok])
+    step = step - np.where(first == big, 0, first)[group]
+    steps = int(step[ok].max()) + 1
+    line_group = np.zeros(lines, np.int64)
+    line_group[line] = group
+    _, own = _group_medians(line[ok] * steps + step[ok], values[ok], lines * steps)
+    _, ref = _group_medians(group[ok] * steps + step[ok], values[ok], groups * steps)
+    own = _running_median(own.reshape(lines, steps), _RUNNING_STEPS // 2)
+    ref = _running_median(ref.reshape(groups, steps), _RUNNING_STEPS // 2)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        factor = ref[line_group[line[ok]], step[ok]] / own[line[ok], step[ok]]
+    out[ok] = values[ok] * np.where(np.isfinite(factor) & (factor > 0), factor, 1.0)
+    return out
+
+
+def _running_median(rows: np.ndarray, half: int) -> np.ndarray:
+    """The median of each value of ``rows`` (along each row) and ``half`` values on either
+    side, NaN left out (fewer at the ends); NaN where all of them are NaN."""
+    from numpy.lib.stride_tricks import sliding_window_view
+    padded = np.pad(rows, ((0, 0), (half, half)), constant_values=np.nan)
+    out = np.full(rows.shape, np.nan)
+    block = max(1, _RUNNING_BLOCK // max(1, rows.shape[1] * (2 * half + 1)))
+    for r0 in range(0, rows.shape[0], block):
+        view = sliding_window_view(padded[r0:r0 + block], 2 * half + 1, axis=1)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)     # all-NaN stretches
+            out[r0:r0 + block] = np.nanmedian(view, axis=2)
     return out
 
 

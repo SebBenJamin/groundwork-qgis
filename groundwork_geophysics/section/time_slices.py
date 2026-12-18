@@ -25,8 +25,8 @@ import numpy as np
 
 from ..core.dataset_types import is_radar_kind
 from ..core.time_slice import (ENVELOPE_MARGIN, SliceGrid, bin_grid, dominant_frequency,
-                               envelope, levelled, offered_radius, offset_xy, weighted_grid,
-                               window_samples, window_values)
+                               envelope, levelled, offered_radius, offset_xy, running_levelled,
+                               weighted_grid, window_samples, window_values)
 from ..core.trace_section import DisplayGain, display_columns, display_values
 from ..readers.errors import plain_error
 from .data import RadarRead, _antenna_mhz, _number_or_nan, _reserved, run_job
@@ -56,8 +56,10 @@ class SliceOptions:
     ``gridding``: "cells" each cell the mean of the traces in it (and ``fill``), "weighted"
     the weighted mean of the traces within ``radius`` metres (``core.time_slice
     .weighted_grid``; None: ``offered_radius`` of the traces at hand). ``measure``: what is
-    taken of each trace in the window (``core.time_slice.MEASURES``). The defaults give the
-    slices as they always were."""
+    taken of each trace in the window (``core.time_slice.MEASURES``). ``running``: after
+    the levelling, each radargram brought to its profile's level place by place, over
+    ``running_length`` metres along the line (``core.time_slice.running_levelled``). The
+    defaults give the slices as they always were."""
     cell: float = 0.05
     fill: int = 2
     dewow: bool = True
@@ -67,6 +69,8 @@ class SliceOptions:
     gridding: str = "cells"
     radius: float | None = None
     measure: str = "mean"
+    running: bool = False
+    running_length: float = 10.0
 
 
 @dataclass
@@ -318,8 +322,8 @@ class _LeftOut(Exception):
 
 
 def _line_values(line: SliceLine, windows, options: SliceOptions):
-    """(map position of each trace, one array of window values per window) of one
-    radargram. Raises ``_LeftOut`` with the reason, or what reading it raises."""
+    """(map position of each trace, one array of window values per window, the distance of
+    each trace along its profile) of one radargram. Raises ``_LeftOut`` with the reason, or what reading it raises."""
     read = line.read
     if read.job is None:
         raise _LeftOut(read.error or NO_LINE)
@@ -345,10 +349,10 @@ def _line_values(line: SliceLine, windows, options: SliceOptions):
     # the positions kept with the read: the file's headers are not read again
     own = read.positions(section.n_traces, result.positions) if read.positions is not None \
         else None
-    if own is not None:             # placed by coordinates: each trace where it was recorded
-        return own, per_window
     s = section.x if read.dmap is None else np.asarray(read.dmap(section.x), dtype=np.float64)
-    return offset_xy(line.chainage, s, line.offset), per_window
+    if own is not None:             # placed by coordinates: each trace where it was recorded
+        return own, per_window, s
+    return offset_xy(line.chainage, s, line.offset), per_window, s
 
 
 def _window_values(section, gain: DisplayGain, skip: int, first: float, time_zero: float,
@@ -385,7 +389,7 @@ def compute(lines: list[SliceLine], windows, options: SliceOptions,
     every radargram; ``cancelled`` is asked before each one."""
     windows = [(float(a), float(b)) for a, b in windows]
     out = SliceResult()
-    xy, values, dataset_key, profile_key = [], [[] for _ in windows], [], []
+    xy, values, dataset_key, profile_key, along = [], [[] for _ in windows], [], [], []
     profile_numbers: dict[str, int] = {}
     try:
         for i, line in enumerate(lines):
@@ -396,7 +400,8 @@ def compute(lines: list[SliceLine], windows, options: SliceOptions,
                 got = _line_values(line, windows, options)
             except Exception as exc:            # noqa: BLE001 - named, the rest is made
                 got = exc
-            _take(out, line, got, i, xy, values, dataset_key, profile_key, profile_numbers)
+            _take(out, line, got, i, xy, values, dataset_key, profile_key, profile_numbers,
+                  along)
             if progress is not None:
                 progress((i + 1) / len(lines))
     finally:
@@ -406,6 +411,7 @@ def compute(lines: list[SliceLine], windows, options: SliceOptions,
         return out
     xy = np.concatenate(xy)
     dataset_key, profile_key = np.concatenate(dataset_key), np.concatenate(profile_key)
+    along = np.concatenate(along)
     if options.gridding == "weighted":
         out.radius = options.radius if options.radius else offered_radius(xy, dataset_key)
     for per_line in values:
@@ -415,13 +421,15 @@ def compute(lines: list[SliceLine], windows, options: SliceOptions,
             continue
         if options.level:
             v = levelled(levelled(v, dataset_key), profile_key)
+        if options.running:
+            v = running_levelled(v, dataset_key, profile_key, along, options.running_length)
         out.grids.append(weighted_grid(xy, v, options.cell, out.radius) if out.radius
                          else bin_grid(xy, v, options.cell, options.fill))
     return out
 
 
 def _take(out: SliceResult, line: SliceLine, got, i: int, xy, values, dataset_key,
-          profile_key, profile_numbers) -> None:
+          profile_key, profile_numbers, along) -> None:
     """One radargram's values into the lists of ``compute`` (its order), or its reason into
     ``left_out``."""
     if isinstance(got, _LeftOut):
@@ -430,8 +438,9 @@ def _take(out: SliceResult, line: SliceLine, got, i: int, xy, values, dataset_ke
         path = line.read.job.path if line.read.job is not None else ""
         out.left_out.append((line.name, plain_error(got, path) if path else str(got)))
     else:
-        line_xy, per_window = got
+        line_xy, per_window, s = got
         xy.append(line_xy)
+        along.append(np.asarray(s, dtype=np.float64))
         for kept, new in zip(values, per_window):
             kept.append(new)
         dataset_key.append(np.full(len(line_xy), i))

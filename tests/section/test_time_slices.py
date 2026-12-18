@@ -253,7 +253,7 @@ def test_the_weighted_gridding_takes_its_radius_from_the_traces_or_as_typed(worl
     lines = sl.prepare(store, provider, [a.id, b.id])
     xy, keys = [], []
     for i, line in enumerate(lines):
-        got, _values = sl._line_values(line, WINDOW, plain)
+        got, _values, _along = sl._line_values(line, WINDOW, plain)
         xy.append(got)
         keys.append(np.full(len(got), i))
     xy, keys = np.concatenate(xy), np.concatenate(keys)
@@ -292,6 +292,30 @@ def test_each_measure_per_trace_does_what_it_says(world):
     options = sl.SliceOptions(cell=1.0, fill=0, measure="max")
     slices = sl.time_slices(store, provider, [a.id, b.id], WINDOW, options)
     assert slices.grids[0] is not None and np.isfinite(slices.grids[0].values).any()
+
+
+def test_the_levelling_along_each_line_runs_after_the_levelling_and_only_when_asked(world):
+    from groundwork_geophysics.core.time_slice import levelled, running_levelled
+    store, provider, a, b = world
+    plain = sl.SliceOptions(cell=0.5, fill=0, dewow=False, background=False)
+    lines = sl.prepare(store, provider, [a.id, b.id])
+    xy, v, keys, prof, along = [], [], [], [], []
+    for i, line in enumerate(lines):
+        got, values, s = sl._line_values(line, WINDOW, plain)
+        xy.append(got)
+        v.append(values[0])
+        keys.append(np.full(len(got), i))
+        prof.append(np.full(len(got), 0 if line.profile_id == a.id else 1))
+        along.append(s)
+    xy, v, keys, prof, along = map(np.concatenate, (xy, v, keys, prof, along))
+    want = running_levelled(levelled(levelled(v, keys), prof), keys, prof, along, 4.0)
+    from groundwork_geophysics.core.time_slice import bin_grid
+    got = sl.time_slices(store, provider, [a.id, b.id], WINDOW,
+                         replace(plain, running=True, running_length=4.0)).grids[0]
+    np.testing.assert_array_equal(got.values, bin_grid(xy, want, 0.5, 0).values)
+    off = sl.time_slices(store, provider, [a.id, b.id], WINDOW, plain).grids[0]
+    np.testing.assert_array_equal(
+        off.values, bin_grid(xy, levelled(levelled(v, keys), prof), 0.5, 0).values)
 
 
 def test_frequencies_kept_by_the_earlier_measurement_are_measured_again(world, monkeypatch):
