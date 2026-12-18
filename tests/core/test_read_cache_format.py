@@ -11,11 +11,12 @@ from groundwork_geophysics.readers.base import ReaderResult
 from tests.core.test_read_cache import _result
 
 #: READ_FORMAT -> the layout its files have: (array name, dtype kind, dimensions) of each
-#: array, and the keys of ``meta``, for a trace section (with numbers) and for a cell model
-#: (with coverage). Raise READ_FORMAT and add its layout here when the layout changes.
+#: array, and the keys of ``meta``, for a trace section (with numbers and positions) and for
+#: a cell model (with coverage). Raise READ_FORMAT and pin its layout here when it changes.
 PINNED = {
-    4: {
-        "traces": ([("amplitudes", "i", 2), ("meta", "U", 0), ("numbers", "i", 1), ("x", "f", 1)],
+    5: {
+        "traces": ([("amplitudes", "i", 2), ("meta", "U", 0), ("numbers", "i", 1),
+                    ("positions", "f", 2), ("x", "f", 1)],
                    ["domain", "first", "kind", "provenance", "quantity", "step", "unit",
                     "z_kind"]),
         "mesh": ([("cells", "i", 2), ("coverage", "f", 1), ("meta", "U", 0), ("values", "f", 1),
@@ -35,7 +36,8 @@ def _layout(path):
 def _traces():
     s = TraceSection(np.arange(6, dtype=np.int16).reshape(2, 3), np.array([0.0, 2.0]), 0.0,
                      1e-10, "time", numbers=np.array([7, 8]))
-    return ReaderResult(None, "depth", {"k": 1}, traces=s)
+    return ReaderResult(None, "depth", {"k": 1}, traces=s,
+                        positions=np.array([[1.0, 2.0], [3.0, 4.0]]))
 
 
 def test_the_stored_layout_is_the_one_pinned_to_the_read_format(tmp_path):

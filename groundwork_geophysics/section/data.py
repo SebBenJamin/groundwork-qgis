@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import threading
+import zipfile
 from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -39,7 +40,7 @@ from ..core.interpolators import Interpolation
 from ..core.layout import Electrodes, derived_electrodes, model_stations
 from ..core.model import Dataset, Profile, StationSet
 from ..core.placement import DistanceMap, FitReport
-from ..core.read_cache import READ_FORMAT, load_result, save_result
+from ..core.read_cache import READ_FORMAT, load_positions, load_result, save_result
 from ..core.section_mesh import SectionMesh
 from ..core.ties import Tie
 from ..core.trace_section import (BAD_RADAR_VELOCITY, BEYOND_RECORD, C_M_PER_NS,
@@ -147,13 +148,50 @@ def _own_placed(d: Dataset) -> bool:
     return (d.reader_options or {}).get("position") in ("table", "gps")
 
 
+def file_positions(options: dict, path: str, reader: str | None, n_traces: int):
+    """The positions of a radargram placed by coordinates (``position`` "table" or "gps") as
+    the coordinate file or the file's own GPS gives them, (n, 2) in their own CRS (any
+    thread); None when they cannot be read, and for a radargram placed otherwise."""
+    position = options.get("position")
+    try:
+        if position == "gps":
+            from ..readers.radar_info import module_of
+            return module_of(reader or "pulseekko").gps_positions(
+                radar_source(path, options))[0]
+        if position == "table":
+            from ..readers.segy import table_positions
+            table = Path(str(options.get("positions_file") or ""))
+            if not table.is_absolute():
+                table = Path(path).parent / table
+            return table_positions(table, options.get("positions_table") or {},
+                                   options.get("positions_columns") or {},
+                                   np.arange(1, n_traces + 1))
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def kept_positions(options: dict, path: str, reader: str | None, n_traces: int):
+    """``file_positions`` as a read keeps them (``ReaderResult.positions``): float (n, 2),
+    empty when they cannot be read."""
+    xy = file_positions(options, path, reader, n_traces)
+    if xy is None:
+        return np.empty((0, 2))
+    try:
+        return np.asarray(xy, dtype=np.float64).reshape(-1, 2)
+    except (TypeError, ValueError):
+        return np.empty((0, 2))
+
+
 def own_positions(options: dict, path: str, reader: str | None, store_crs: str):
-    """``positions(n_traces) -> (n, 2) or None`` for a radargram placed by coordinates
-    (``position`` "table" or "gps"): the map position of each of its traces, in the store's CRS,
-    as the coordinate file or the file's own GPS gives it; the function is made here (on the
-    main thread) and may be called from any. None for a radargram placed otherwise. It returns
-    None, not an error, when the positions cannot be read: the slice then uses the profile's
-    line and the sideways offset."""
+    """``positions(n_traces, kept=None) -> (n, 2) or None`` for a radargram placed by
+    coordinates (``position`` "table" or "gps"): the map position of each of its traces, in the
+    store's CRS, as the coordinate file or the file's own GPS gives it; the function is made
+    here (on the main thread) and may be called from any. ``kept``: the positions kept with
+    the radargram's read (``ReaderResult.positions``), used in place of reading them again
+    (empty: they could not be read). None for a radargram placed otherwise. It returns None,
+    not an error, when the positions cannot be read: the slice then uses the profile's line
+    and the sideways offset."""
     position = options.get("position")
     if position not in ("table", "gps"):
         return None
@@ -167,23 +205,12 @@ def own_positions(options: dict, path: str, reader: str | None, store_crs: str):
         transform = QgsCoordinateTransform(source, QgsCoordinateReferenceSystem(store_crs),
                                            QgsProject.instance())
 
-    def positions(n_traces: int):
-        try:
-            if position == "gps":
-                from ..readers.radar_info import module_of
-                xy = module_of(reader or "pulseekko").gps_positions(
-                    radar_source(path, options))[0]
-            else:
-                from ..readers.segy import table_positions
-                table = Path(str(options.get("positions_file") or ""))
-                if not table.is_absolute():
-                    table = Path(path).parent / table
-                xy = table_positions(table, options.get("positions_table") or {},
-                                     options.get("positions_columns") or {},
-                                     np.arange(1, n_traces + 1))
-        except (OSError, ValueError, AttributeError):
-            return None
-        if len(xy) != n_traces:
+    def positions(n_traces: int, kept=None):
+        if kept is not None:
+            xy = kept if len(kept) else None
+        else:
+            xy = file_positions(options, path, reader, n_traces)
+        if xy is None or len(xy) != n_traces:
             return None
         if transform is not None:
             from qgis.core import QgsPointXY
@@ -977,6 +1004,13 @@ def _first_top(datasets: list[Dataset], placed: dict, z_kind: str
     return None
 
 
+#: the format of the pick ways kept in the cache folder (``track_ways.npz``, see
+#: ``SectionDataProvider._pick_way``); a file of another format is not used. It MUST be raised
+#: whenever what that file holds changes or a channel's way is found differently
+#: (``core.channel_place.ChannelTrack``, ``own_positions``)
+TRACKS_FORMAT = 1
+
+
 def cache_folder(store) -> Path:
     """Where the models read for ``store`` are remembered: ``<store stem>_cache`` beside it."""
     path = Path(store.path)
@@ -1028,6 +1062,9 @@ class ReadJob:
     #: the profile of the dataset ("" when not known): the reads of the profile open in the
     #: section are never let go (``READS_BUDGET``)
     profile_id: str = ""
+    #: the dataset's reader options when the radargram is placed by positions of its own:
+    #: those are read along with the traces and kept with the read (``ReaderResult.positions``)
+    own: dict | None = None
 
 
 #: the reads kept in memory beyond those of the profile open in the section take together no
@@ -1077,9 +1114,20 @@ def run_job(job: ReadJob) -> readers.ReaderResult:
     result = load_result(job.cache_file)
     if result is None:
         result = readers.read(job.path, reader=job.reader, **job.options)
+        _keep_positions(job, result)
         if save_result(job.cache_file, result):
             _forget_others(job.cache_file, job.dataset_id)
+    elif result.positions is None:
+        _keep_positions(job, result)
     return result
+
+
+def _keep_positions(job: ReadJob, result) -> None:
+    """For a radargram placed by positions of its own: its positions with the read (the file
+    headers were just read: they cost little now and nothing later)."""
+    if job.own is not None and result.traces is not None:
+        result.positions = kept_positions(job.own, job.path, job.reader,
+                                          result.traces.n_traces)
 
 
 class SectionDataProvider:
@@ -1130,6 +1178,10 @@ class SectionDataProvider:
         #: so that a click on the map need not read every file (``channel_at``)
         self._extents: dict[str, tuple] | None = None
         self._extents_new = False
+        #: dataset id -> (key text, (s, xy), box): the pick ways (``_pick_way``) kept in the
+        #: cache folder, so that a click on the map in the next session reads no file
+        self._ways: dict[str, tuple] | None = None
+        self._ways_new = False
         self._stepped: set[str] = set()         # profiles whose channel changed since it
         self.on_change: list[Callable[[], None]] = []
         #: called after the user changed a style (to keep the styles in the project)
@@ -1684,8 +1736,9 @@ class SectionDataProvider:
                 kept = self._tracks.get(d.id)
                 if kept is not None and kept[0] == job.key:
                     return kept[1]
-                section = self._read(d, profile).traces
-                xy = None if section is None else own(section.n_traces)
+                result = self._read(d, profile)
+                section = result.traces
+                xy = None if section is None else own(section.n_traces, result.positions)
                 if xy is not None:
                     track = ChannelTrack(section.x, xy)
                     self._tracks[d.id] = (job.key, track)
@@ -1778,10 +1831,79 @@ class SectionDataProvider:
             return kept[1]
         return None
 
-    def _own_xy(self, d: Dataset):
+    def _ways_file(self) -> Path:
+        return cache_folder(self.store) / "track_ways.npz"
+
+    def _known_ways(self) -> dict:
+        """dataset id -> (way key text, kept places (s, xy), box) of the pick ways kept in
+        the cache folder (``_pick_way``); read once per session."""
+        if self._ways is None:
+            self._ways = {}
+            try:
+                with np.load(self._ways_file(), allow_pickle=False) as f:
+                    if int(f["format"]) != TRACKS_FORMAT:
+                        return self._ways
+                    starts, s, xy = f["starts"], f["s"], f["xy"]
+                    for i, (dataset_id, key) in enumerate(zip(f["ids"], f["keys"])):
+                        a, b = int(starts[i]), int(starts[i + 1])
+                        self._ways[str(dataset_id)] = (str(key), (s[a:b], xy[a:b]),
+                                                       tuple(map(float, f["boxes"][i])))
+            except (OSError, ValueError, KeyError, TypeError, IndexError, EOFError,
+                    zipfile.BadZipFile):
+                self._ways = {}                 # none kept, or not readable: found again
+        return self._ways
+
+    def _keep_way(self, d: Dataset, key: str, way: ChannelTrack, box: tuple | None) -> None:
+        """Remember ``d``'s pick way for the next session (``_save_ways``)."""
+        if box is None:
+            return
+        self._known_ways()[d.id] = (key, (way.knots, way.xy), box)
+        self._ways_new = True
+
+    def _save_ways(self) -> None:
+        """Write the pick ways learnt since the last time into the cache folder (whole or
+        not at all; a folder that cannot be written: they are found again next session)."""
+        if not self._ways_new or self._ways is None:
+            return
+        self._ways_new = False
+        ids = list(self._ways)
+        if not ids:
+            return
+        parts = [self._ways[k][1] for k in ids]
+        starts = np.r_[0, np.cumsum([len(s) for s, _xy in parts])].astype(np.int64)
+        try:
+            target = self._ways_file()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            part = target.with_name(target.name + ".part")
+            with open(part, "wb") as f:
+                np.savez(f, format=np.int64(TRACKS_FORMAT), ids=np.array(ids),
+                         keys=np.array([self._ways[k][0] for k in ids]), starts=starts,
+                         s=np.concatenate([s for s, _xy in parts]),
+                         xy=np.concatenate([xy for _s, xy in parts]).reshape(-1, 2),
+                         boxes=np.array([self._ways[k][2] for k in ids], dtype=float))
+            part.replace(target)
+        except (OSError, ValueError):
+            pass
+
+    def _kept_positions(self, d: Dataset, profile: Profile | None):
+        """The positions kept with ``d``'s current read (``ReaderResult.positions``: the one
+        held in memory, else the remembered one in the cache folder; its samples are not
+        read); None when there is none."""
+        if profile is None:
+            profile = self._profile(d.profile_id)
+        if profile is None:
+            return None
+        job = self._job(d, profile)
+        hit = self._cache.get(d.id)
+        if hit is not None and hit[0] == job.key and hit[1].positions is not None:
+            return hit[1].positions
+        return load_positions(job.cache_file)
+
+    def _own_xy(self, d: Dataset, profile: Profile | None = None):
         """The map positions of ``d``'s traces (the store's CRS) when the radargram is placed
-        by positions of its own and they can be read; else None. No samples are read when
-        the dataset says how many traces it has."""
+        by positions of its own and they can be read; else None. They are taken from its
+        read when it was read before (``_kept_positions``); no samples are read when the
+        dataset says how many traces it has."""
         if not _own_placed(d):
             return None
         try:
@@ -1790,11 +1912,15 @@ class SectionDataProvider:
             if own is None:
                 return None
             n = int((d.provenance or {}).get("n_traces") or 0)
-            xy = own(n) if n > 0 else None
+            xy = None
+            if n > 0:
+                kept = self._kept_positions(d, profile)
+                xy = own(n, kept) if kept is not None and len(kept) in (0, n) else own(n)
             if xy is None:                      # the count is not kept, or another one now
-                profile = self._profile(d.profile_id)
-                section = None if profile is None else self._read(d, profile).traces
-                xy = None if section is None else own(section.n_traces)
+                profile = profile if profile is not None else self._profile(d.profile_id)
+                result = None if profile is None else self._read(d, profile)
+                section = None if result is None else result.traces
+                xy = None if section is None else own(section.n_traces, result.positions)
             return xy
         except Exception:                       # noqa: BLE001 - the file is gone or unreadable
             return None
@@ -1859,20 +1985,39 @@ class SectionDataProvider:
         else, as ``_channel_place``, the line moved sideways by its distance beside it."""
         if _own_placed(d):
             try:
-                key = (self._extent_key(d),
-                       _companion_mtime(self.source_path(d), d.reader_options or {}))
+                path = self.source_path(d)
+                key = (self._extent_key(d), _companion_mtime(path, d.reader_options or {}))
+                st = os.stat(path)
+                # kept from one session to the next: also by the file as it is now and the
+                # CRS the way is in
+                stored_key = repr((key, st.st_size, st.st_mtime, self.store.crs_authid))
             except OSError:
-                key = None
+                key = stored_key = None
             kept = self._pick_ways.get(d.id)
+            stored = way = None
             if key is not None and kept is not None and kept[0] == key:
                 way = kept[1]
-            else:
-                way, xy = None, self._own_xy(d)
+            elif key is not None:
+                stored = self._known_ways().get(d.id)
+                if stored is not None and stored[0] == stored_key:
+                    try:
+                        way = ChannelTrack.of_kept(*stored[1])    # as found before
+                    except ValueError:
+                        stored = None
+                else:
+                    stored = None
+            if stored is not None:
+                if self._track_extent(d) is None:
+                    self._known_extents()[d.id] = (self._extent_key(d), stored[2])
+                    self._extents_new = True
+                self._pick_ways[d.id] = (key, way)
+            elif way is None and (kept is None or kept[0] != key):
+                way, box, xy = None, None, self._own_xy(d, profile)
                 if xy is not None:
                     xy = np.asarray(xy, dtype=float).reshape(-1, 2)
                     xy = xy[np.isfinite(xy).all(axis=1)]
                     if len(xy):
-                        self._keep_extent(d, xy)
+                        box = self._keep_extent(d, xy)
                     if len(xy) > 1:
                         along = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
                         try:
@@ -1881,6 +2026,8 @@ class SectionDataProvider:
                             way = None
                 if key is not None:
                     self._pick_ways[d.id] = (key, way)
+                    if way is not None:
+                        self._keep_way(d, stored_key, way, box)
             if way is not None:
                 return way
         return ChannelLine(profile.chainage, lateral_offset(d.reader_options))
@@ -1933,6 +2080,7 @@ class SectionDataProvider:
                 if any(box is not None and inside(box) for box in found):
                     ask(profile, datasets)
         self._save_extents()
+        self._save_ways()
         self._keep_array_places()
         return best
 
@@ -3036,7 +3184,8 @@ class SectionDataProvider:
                                                           self.store.crs_authid)
         return ReadJob(d.id, d.name or d.id, "" if profile is None else (profile.name or ""),
                        path, d.reader or None, options, key,
-                       _cache_file(self.store, d.id, key), d.profile_id or "")
+                       _cache_file(self.store, d.id, key), d.profile_id or "",
+                       dict(d.reader_options) if _own_placed(d) else None)
 
     def radar_reads(self, profile_id: str) -> tuple[Profile | None, list["RadarRead"]]:
         """The profile and what reading each of its radargrams needs (``RadarRead``), worked

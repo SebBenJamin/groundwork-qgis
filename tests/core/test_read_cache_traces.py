@@ -31,3 +31,15 @@ def test_a_trace_result_without_numbers_keeps_quantity_and_unit(tmp_path):
 def test_a_result_needs_exactly_one_of_mesh_and_traces():
     with pytest.raises(ValueError):
         ReaderResult(None, "depth")
+
+
+def test_the_positions_read_with_the_traces_come_back_alone_or_with_them(tmp_path):
+    from groundwork_geophysics.core.read_cache import load_positions
+    s = TraceSection(np.ones((2, 3), np.float32), np.array([0.0, 2.0]), 0.0, 1e-10, "time")
+    xy = np.array([[500000.12, 5900000.34], [500000.19, 5900000.35]])
+    assert save_result(tmp_path / "r.npz", ReaderResult(None, "depth", traces=s, positions=xy))
+    np.testing.assert_array_equal(load_result(tmp_path / "r.npz").positions, xy)
+    np.testing.assert_array_equal(load_positions(tmp_path / "r.npz"), xy)
+    assert save_result(tmp_path / "q.npz", ReaderResult(None, "depth", traces=s))
+    assert load_result(tmp_path / "q.npz").positions is None
+    assert load_positions(tmp_path / "q.npz") is None and load_positions(tmp_path / "x.npz") is None
