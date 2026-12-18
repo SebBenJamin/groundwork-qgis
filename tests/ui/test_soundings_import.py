@@ -169,9 +169,7 @@ def test_points_of_one_name_are_told_apart_by_their_coordinates(project_store, t
     dlg.layer_combo.setLayer(layer)
     dlg.name_combo.setField("site")
     assert dlg.match_status(0) == AMBIGUOUS
-    combo = dlg.match_table.cellWidget(0, 1)
-    assert [combo.itemText(i) for i in range(1, combo.count())] == [
-        "SEV 4 – 640185 / 5650035", "SEV 4 – 640190 / 5650040"]
+    assert dlg.point_choices()[1:] == ["SEV 4 – 640185 / 5650035", "SEV 4 – 640190 / 5650040"]
     assert point_text("A", None) == "A – no position"
 
 
@@ -1194,5 +1192,53 @@ def test_tab_follows_the_screen_with_a_point_to_choose(project_store, tmp_path, 
     dlg.layer_combo.setLayer(layer)
     dlg.name_combo.setField("site")
     chain = reading_order(dlg)
-    assert dlg.match_table.cellWidget(0, 1) in chain
+    assert dlg.match_table in chain               # its Point cells open a combo in place
+    dlg.close()
+
+
+def test_a_large_match_table_fills_at_once_and_a_point_is_chosen_in_place(project_store,
+                                                                         tmp_path, make_dialog):
+    """A thousand soundings against a thousand points: one row each (no combo of every point
+    per row), every row offered every point, and a click on a Point cell opens a combo there
+    whose choice counts at once."""
+    import time
+
+    from qgis.PyQt.QtCore import Qt
+    from qgis.PyQt.QtTest import QTest
+    from qgis.PyQt.QtWidgets import QComboBox
+
+    from groundwork_geophysics.ui.soundings_import_dialog import UNMATCHED
+    st, prj = project_store
+    n = 1000
+    names = [f"S{i}" for i in range(n)]
+    path = workbench_xyz(tmp_path / "many.xyz", n_soundings=n, n_layers=2, header="spia",
+                         names=names)
+    layer = _points(prj, [(name, 1000.0 + i, 2000.0, 50.0) for i, name in enumerate(names)])
+    dlg = make_dialog(prj, st, [path])
+    dlg.from_layer.setChecked(True)
+    t0 = time.perf_counter()
+    dlg.layer_combo.setLayer(layer)
+    dlg.name_combo.setField("site")
+    assert time.perf_counter() - t0 < 10           # N combos of N points took minutes here
+    table = dlg.match_table
+    assert table.rowCount() == n and table.cellWidget(0, 1) is None
+    assert len(dlg.point_choices()) == n + 1 and dlg.point_choices()[0] == "Choose a point…"
+    assert table.item(5, 1).text() == "S5" and dlg.match_status(5) == "Matched"
+    assert sum(fid is not None for fid in dlg.plan().matches.values()) == n
+
+    dlg.show()
+    index = table.model().index(5, 1)
+    table.scrollTo(index)
+    QTest.mousePress(table.viewport(), Qt.MouseButton.LeftButton, pos=table.visualRect(index)
+                     .center())
+    combo = table.viewport().findChild(QComboBox)
+    assert combo is not None and combo.count() == n + 1 and combo.currentText() == "S5"
+    combo.hidePopup()
+    combo.setCurrentIndex(0)                       # "Choose a point…"
+    assert dlg.match_status(5) == UNMATCHED and dlg.plan().matches["S5"] is None
+    combo.setCurrentIndex(combo.findText("S7"))
+    assert dlg.match_status(5) == "Matched" and table.item(5, 1).text() == "S7"
+    assert dlg.plan().matches["S5"] == dlg.plan().matches["S7"]
+    dlg.set_match(5, None)
+    assert table.item(5, 1).text() == "Choose a point…" and dlg.match_status(5) == UNMATCHED
     dlg.close()
