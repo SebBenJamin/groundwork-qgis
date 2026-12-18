@@ -1308,10 +1308,11 @@ class WorkbenchPlugin:
         from .ui.ties_panel import TiesPanel
         if self.provider is None or self.dock is None:
             return
-        if self.ties_panel is None:
+        if self.ties_panel is None:                 # filled once as it is made
             self.ties_panel = TiesPanel(self.provider, self.dock, self.iface.mainWindow())
             self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.ties_panel)
-        self.ties_panel.refresh()
+        else:
+            self.ties_panel.refresh()
         self.ties_panel.show()
         self.ties_panel.raise_()
 

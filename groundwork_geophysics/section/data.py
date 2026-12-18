@@ -3719,7 +3719,8 @@ class SectionDataProvider:
             return self._assemble(pid, settle=False)[0]
         # a profile without heights is not compared: its z means nothing next to another's
         ties = [] if self.is_local(profile_id) else [
-            t for t in build_ties(profile_id, self.store.profiles(), self.near_miss, layers_of)
+            t for t in build_ties(profile_id, self.store.profile_lines(), self.near_miss,
+                              layers_of)
             if not self.is_local(t.other_id)]
         if waiting:                             # partial: asked again once those are read
             self.on_unread_ties(waiting)

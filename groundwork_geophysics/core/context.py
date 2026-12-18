@@ -405,6 +405,39 @@ def tie_hits(a_xy, b_xy, near_miss: float) -> list[TieHit]:
     return sorted(out, key=lambda h: h.s)
 
 
+def line_boxes(xys) -> np.ndarray:
+    """(n, 4) bounding boxes (x min, y min, x max, y max) of the polylines ``xys``; a row of
+    nan for a line without a finite point."""
+    out = np.full((len(xys), 4), np.nan)
+    arrays = [np.asarray(xy, float).reshape(-1, 2) for xy in xys]
+    sizes = np.array([len(a) for a in arrays], dtype=int)
+    filled = np.flatnonzero(sizes)
+    if not len(filled):
+        return out
+    pts = np.concatenate([arrays[k] for k in filled])
+    pts[~np.isfinite(pts).all(axis=1)] = np.nan     # a point is used whole or not at all
+    starts = np.concatenate([[0], np.cumsum(sizes[filled])[:-1]])
+    with np.errstate(invalid="ignore"):             # fmin/fmax pass over nan
+        out[filled, 0:2] = np.fmin.reduceat(pts, starts, axis=0)
+        out[filled, 2:4] = np.fmax.reduceat(pts, starts, axis=0)
+    return out
+
+
+def may_tie(boxes: np.ndarray, box, near_miss: float) -> np.ndarray:
+    """Per row of ``boxes`` (``line_boxes``): False only where that line cannot tie the line
+    of ``box`` (``tie_hits`` finds nothing): their boxes, grown by ``near_miss`` and a metre
+    more, do not meet. A cheap test before the exact one; a box of nan always may."""
+    boxes = np.asarray(boxes, float).reshape(-1, 4)
+    box = np.asarray(box, float)
+    grow = float(near_miss) + 1.0 if np.isfinite(near_miss) and near_miss >= 0 else np.inf
+    if not np.isfinite(grow) or not np.isfinite(box).all():
+        return np.ones(len(boxes), dtype=bool)
+    with np.errstate(invalid="ignore"):
+        apart = ((boxes[:, 0] > box[2] + grow) | (boxes[:, 2] < box[0] - grow)
+                 | (boxes[:, 1] > box[3] + grow) | (boxes[:, 3] < box[1] - grow))
+    return ~apart
+
+
 def profile_ties(a_xy, b_xy, near_miss: float) -> list[tuple[float, float, float]]:
     """Ties between two profiles as (s_a, s_b, distance) (``tie_hits`` without the
     stretches)."""
