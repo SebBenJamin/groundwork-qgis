@@ -92,48 +92,73 @@ def _srs(crs_authid: str):
     return srs
 
 
-def _write_points(lyr, soundings, ids, xy, elevations, method):
+def _index(defn, name: str) -> int:
+    i = defn.GetFieldIndex(name)
+    if i < 0:
+        raise OSError(f"the table has no field {name}")
+    return i
+
+
+def _write_points(lyr, soundings, ids, xy, elevations, method, progress=None):
+    """The point rows. Fields are set by their index, looked up once (by name it was a walk
+    over the fields for every value)."""
     defn = lyr.GetLayerDefn()
-    for s, uid, (x, y), elevation in zip(soundings, ids, xy, elevations):
+    texts = [_index(defn, n) for n in ("id", "name", "method", "line", "source",
+                                       "name_in_file")]
+    reals = [_index(defn, n) for n in ("elevation", "doi", "doi_conservative", "residual")]
+    for k, (s, uid, (x, y), elevation) in enumerate(zip(soundings, ids, xy, elevations)):
         f = ogr.Feature(defn)
-        for name, value in (("id", uid), ("name", s.name), ("method", method),
-                            ("line", s.line), ("source", s.source),
-                            ("name_in_file", getattr(s, "name_in_file", ""))):
-            f[name] = value or ""
-        for name, value in (("elevation", elevation), ("doi", s.doi),
-                            ("doi_conservative", s.doi_conservative), ("residual", s.residual)):
+        for i, value in zip(texts, (uid, s.name, method, s.line, s.source,
+                                    getattr(s, "name_in_file", ""))):
+            value = value or ""
+            if type(value) is str:
+                f.SetFieldString(i, value)
+            else:                               # as OGR converts it by name
+                f[i] = value
+        for i, value in zip(reals, (elevation, s.doi, s.doi_conservative, s.residual)):
             value = _number(value)
             if value is not None:
-                f[name] = value
+                f.SetField(i, value)
         point = ogr.Geometry(ogr.wkbPoint)
         point.AddPoint_2D(float(x), float(y))
         f.SetGeometry(point)
         if lyr.CreateFeature(f) != 0:
             raise OSError(f"cannot write the sounding {uid}")
+        if progress is not None and k % 200 == 0:
+            progress(k)
 
 
-def _write_layers(lyr, soundings, ids):
+def _write_layers(lyr, soundings, ids, progress=None):
     defn = lyr.GetLayerDefn()
-    for s, uid in zip(soundings, ids):
+    i_id, i_top, i_bottom, i_value = (_index(defn, n)
+                                      for n in ("id", "top", "bottom", "resistivity"))
+    for k, (s, uid) in enumerate(zip(soundings, ids)):
         for top, bottom, value in zip(s.tops, s.bottoms, s.values):
             f = ogr.Feature(defn)
-            f["id"] = uid
-            f["top"] = float(top)
+            if type(uid) is str:
+                f.SetFieldString(i_id, uid)
+            else:
+                f[i_id] = uid
+            f.SetField(i_top, float(top))
             if _number(bottom) is not None:
-                f["bottom"] = float(bottom)
-            f["resistivity"] = float(value)
+                f.SetField(i_bottom, float(bottom))
+            f.SetField(i_value, float(value))
             if lyr.CreateFeature(f) != 0:
                 raise OSError(f"cannot write the layers of the sounding {uid}")
+        if progress is not None and k % 200 == 0:
+            progress(k)
 
 
 def write_soundings(gpkg: Path, soundings: list, xy: list[tuple[float, float]],
                     elevations: list[float | None], method: str, crs_authid: str,
-                    append_to: tuple[str, str] | None = None) -> tuple[str, str, list[str]]:
+                    append_to: tuple[str, str] | None = None, progress=None
+                    ) -> tuple[str, str, list[str]]:
     """Write ``soundings`` at ``xy`` (in ``crs_authid``) with their ``elevations`` into
     ``gpkg`` (created when missing): as new tables, or added to the point and layer tables
     ``append_to``. Ids are the names made unique across the table's rows and the new ones.
-    One transaction: when anything fails, nothing is written. The point table, the layer
-    table and the ids written."""
+    One transaction: when anything fails, nothing is written. ``progress(fraction)`` is told
+    how far the writing is; when it raises (the user stops), nothing is written either. The
+    point table, the layer table and the ids written."""
     if not len(soundings) == len(xy) == len(elevations):
         raise ValueError("one position and one height are needed per sounding")
     gpkg = Path(gpkg)
@@ -144,13 +169,16 @@ def write_soundings(gpkg: Path, soundings: list, xy: list[tuple[float, float]],
     if ds is None:
         raise OSError(f"cannot write {gpkg}")
     try:
-        return _write(ds, gpkg, soundings, xy, elevations, method, crs_authid, srs, append_to)
+        return _write(ds, gpkg, soundings, xy, elevations, method, crs_authid, srs, append_to,
+                      progress)
     except BaseException:
         # closing after a rolled-back CreateLayer makes GDAL try to add triggers to a table
         # that is no longer there: harmless, but it must not reach the log as an error
         gdal.PushErrorHandler("CPLQuietErrorHandler")
         try:
-            ds = None
+            # nor as an exception from closing (the import's own error is the one raised)
+            with gdal.ExceptionMgr(useExceptions=False), ogr.ExceptionMgr(useExceptions=False):
+                ds = None
         finally:
             gdal.PopErrorHandler()
         if created:                                     # leave no empty file behind
@@ -160,7 +188,8 @@ def write_soundings(gpkg: Path, soundings: list, xy: list[tuple[float, float]],
         ds = None
 
 
-def _write(ds, gpkg, soundings, xy, elevations, method, crs_authid, srs, append_to):
+def _write(ds, gpkg, soundings, xy, elevations, method, crs_authid, srs, append_to,
+           progress=None):
     p_lyr = l_lyr = None
     try:
         if append_to is not None:
@@ -193,8 +222,13 @@ def _write(ds, gpkg, soundings, xy, elevations, method, crs_authid, srs, append_
             elif p_lyr.GetLayerDefn().GetFieldIndex(_NAME_IN_FILE[0]) < 0:
                 if p_lyr.CreateField(ogr.FieldDefn(*_NAME_IN_FILE)) != 0:   # an older table
                     raise OSError(f"cannot write {gpkg}")
-            _write_points(p_lyr, soundings, ids, xy, elevations, method)
-            _write_layers(l_lyr, soundings, ids)
+            n = max(1, len(soundings))
+            told = None if progress is None else (
+                lambda k, share, start: progress(start + share * k / n))
+            _write_points(p_lyr, soundings, ids, xy, elevations, method,
+                          None if told is None else lambda k: told(k, 0.2, 0.0))
+            _write_layers(l_lyr, soundings, ids,
+                          None if told is None else lambda k: told(k, 0.8, 0.2))
         except BaseException:
             ds.RollbackTransaction()
             raise

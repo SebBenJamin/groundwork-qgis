@@ -45,6 +45,10 @@ class WrittenError(ValueError):
     retry would write them twice."""
 
 
+class ImportCancelled(Exception):
+    """The user stopped the import before the soundings were written: nothing was."""
+
+
 @dataclass
 class ImportPlan:
     """What the import dialog's user chose."""
@@ -821,7 +825,7 @@ def _gdal_errors():
         yield
 
 
-def _write(store, kept, xy, heights, method, crs, tables):
+def _write(store, kept, xy, heights, method, crs, tables, progress=None):
     from osgeo import osr
 
     from ..store.soundings_table import write_soundings
@@ -835,7 +839,7 @@ def _write(store, kept, xy, heights, method, crs, tables):
                              "with an EPSG code.") from None
         try:
             return write_soundings(Path(store.path), kept, xy, heights, method, text,
-                                   append_to=tables)
+                                   append_to=tables, progress=progress)
         except (ValueError, RuntimeError) as exc:
             if tables is not None and "coordinate reference system" in str(exc):
                 raise ValueError("The soundings could not be added: the entry's soundings "
@@ -847,14 +851,21 @@ def _write(store, kept, xy, heights, method, crs, tables):
             raise ValueError(f"The soundings could not be saved: {exc}") from None
 
 
-def run_import(plan: ImportPlan, store, project, settings: ContextSettings) -> ImportResult:
+def run_import(plan: ImportPlan, store, project, settings: ContextSettings,
+               progress=None) -> ImportResult:
     """Import as ``plan`` says into ``store`` and ``project``; ``settings.soundings`` gets
     the new entry (or keeps the one added to). Raises ValueError with a plain message when
     nothing can be imported. A sounding that equals one of the same import or one already in
     an entry is left out; when none is left, nothing is made (the result has no setting).
     Once the soundings are written, the entry is made whatever follows: a style or profile
-    that fails is said in the message (a retry would write the soundings twice)."""
+    that fails is said in the message (a retry would write the soundings twice).
+    ``progress(percent, can_stop)`` is told how far the import is; while ``can_stop`` it may
+    raise ``ImportCancelled`` (nothing is written then), afterwards the import goes on to
+    its end."""
+    step = progress or (lambda _percent, _can_stop: None)
+    step(0, True)
     got = read_all(plan.files, plan.reader, plan.reader_options)
+    step(10, True)
     kept, xy, heights, left, source = _placed(plan, got.soundings, project, got.crs)
     left_out = list(got.skipped) + left
     if not kept:
@@ -887,12 +898,14 @@ def run_import(plan: ImportPlan, store, project, settings: ContextSettings) -> I
     if not kept:
         message = import_message(0, 0, left_out, refused) + " No set, layer or profile was made."
         return ImportResult(None, None, 0, left_out, [], message)
+    step(15, True)
     point_table, layer_table, ids = _write(store, kept, moved, heights, plan.method, target,
-                                           tables)
+                                           tables, lambda done: step(15 + 55 * done, True))
+    step(70, False)
     try:
         return _after_write(plan, store, project, settings, got, kept, moved, heights,
                             target, store_crs, entry, (point_table, layer_table), ids,
-                            left_out, refused)
+                            left_out, refused, step)
     except WrittenError:
         raise
     except (ValueError, OSError, RuntimeError) as exc:    # written: a retry writes twice
@@ -902,7 +915,8 @@ def run_import(plan: ImportPlan, store, project, settings: ContextSettings) -> I
 
 
 def _after_write(plan, store, project, settings, got, kept, moved, heights, target,
-                 store_crs, entry, tables, ids, left_out, refused) -> ImportResult:
+                 store_crs, entry, tables, ids, left_out, refused,
+                 step=lambda _percent, _can_stop: None) -> ImportResult:
     """Everything ``run_import`` does once the soundings are written: the layers and the
     entry, the style, the profiles, the message."""
     point_table, layer_table = tables
@@ -936,16 +950,18 @@ def _after_write(plan, store, project, settings, got, kept, moved, heights, targ
             except Exception as exc:                # noqa: BLE001 - the soundings are kept
                 problems.append(f"The style of the layers was not renewed ({exc}).")
     on_store = _moved(moved, target, store_crs, project)
+    step(80, False)
     made = []
     if plan.profiles_per_line:
         made, failed = _make_profiles(store, project, kept, on_store, heights, plan.method,
-                                      entry.distance)
+                                      entry.distance, lambda done: step(80 + 15 * done, False))
         if failed:
             problems.append(failed)
         single = lines_without_profile(kept, on_store)
         if single:
             problems.append(f"{_plural(single, 'line')} with a single sounding got no "
                             "profile.")
+    step(95, False)
     lines = len({(s.line or "").strip() for s in kept} - {""})
     message = import_message(len(ids), lines, left_out, refused, len(made), got.notes)
     offsets = profile_reach(store, on_store)
@@ -963,9 +979,11 @@ def _full_stop(text: str) -> str:
     return text if text.rstrip().endswith((".", "!", "?")) else text.rstrip() + "."
 
 
-def _make_profiles(store, project, soundings, xy, heights, method, distance
+def _make_profiles(store, project, soundings, xy, heights, method, distance, progress=None
                    ) -> tuple[list[str], str]:
-    """(names of the profiles made, what failed or "")."""
+    """(names of the profiles made, what failed or ""). All are saved in one transaction;
+    should that fail, they are saved one by one, so that those before the one that fails
+    are kept and it is said which failed. ``progress(fraction)`` is told how far it is."""
     from .project_actions import refresh_layers
     taken = {p.name.casefold() for p in store.profiles()}
     names, failed = [], ""
@@ -973,6 +991,21 @@ def _make_profiles(store, project, soundings, xy, heights, method, distance
         pairs = profiles_for_lines(soundings, xy, heights, method, store.crs_authid, distance)
     except (ValueError, OSError, RuntimeError) as exc:
         return [], _full_stop(f"No profile was made for the lines: {exc}")
+    named = []
+    for profile, sset in pairs:
+        name = _free_name(profile.name, taken)
+        named.append((replace(profile, name=name), replace(sset, name=name), None))
+    try:
+        store.save_imports(named, None if progress is None or not named
+                           else lambda k: progress(k / len(named)))
+    except (ValueError, OSError, RuntimeError):
+        pass                                    # one by one: as far as it goes
+    else:
+        names = [profile.name for profile, _s, _d in named]
+        if names:
+            refresh_layers(store, project)
+        return names, failed
+    taken = {p.name.casefold() for p in store.profiles()}
     for profile, sset in pairs:
         name = _free_name(profile.name, taken)
         try:

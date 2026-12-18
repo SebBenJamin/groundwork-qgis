@@ -445,6 +445,10 @@ def test_a_profile_that_fails_part_way_says_which(project_store, tmp_path, monke
             raise OSError("the disk is full")
         return real(profile, sset, dataset)
     monkeypatch.setattr(st, "save_import", save)
+
+    def save_all(*_a, **_k):                    # the one transaction for all fails as well
+        raise OSError("the disk is full")
+    monkeypatch.setattr(st, "save_imports", save_all)
     tops, values = np.array([0.0, 2.0]), np.array([10.0, 20.0])
     soundings = [Sounding(str(i), tops, values, line=str(i // 2)) for i in range(6)]
     xy = [(500000.0 + 10 * i, 6200000.0 + 100 * (i // 2)) for i in range(6)]
@@ -1173,6 +1177,10 @@ def test_a_profile_failing_part_way_is_a_sentence_before_the_reach_words(project
             raise OSError("the disk is full")
         return real(profile, sset, dataset)
     monkeypatch.setattr(st, "save_import", save)
+
+    def save_all(*_a, **_k):                    # the one transaction for all fails as well
+        raise OSError("the disk is full")
+    monkeypatch.setattr(st, "save_imports", save_all)
     files = [workbench_xyz(tmp_path / "a.xyz", n_soundings=3),               # line 100
              workbench_xyz(tmp_path / "b.xyz", n_soundings=3, header="spia",  # line 2
                            x0=600000.0)]
@@ -1242,3 +1250,67 @@ def test_a_large_match_table_fills_at_once_and_a_point_is_chosen_in_place(projec
     dlg.set_match(5, None)
     assert table.item(5, 1).text() == "Choose a point…" and dlg.match_status(5) == UNMATCHED
     dlg.close()
+
+
+def _gpkg_tables(store):
+    from osgeo import ogr
+    with ogr.ExceptionMgr():
+        ds = ogr.Open(str(store.path))
+        try:
+            return sorted(ds.GetLayerByIndex(i).GetName() for i in range(ds.GetLayerCount()))
+        finally:
+            ds = None
+
+
+@pytest.mark.parametrize("stop_at", [0, 40])
+def test_stopping_the_import_while_the_soundings_are_written_leaves_nothing(project_store,
+                                                                           tmp_path, stop_at):
+    from groundwork_geophysics.ui.soundings_import import ImportCancelled, run_import
+    st, prj = project_store
+    files = [workbench_xyz(tmp_path / "a.xyz", n_soundings=450, n_layers=5)]
+    tables, layers = _gpkg_tables(st), set(prj.mapLayers())
+    settings = _settings()
+
+    def progress(percent, can_stop):
+        assert can_stop
+        if percent >= stop_at:
+            raise ImportCancelled()
+    with pytest.raises(ImportCancelled):
+        run_import(_plan(files, profiles_per_line=True), st, prj, settings, progress=progress)
+    assert _gpkg_tables(st) == tables and set(prj.mapLayers()) == layers
+    assert settings.soundings == [] and st.profiles() == []
+
+
+def test_the_import_tells_its_progress_and_saves_the_profiles_at_once(project_store, tmp_path,
+                                                                    monkeypatch):
+    from groundwork_geophysics.ui.soundings_import import run_import
+    st, prj = project_store
+    files = [workbench_xyz(tmp_path / "a.xyz", n_soundings=3),               # line 100
+             workbench_xyz(tmp_path / "b.xyz", n_soundings=3, header="spia",  # line 2
+                           x0=600000.0)]
+    monkeypatch.setattr(st, "save_import", lambda *a: pytest.fail("one by one"))
+    told = []
+    result = run_import(_plan(files, profiles_per_line=True), st, prj, _settings(),
+                        progress=lambda percent, can_stop: told.append((percent, can_stop)))
+    assert len(result.profiles) == 2 and len(st.profiles()) == 2
+    percents = [p for p, _c in told]
+    assert percents == sorted(percents) and percents[0] == 0 and percents[-1] >= 95
+    stops = [c for _p, c in told]
+    assert stops[0] and not stops[-1] and stops == sorted(stops, reverse=True)
+
+
+def test_cancel_in_the_progress_box_stops_the_import(project_store, tmp_path, monkeypatch):
+    from qgis.PyQt.QtWidgets import QProgressDialog
+
+    from groundwork_geophysics.ui.soundings_import import ImportCancelled
+    from groundwork_geophysics.ui.soundings_tab import import_with_progress
+    st, prj = project_store
+    tables = _gpkg_tables(st)
+    monkeypatch.setattr(QProgressDialog, "wasCanceled", lambda self: True)
+    with pytest.raises(ImportCancelled):
+        import_with_progress(_plan([workbench_xyz(tmp_path / "a.xyz")]), st, prj, _settings())
+    assert _gpkg_tables(st) == tables
+    monkeypatch.setattr(QProgressDialog, "wasCanceled", lambda self: False)
+    result = import_with_progress(_plan([workbench_xyz(tmp_path / "a.xyz")]), st, prj,
+                                  _settings())
+    assert result.imported == 3

@@ -721,6 +721,20 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
             if dataset is not None:
                 self._write_dataset(ds, dataset)
 
+    def save_imports(self, imports, progress=None) -> None:
+        """``save_import`` for several (profile, station set, dataset) at once, in one
+        transaction: all are written or none. ``progress(k)`` is told after the k-th."""
+        with self._tx() as ds:
+            for k, (profile, station_set, dataset) in enumerate(imports, 1):
+                if profile is not None:
+                    self._write_profile(ds, profile)
+                if station_set is not None:
+                    self._write_station_set(ds, station_set)
+                if dataset is not None:
+                    self._write_dataset(ds, dataset)
+                if progress is not None:
+                    progress(k)
+
     def _write_dataset(self, ds, d: Dataset) -> None:
         """``d``'s row, inside the caller's transaction."""
         lyr = ds.GetLayerByName("datasets")
