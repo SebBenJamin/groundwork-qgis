@@ -362,3 +362,52 @@ def test_the_files_are_written_beside_the_box_and_cancel_stops_them(site, tmp_pa
                                                ("csv", "dxf"))
     assert result is None and message == export_dialog.CANCELLED
     assert [p for p in (tmp_path / "stopped").rglob("*") if p.is_file()] == []
+
+
+@pytest.mark.parametrize("names", [["A1", "B 2", "Café", "C3"], ["A1", "a1", "B"]])
+def test_a_large_drawing_is_written_in_pieces_and_is_the_same_file(tmp_path, monkeypatch,
+                                                                    names):
+    """A drawing too large to hold twice in memory is written in pieces, put together into
+    the same file as one written in one go (handles, layers, extents); with a layer the
+    header cannot name (a1 beside A1) it is written in one go. Stopped, it leaves no file
+    (nor the pieces' file beside it)."""
+    from groundwork_geophysics.export import files
+    scene = _dxf_scene(names)
+    scene.elements[0].vertices[:, 0] -= 500.0               # the extents not from one piece
+    scene.elements[-2].vertices[:, 1] += 900.0
+    out = tmp_path / "out"
+    out.mkdir()
+    count = files.write_dxf(scene, out / "one.dxf")
+    pieces = []
+    real = files._write_piece
+    monkeypatch.setattr(files, "_write_piece", lambda *a: pieces.append(a[3]) or real(*a))
+    monkeypatch.setattr(files, "_DXF_PIECE", 3)
+    assert files.write_dxf(scene, out / "pieces.dxf") == count
+    assert (out / "pieces.dxf").read_bytes() == (out / "one.dxf").read_bytes()
+    assert len(pieces) == (1 if "a1" in names else 1 + -(-count // 3))
+    assert sorted(p.name for p in out.iterdir()) == ["one.dxf", "pieces.dxf"]
+    asked = []
+    monkeypatch.setattr(files, "_ASK_EVERY", 1)            # stopped in the second piece
+    with pytest.raises(files.Stopped):
+        files.write_dxf(scene, out / "stopped.dxf",
+                        cancelled=lambda: asked.append(1) or len(asked) > 4)
+    assert sorted(p.name for p in out.iterdir()) == ["one.dxf", "pieces.dxf"]
+
+
+def test_the_drawings_layers_and_size_are_planned_as_they_come(site, tmp_path, monkeypatch):
+    """The layers named in the drawing's header and its number of entities are worked out
+    without making the entities, as the entities then come; a plan that is wrong (a layer
+    left out, or in another order) is found while writing and the drawing written as the
+    layers come, the same file."""
+    from groundwork_geophysics.export import files
+    for scene in (_scene(site), _dxf_scene(["A1", "B 2", "a1", "Café"])):
+        drawn = list(files._drawing(scene))
+        assert files._drawing_plan(scene) == (list(dict.fromkeys(d[0] for d in drawn)),
+                                              len(drawn))
+    scene = _scene(site)
+    files.write_dxf(scene, tmp_path / "right.dxf")
+    names, total = files._drawing_plan(scene)
+    for wrong in (names[1:], names[::-1], names + ["Other"]):
+        monkeypatch.setattr(files, "_drawing_plan", lambda s, wrong=wrong: (wrong, total))
+        assert files.write_dxf(scene, tmp_path / "again.dxf") == total
+        assert (tmp_path / "again.dxf").read_bytes() == (tmp_path / "right.dxf").read_bytes()
