@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 import numpy as np
-from matplotlib.path import Path
 
 from .chainage import Chainage
 from .ties import Tie
@@ -305,6 +304,7 @@ def polygon_intervals(profile_xy, polygons, labels: list[str]) -> list[BandSegme
         for ring in rings:
             cuts += [sa for sa, _sb, _ang in _intersections(ch.xy, ring)]
         cuts = np.unique(np.clip(cuts, 0.0, ch.length))
+        from matplotlib.path import Path   # here, not at plugin start (slow import)
         paths = [Path(r) for r in rings]
         for s0, s1 in zip(cuts[:-1], cuts[1:]):
             if s1 - s0 < _DEDUP:

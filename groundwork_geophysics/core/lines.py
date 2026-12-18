@@ -3,12 +3,17 @@ coordinates of a model's cells. Pure NumPy and SciPy (does not import ``core.mod
 from __future__ import annotations
 
 import numpy as np
-from scipy.spatial import cKDTree
 
 from .placement import Positions
 
 #: two points closer than this (in map metres) are the same coordinate
 SAME = 1e-6
+
+
+def _tree(pts: np.ndarray):
+    """SciPy's k-d tree of the points; SciPy is imported here, not at plugin start (slow)."""
+    from scipy.spatial import cKDTree
+    return cKDTree(pts)
 
 
 def order_of(positions: Positions) -> np.ndarray:
@@ -41,7 +46,7 @@ def line_through(xy: np.ndarray, rows: np.ndarray | None = None) -> np.ndarray:
     if len(pts) < 2:
         raise ValueError("A line needs at least two distinct positions.")
     pairs = sorted(tuple(sorted((int(labels[i]), int(labels[j]))))
-                   for i, j in cKDTree(pts).query_pairs(SAME))
+                   for i, j in _tree(pts).query_pairs(SAME))
     if pairs:
         raise ValueError(f"Positions repeat a coordinate: {_rows_text(pairs)}.")
     return pts.copy()
@@ -66,7 +71,7 @@ def _merged(xy: np.ndarray, tol: float) -> np.ndarray:
 def _walk(pts: np.ndarray, start: int) -> np.ndarray:
     """Visit every point, always going on to the nearest one not yet visited."""
     n = len(pts)
-    tree = cKDTree(pts)
+    tree = _tree(pts)
     left = np.ones(n, dtype=bool)
     order = np.empty(n, dtype=int)
     i = start
@@ -170,7 +175,7 @@ def line_from_cloud(xy: np.ndarray, tolerance: float | None = None) -> tuple[np.
     pts = _merged(pts, SAME) if len(pts) else pts
     if len(pts) < 2:
         raise ValueError("The model's map coordinates have fewer than two distinct positions.")
-    gap, _ = cKDTree(pts).query(pts, k=2)
+    gap, _ = _tree(pts).query(pts, k=2)
     pts = _merged(pts, 0.01 * float(np.median(gap[:, 1])))
     centred = pts - pts.mean(axis=0)
     axis = np.linalg.svd(centred, full_matrices=False)[2][0]
