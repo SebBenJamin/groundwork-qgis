@@ -89,7 +89,10 @@ def test_sync_makes_only_the_picture_of_a_section(setup, stored):
     out = sync(st, provider, prj, create=True)
     assert {"models", "clouds", "contours"}.isdisjoint(out)
     assert list(out["pictures"]) == [p.id] and out["pictures"][p.id].isValid()
-    assert sorted(f.suffix for f in cloud_folder(st).iterdir()) == [".glb", ".json"]
+    from groundwork_geophysics.section.cache_files import KEPT_LOOKS
+    # the picture's tiles, beside the list of looks kept for switching back
+    assert sorted(f.suffix for f in cloud_folder(st).iterdir()
+                  if f.name != KEPT_LOOKS) == [".glb", ".json"]
 
 
 def test_a_model_as_cells_and_a_section_in_the_picture_mix(setup):
