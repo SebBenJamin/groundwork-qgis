@@ -350,6 +350,9 @@ class SoundingsImportDialog(QDialog):
         self._ambiguous: set[str] = set()
         self._places: dict = {}
         self._point_rows: dict = {}             # feature id -> its row of ``point_model``
+        #: the match table is filled only while positions come from a layer (where it is
+        #: shown): on a survey of tens of thousands of soundings filling it took seconds
+        self._matches_stale = True
         self._far_key, self._far = None, None
         self._repeat_key, self._repeat = None, []
         self._busy = True                      # no state updates while building
@@ -520,7 +523,7 @@ class SoundingsImportDialog(QDialog):
         lay.addWidget(self.where_label)
         lay.addStretch(1)                       # the radios stay on top while it is hidden
         self.from_files.setChecked(True)
-        self.from_files.toggled.connect(lambda _on: self._sync())
+        self.from_files.toggled.connect(lambda _on: self._positions_changed())
         self.crs_widget.crsChanged.connect(lambda _c: self._sync())
         self.layer_combo.layerChanged.connect(self._layer_changed)
         self.name_combo.fieldChanged.connect(lambda _f: self._fill_matches())
@@ -681,7 +684,23 @@ class SoundingsImportDialog(QDialog):
         if name:
             self.elevation_combo.setCurrentIndex(self.elevation_combo.findData("layer"))
 
-    def _fill_matches(self) -> None:
+    def _positions_changed(self) -> None:
+        if self._busy:
+            return
+        if self.from_layer.isChecked() and self._matches_stale:
+            self._fill_matches()                # also brings the rest up to date
+        else:
+            self._sync()
+
+    def _fill_matches(self, now: bool = False) -> None:
+        """The match table for the chosen point layer and name field; while the positions
+        come from the files it is only marked to be filled once they come from a layer
+        (``now``: filled anyway)."""
+        if not now and not self.from_layer.isChecked():
+            self._matches_stale = True
+            self._sync()
+            return
+        self._matches_stale = False
         layer = self.layer_combo.currentLayer()
         name_field = self.name_combo.currentField()
         points = imp.point_places(layer, name_field) if layer is not None and name_field else []
@@ -760,6 +779,8 @@ class SoundingsImportDialog(QDialog):
             fid is not None for fid in self._matches().values())
 
     def _matches(self) -> dict:
+        if self._matches_stale:
+            self._fill_matches(now=True)
         return {self._names[r]: self.match_table.item(r, self._POINT).data(FID_ROLE)
                 for r in range(self.match_table.rowCount())}
 
@@ -836,7 +857,7 @@ class SoundingsImportDialog(QDialog):
                                          Qt.ItemDataRole.ToolTipRole)
         if self.elevation_combo.currentData() == "layer" and not layer_heights:
             self.elevation_combo.setCurrentIndex(2)
-        for row, name in enumerate(self._names):
+        for row, name in enumerate(self._names if not self._matches_stale else []):
             fid = self.match_table.item(row, self._POINT).data(FID_ROLE)
             text = MATCHED if fid is not None else \
                 AMBIGUOUS if name in self._ambiguous else UNMATCHED

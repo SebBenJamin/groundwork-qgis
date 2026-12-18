@@ -1352,3 +1352,27 @@ def test_profile_reach_within_a_distance_is_the_reach_up_to_it(project_store):
         got = profile_reach(st, pts, within=within)
         want = np.where(full <= within, full, np.inf)
         assert np.array_equal(got, want)
+
+
+def test_the_match_table_is_filled_once_positions_come_from_a_layer(project_store, tmp_path,
+                                                                    make_dialog):
+    # positions from the files: the hidden match table is not filled (tens of thousands of
+    # rows took seconds); chosen "From a layer" it is, with the points proposed as before
+    st, prj = project_store
+    names = ["P1", "P2", "P3"]
+    layer = _points(prj, [(n, 1000.0 + i, 2000.0, 50.0) for i, n in enumerate(names)])
+    dlg = make_dialog(prj, st, [workbench_xyz(tmp_path / "s.xyz", header="spia", names=names)])
+    assert dlg.from_files.isChecked() and dlg.match_table.rowCount() == 0
+    assert dlg.ok_button.isEnabled()
+    dlg.layer_combo.setLayer(layer)
+    dlg.name_combo.setField("site")
+    assert dlg.match_table.rowCount() == 0
+    dlg.from_layer.setChecked(True)
+    assert dlg.match_table.rowCount() == 3
+    assert [dlg.match_status(r) for r in range(3)] == ["Matched"] * 3
+    assert dlg.plan().matches == {n: f.id() for n, f in zip(
+        names, sorted(layer.getFeatures(), key=lambda f: f["site"]))}
+    dlg.set_match(1, None)                      # the user's choice stays over a switch back
+    dlg.from_files.setChecked(True)
+    dlg.from_layer.setChecked(True)
+    assert dlg.match_status(1) != "Matched" and dlg.match_status(0) == "Matched"
