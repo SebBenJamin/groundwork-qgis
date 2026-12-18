@@ -104,6 +104,41 @@ def test_bin_grid_fills_only_as_far_as_asked():
     assert ts.bin_grid(xy, values, 1.0, fill=2).values[0, 2] == 3.0
 
 
+def test_weighted_grid_takes_the_traces_within_the_radius_nearer_ones_more():
+    xy = np.array([[0.025, 0.025], [0.525, 0.025], [3.0, 3.0]])
+    grid = ts.weighted_grid(xy, np.array([1.0, 3.0, 9.0]), 0.05, 0.3)
+    same = ts.bin_grid(xy, np.zeros(3), 0.05)
+    assert (grid.x0, grid.y_top, grid.values.shape) == (same.x0, same.y_top, same.values.shape)
+    rows = grid.values.shape[0]
+    bottom = grid.values[rows - 1]                      # the row of the first two traces
+    assert bottom[0] == pytest.approx(1.0) and bottom[10] == pytest.approx(3.0)
+    assert bottom[5] == pytest.approx(2.0)              # half way: both alike
+    assert 1.0 < bottom[4] < 2.0                        # nearer the first: more of it
+    assert np.isnan(bottom[30])                         # no trace within 0.3 m: empty
+    assert np.isnan(grid.values[0, 0])
+    assert np.nanmax(grid.values[:5, 55:]) == pytest.approx(9.0)   # alone: its own value
+
+
+def test_weighted_grid_with_a_radius_below_a_cell_is_the_cells_mean():
+    xy = np.array([[0.01, 0.01], [0.02, 0.02], [0.3, 0.01]])
+    got = ts.weighted_grid(xy, np.array([1.0, 3.0, 5.0]), 0.1, 0.05).values
+    np.testing.assert_array_equal(got, ts.bin_grid(xy, np.array([1.0, 3.0, 5.0]), 0.1).values)
+
+
+def test_trace_spacings_and_the_radius_offered_come_from_the_positions():
+    lines = []
+    for k in range(6):                                  # 6 channels 0.12 m apart
+        x = np.arange(0.0, 20.0, 0.045)
+        lines.append(np.column_stack([x, np.full(len(x), 0.12 * k)]))
+    xy = np.concatenate(lines)
+    keys = np.repeat(np.arange(6), [len(v) for v in lines])
+    along, across = ts.trace_spacings(xy, keys)
+    assert along == pytest.approx(0.045) and across == pytest.approx(0.12, abs=0.005)
+    assert ts.offered_radius(xy, keys) == pytest.approx(ts.RADIUS_SPACINGS * 0.12, abs=0.02)
+    one = ts.trace_spacings(lines[0], np.zeros(len(lines[0])))
+    assert one[0] == pytest.approx(0.045) and one[1] is None
+
+
 def test_bin_grid_without_any_position_says_so():
     with pytest.raises(ValueError, match="map position"):
         ts.bin_grid(np.full((3, 2), np.nan), np.ones(3), 1.0)

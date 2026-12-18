@@ -448,6 +448,56 @@ def test_the_dialog_remembers_its_last_choice_in_the_project(world):
     assert SliceSettings.from_json('{"cell": 0.001, "count": "x", "fill": -3}') == SliceSettings()
 
 
+def test_the_weighted_gridding_is_offered_kept_and_handed_on(world):
+    """Grid: the cells' way with Fill gaps (as always) or the weighted mean within a radius,
+    its radius automatic or typed; kept with the dialog's choice; settings kept by an earlier
+    version open with the cells' way."""
+    from groundwork_geophysics.ui.time_slices_dialog import (SliceSettings, TimeSlicesDialog,
+                                                             read_settings)
+    store, provider, project, a, b = world
+    dialog = TimeSlicesDialog(store, provider, project)
+    dialog.show()
+    assert dialog.gridding_combo.currentData() == "cells"
+    assert dialog.fill_spin.isVisible() and not dialog.radius_spin.isVisible()
+    assert dialog.options().gridding == "cells" and dialog.options().radius is None
+    dialog.gridding_combo.setCurrentIndex(dialog.gridding_combo.findData("weighted"))
+    assert dialog.radius_spin.isVisible() and not dialog.fill_spin.isVisible()
+    assert dialog.radius_spin.text() == "Automatic" and dialog.options().radius is None
+    dialog.radius_spin.setValue(0.3)
+    assert (dialog.options().gridding, dialog.options().radius) == ("weighted", 0.3)
+    dialog.accept()
+    dialog.deleteLater()
+    saved = read_settings(project)
+    assert (saved.gridding, saved.radius) == ("weighted", 0.3)
+    assert SliceSettings.from_json(saved.to_json()) == saved
+    again = TimeSlicesDialog(store, provider, project)
+    assert again.gridding_combo.currentData() == "weighted" and again.radius_spin.value() == 0.3
+    again.deleteLater()
+    old = SliceSettings.from_json('{"t_from": 20.0, "t_to": 32.0, "spans": true}')
+    assert (old.gridding, old.radius) == ("cells", None)
+    odd = SliceSettings.from_json('{"gridding": "kriging", "radius": -1}')
+    assert (odd.gridding, odd.radius) == ("cells", None)
+
+
+def test_a_slice_layer_says_how_it_was_made(world, qgis_app):
+    from groundwork_geophysics.section.time_slices import SliceOptions
+    from groundwork_geophysics.ui import time_slice_layers as tl
+    store, provider, project, a, b = world
+    outcomes = []
+    options = SliceOptions(cell=1.0, dewow=True, dewow_window=4e-9, gridding="weighted",
+                           radius=2.5)
+    tl.start(store, provider, project, [a.id, b.id], [(20, 26)], options, outcomes.append)
+    _wait(qgis_app, lambda: bool(outcomes))
+    about = tl.slice_layers(project)["20-26"].metadata().abstract()
+    assert about.startswith("Time slice 20–26 ns after each radargram's time zero, from ")
+    assert "drift removed (dewow over 4.0 ns)" in about and "background removed" in about
+    assert "weighted mean of the traces within 2.50 m" in about
+    assert about.endswith("the radargrams are not changed.")
+    plain = tl.made_with(20, 26, SliceOptions(), 3)
+    assert "a window fitted to each radargram" in plain
+    assert "each the mean of its traces, gaps filled up to 2 cells" in plain
+
+
 def test_the_dialog_follows_the_interface_rules(world):
     from groundwork_geophysics.ui.time_slices_dialog import TimeSlicesDialog
     from tests.ui.test_hig_strings import collect, problems

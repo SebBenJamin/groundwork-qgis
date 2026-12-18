@@ -242,6 +242,30 @@ def test_the_dominant_frequency_is_measured_once_per_radargram_and_kept(world, m
     assert len(measured) == 4
 
 
+def test_the_weighted_gridding_takes_its_radius_from_the_traces_or_as_typed(world):
+    from groundwork_geophysics.core.time_slice import offered_radius
+    store, provider, a, b = world
+    plain = sl.SliceOptions(cell=0.5, fill=0, dewow=False, background=False, level=False)
+    cells = sl.time_slices(store, provider, [a.id, b.id], WINDOW, plain)
+    assert cells.radius is None
+    auto = sl.time_slices(store, provider, [a.id, b.id], WINDOW,
+                          replace(plain, gridding="weighted"))
+    lines = sl.prepare(store, provider, [a.id, b.id])
+    xy, keys = [], []
+    for i, line in enumerate(lines):
+        got, _values = sl._line_values(line, WINDOW, plain)
+        xy.append(got)
+        keys.append(np.full(len(got), i))
+    xy, keys = np.concatenate(xy), np.concatenate(keys)
+    assert auto.radius == offered_radius(xy, keys) and auto.radius > 0
+    typed = sl.time_slices(store, provider, [a.id, b.id], WINDOW,
+                           replace(plain, gridding="weighted", radius=1.5))
+    assert typed.radius == 1.5
+    finite = np.isfinite(cells.grids[0].values)
+    assert np.isfinite(typed.grids[0].values)[finite].all()      # every trace's cell has one
+    assert np.isfinite(typed.grids[0].values).sum() > finite.sum()
+
+
 def test_frequencies_kept_by_the_earlier_measurement_are_measured_again(world, monkeypatch):
     """The dominant frequency was measured differently before (about half the real one on
     some radars): a project's kept frequencies of that format are not used."""

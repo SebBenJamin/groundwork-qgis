@@ -15,10 +15,11 @@ from qgis.gui import QgsCollapsibleGroupBox, QgsDoubleSpinBox, QgsSpinBox
 from qgis.PyQt import sip
 from qgis.PyQt.QtCore import Qt, QTimer
 from qgis.PyQt.QtGui import QGuiApplication
-from qgis.PyQt.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QGridLayout, QGroupBox,
+from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QGridLayout, QGroupBox,
                                  QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from ..core.numbers import fmt_trim
+from ..core.time_slice import RADIUS_SPACINGS
 from ..section.scale_dialog import DEWOW_TEXT
 from ..section.time_slices import (DEWOW_PERIODS, RadarProfile, SliceOptions, dewow_is_measured,
                                    radar_profiles, shared_velocity, shortest_record,
@@ -56,7 +57,19 @@ LEVEL_TIP = ("Antennas and swaths differ in strength as a whole. Each radargram,
              "profile, is scaled to the same median, so they do not show as stripes")
 FILL_TIP = ("Empty cells this close to a cell with traces take the mean of their neighbours; "
             "0 leaves every cell without a trace empty")
-CELL_TIP = "The size of the slice's cells; all traces that fall into a cell are averaged"
+CELL_TIP = "The size of the slice's cells"
+#: how a cell's value is made (``SliceOptions.gridding``), as the Grid group offers it
+GRIDDINGS = {"cells": "Traces in the Cell", "weighted": "Weighted within a Radius"}
+GRIDDING_TIP = ("Traces in the Cell: each cell shows the mean of the traces that fall into it, "
+                "gaps can be filled from neighbouring cells.\nWeighted within a Radius: each "
+                "cell shows the mean of all traces within the radius, nearer ones counting "
+                "more. It calms the speckle of single traces and the hatch where lines lie "
+                "side by side, and blurs what is smaller than the radius. A cell with no trace "
+                "within the radius stays empty")
+RADIUS_TIP = ("Traces this close to a cell count for it. "
+              f"{AUTOMATIC}: {fmt_trim(RADIUS_SPACINGS, 1)} times the larger of the distance between neighbouring traces along a line and between "
+              "neighbouring lines, measured from the traces' positions")
+MAX_RADIUS = 100.0
 COUNT_TIP = ("More than one: the time from From to To is cut into this many slices of the "
              "same thickness, each a layer of its own")
 NOT_CHANGED = "The radargrams are not changed."
@@ -80,6 +93,9 @@ class SliceSettings:
     background: bool = True
     level: bool = True
     unticked: list = field(default_factory=list)
+    #: "cells" or "weighted" (``SliceOptions.gridding``); ``radius`` m, None: automatic
+    gridding: str = "cells"
+    radius: float | None = None
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))
@@ -113,6 +129,10 @@ class SliceSettings:
                 setattr(out, key, raw[key])
         if isinstance(raw.get("unticked"), list):
             out.unticked = [str(v) for v in raw["unticked"]]
+        if raw.get("gridding") in GRIDDINGS:
+            out.gridding = raw["gridding"]
+        radius = number("radius", MIN_CELL)
+        out.radius = None if radius is None else min(MAX_RADIUS, radius)
         return out
 
 
@@ -294,11 +314,33 @@ class TimeSlicesDialog(QDialog):
         self.fill_spin.setClearValue(DEFAULT_FILL)
         self.fill_spin.setValue(saved.fill)
         self.fill_spin.setToolTip(FILL_TIP)
+        self.gridding_combo = QComboBox()
+        self.gridding_combo.setObjectName("slice_gridding")
+        for key, text in GRIDDINGS.items():
+            self.gridding_combo.addItem(text, key)
+        self.gridding_combo.setCurrentIndex(max(0, self.gridding_combo.findData(saved.gridding)))
+        self.gridding_combo.setToolTip(GRIDDING_TIP)
+        self.radius_spin = _spin("slice_radius", 0.0, MAX_RADIUS, 2, " m", RADIUS_TIP)
+        self.radius_spin.setSingleStep(0.05)
+        self.radius_spin.setSpecialValueText(AUTOMATIC)
+        self.radius_spin.setClearValue(0.0)
+        self.radius_spin.setValue(saved.radius or 0.0)
+        self.fill_label = QLabel("Fill gaps up to")
+        self.fill_label.setBuddy(self.fill_spin)
+        self.radius_label = QLabel("Radius")
+        self.radius_label.setBuddy(self.radius_spin)
+        gridding_label = QLabel("Cell value")
+        gridding_label.setBuddy(self.gridding_combo)
         grid.addWidget(QLabel("Cell size"), 0, 0)
         grid.addWidget(self.cell_spin, 0, 1)
-        grid.addWidget(QLabel("Fill gaps up to"), 0, 2)
-        grid.addWidget(self.fill_spin, 0, 3)
+        grid.addWidget(gridding_label, 1, 0)
+        grid.addWidget(self.gridding_combo, 1, 1)
+        grid.addWidget(self.fill_label, 1, 2)
+        grid.addWidget(self.fill_spin, 1, 3)
+        grid.addWidget(self.radius_label, 1, 2)
+        grid.addWidget(self.radius_spin, 1, 3)
         grid.setColumnStretch(4, 1)
+        self.gridding_combo.currentIndexChanged.connect(self._sync)
         return group
 
     def _picture_group(self, saved: SliceSettings) -> QgsCollapsibleGroupBox:
@@ -357,7 +399,14 @@ class TimeSlicesDialog(QDialog):
                             dewow=self.dewow_check.isChecked(),
                             dewow_window=window * NS if window > 0 else None,
                             background=self.background_check.isChecked(),
-                            level=self.level_check.isChecked())
+                            level=self.level_check.isChecked(),
+                            gridding=self.gridding_combo.currentData(),
+                            radius=self._radius())
+
+    def _radius(self) -> float | None:
+        """The radius typed (m), None for automatic."""
+        radius = round(self.radius_spin.value(), 2)
+        return radius if radius > 0 else None
 
     def settings(self) -> SliceSettings:
         self.suggest()
@@ -370,7 +419,8 @@ class TimeSlicesDialog(QDialog):
             # the window offered is not a choice: another survey is offered its own
             dewow_ns=None if dewow == self._suggested_ns else dewow,
             background=self.background_check.isChecked(), level=self.level_check.isChecked(),
-            unticked=[p.id for p in self.profiles if p.id not in ticked])
+            unticked=[p.id for p in self.profiles if p.id not in ticked],
+            gridding=self.gridding_combo.currentData(), radius=self._radius())
 
     def problems(self) -> list[str]:
         out = [] if self.profile_ids() else [NO_PROFILE]
@@ -419,6 +469,11 @@ class TimeSlicesDialog(QDialog):
     def _sync(self, *_args) -> None:
         for w in (self.dewow_label, self.dewow_spin):
             w.setEnabled(self.dewow_check.isChecked())
+        weighted = self.gridding_combo.currentData() == "weighted"
+        for w in (self.fill_label, self.fill_spin):
+            w.setVisible(not weighted)
+        for w in (self.radius_label, self.radius_spin):
+            w.setVisible(weighted)
         text = self._window_text()
         self.window_note.setText(text)
         self.window_note.setVisible(bool(text))

@@ -25,7 +25,7 @@ import numpy as np
 
 from ..core.dataset_types import is_radar_kind
 from ..core.time_slice import (SliceGrid, bin_grid, dominant_frequency, levelled, offset_xy,
-                               window_samples, window_values)
+                               offered_radius, weighted_grid, window_samples, window_values)
 from ..core.trace_section import DisplayGain, display_columns, display_values
 from ..readers.errors import plain_error
 from .data import RadarRead, _antenna_mhz, _number_or_nan, _reserved, run_job
@@ -50,13 +50,20 @@ class SliceOptions:
     a filled one and still be filled (``fill``; 0 fills none), and the picture-only steps:
     ``dewow`` over ``dewow_window`` seconds (None: fitted to each radargram,
     ``dewow_window_of``), ``background`` (the mean trace of each radargram taken off) and
-    ``level`` (radargrams, then profiles, brought to one median)."""
+    ``level`` (radargrams, then profiles, brought to one median).
+
+    ``gridding``: "cells" each cell the mean of the traces in it (and ``fill``), "weighted"
+    the weighted mean of the traces within ``radius`` metres (``core.time_slice
+    .weighted_grid``; None: ``offered_radius`` of the traces at hand). The defaults give
+    the slices as they always were."""
     cell: float = 0.05
     fill: int = 2
     dewow: bool = True
     dewow_window: float | None = None
     background: bool = True
     level: bool = True
+    gridding: str = "cells"
+    radius: float | None = None
 
 
 @dataclass
@@ -82,11 +89,13 @@ class SliceLine:
 class SliceResult:
     """``grids``: one ``SliceGrid`` per time window asked for, None where no trace has a
     sample in it; ``left_out``: (profile and radargram, why) of every radargram that is not
-    in the slices; ``used``: how many are; ``cancelled``: stopped before the end (no grids)."""
+    in the slices; ``used``: how many are; ``cancelled``: stopped before the end (no grids);
+    ``radius``: the radius (m) the weighted gridding used, None for the cells' way."""
     grids: list = field(default_factory=list)
     left_out: list = field(default_factory=list)
     used: int = 0
     cancelled: bool = False
+    radius: float | None = None
 
 
 def radar_profiles(store) -> list[RadarProfile]:
@@ -385,6 +394,8 @@ def compute(lines: list[SliceLine], windows, options: SliceOptions,
         return out
     xy = np.concatenate(xy)
     dataset_key, profile_key = np.concatenate(dataset_key), np.concatenate(profile_key)
+    if options.gridding == "weighted":
+        out.radius = options.radius if options.radius else offered_radius(xy, dataset_key)
     for per_line in values:
         v = np.concatenate(per_line)
         if not np.isfinite(v).any():
@@ -392,7 +403,8 @@ def compute(lines: list[SliceLine], windows, options: SliceOptions,
             continue
         if options.level:
             v = levelled(levelled(v, dataset_key), profile_key)
-        out.grids.append(bin_grid(xy, v, options.cell, options.fill))
+        out.grids.append(weighted_grid(xy, v, options.cell, out.radius) if out.radius
+                         else bin_grid(xy, v, options.cell, options.fill))
     return out
 
 

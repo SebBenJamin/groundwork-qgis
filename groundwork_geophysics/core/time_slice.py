@@ -132,6 +132,17 @@ def bin_grid(xy: np.ndarray, values: np.ndarray, cell: float, fill: int = 0) -> 
     of ``cell`` metres. ``fill``: empty cells with a filled one within this many cells (along
     a row or column) take the mean of their filled neighbours, pass by pass; 0 leaves every
     cell without a trace empty."""
+    x0, y_top, total, count = _cell_sums(xy, values, cell)
+    grid = np.full(total.shape, np.nan)
+    np.divide(total, count, out=grid, where=count > 0)
+    for _ in range(max(0, int(fill))):
+        grid = _grown(grid)
+    return SliceGrid(grid.astype(np.float32), x0, y_top, float(cell))
+
+
+def _cell_sums(xy, values, cell: float):
+    """``(x0, y_top, total, count)``: the sum and the number of the ``values`` (finite, with a
+    finite position) in each cell of the grid ``grid_extent`` gives, rows x cols."""
     xy = np.asarray(xy, dtype=np.float64)
     values = np.asarray(values, dtype=np.float64)
     x0, y_top, rows, cols = grid_extent(xy, cell)
@@ -141,12 +152,78 @@ def bin_grid(xy: np.ndarray, values: np.ndarray, cell: float, fill: int = 0) -> 
     flat = row * cols + col
     total = np.bincount(flat, weights=values[ok], minlength=rows * cols)
     count = np.bincount(flat, minlength=rows * cols)
-    grid = np.full(rows * cols, np.nan)
-    np.divide(total, count, out=grid, where=count > 0)
-    grid = grid.reshape(rows, cols)
-    for _ in range(max(0, int(fill))):
-        grid = _grown(grid)
+    return x0, y_top, total.reshape(rows, cols), count.reshape(rows, cols)
+
+
+def weighted_grid(xy: np.ndarray, values: np.ndarray, cell: float,
+                  radius: float) -> SliceGrid:
+    """Each cell of ``cell`` metres the weighted mean of the ``values`` whose position ``xy``
+    lies within ``radius`` metres of it: weights falling off as a bell (Gaussian, its width
+    half the radius) with the distance, nothing beyond the radius. A cell with no trace
+    within the radius stays empty (NaN). The grid is ``bin_grid``'s; the traces count at the
+    centre of the cell they fall in (at most half a cell's diagonal off)."""
+    from scipy.signal import oaconvolve
+    x0, y_top, total, count = _cell_sums(xy, values, cell)
+    reach = int(np.floor(float(radius) / float(cell) + 1e-9))
+    if reach < 1:
+        grid = np.full(total.shape, np.nan)
+        np.divide(total, count, out=grid, where=count > 0)
+        return SliceGrid(grid.astype(np.float32), x0, y_top, float(cell))
+    k = np.arange(-reach, reach + 1) * float(cell)
+    d = np.hypot(k[:, None], k[None, :])
+    inside = d <= float(radius) + 1e-9 * float(cell)
+    weight = np.where(inside, np.exp(-0.5 * (d / (0.5 * float(radius))) ** 2), 0.0)
+    num = oaconvolve(total, weight, mode="same")
+    den = oaconvolve(count.astype(np.float64), weight, mode="same")
+    near = oaconvolve(count.astype(np.float64), inside.astype(np.float64), mode="same") > 0.5
+    grid = np.full(total.shape, np.nan)
+    np.divide(num, den, out=grid, where=near & (den > 1e-12))
     return SliceGrid(grid.astype(np.float32), x0, y_top, float(cell))
+
+
+#: the radius of ``weighted_grid`` first offered: this many times the larger of the
+#: distance between neighbouring traces along a line and between neighbouring lines
+RADIUS_SPACINGS = 3.0
+#: traces looked at to measure the distance between neighbouring lines (at most)
+_SPACING_SAMPLE = 20000
+
+
+def trace_spacings(xy: np.ndarray, keys: np.ndarray) -> tuple[float | None, float | None]:
+    """``(along, across)`` in map units: the usual distance between neighbouring traces of a
+    line (``keys``: one line per trace, the traces of a line in order) and from a trace to the
+    nearest trace of another line (the median of both); None when there is none (one trace
+    per line; one line, or lines farther apart than 64 traces of their own)."""
+    from scipy.spatial import cKDTree
+    xy = np.asarray(xy, dtype=np.float64)
+    keys = np.asarray(keys)
+    ok = np.isfinite(xy).all(axis=1)
+    xy, keys = xy[ok], keys[ok]
+    if len(xy) < 2:
+        return None, None
+    same = keys[1:] == keys[:-1]
+    gaps = np.hypot(*(xy[1:] - xy[:-1]).T)[same]
+    gaps = gaps[gaps > 0]
+    along = float(np.median(gaps)) if len(gaps) else None
+    tree = cKDTree(xy)
+    pick = np.unique(np.linspace(0, len(xy) - 1, min(len(xy), _SPACING_SAMPLE)).astype(int))
+    k = min(len(xy), 64)
+    dist, idx = tree.query(xy[pick], k=k)
+    dist, idx = np.atleast_2d(dist), np.atleast_2d(idx)
+    other = keys[idx] != keys[pick][:, None]
+    found = other.any(axis=1)
+    if found.sum() < 0.5 * len(pick):
+        return along, None
+    nearest = dist[found][np.arange(found.sum()), other[found].argmax(axis=1)]
+    return along, float(np.median(nearest))
+
+
+def offered_radius(xy: np.ndarray, keys: np.ndarray) -> float | None:
+    """The radius of ``weighted_grid`` that fits the traces: ``RADIUS_SPACINGS`` times the
+    larger of ``trace_spacings``, to the centimetre; None without either."""
+    found = [s for s in trace_spacings(xy, keys) if s is not None and s > 0]
+    if not found:
+        return None
+    return max(0.01, round(RADIUS_SPACINGS * max(found), 2))
 
 
 def _grown(grid: np.ndarray) -> np.ndarray:
