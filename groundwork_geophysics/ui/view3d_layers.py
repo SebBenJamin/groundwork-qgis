@@ -826,7 +826,8 @@ def _sync_models(store, project, chosen, create: bool, gaps: dict):
         signature = (_signature(section_layer, profile), profile.name, d.name, gap)
         if d.id in built and built[d.id][0] == signature:
             continue
-        made = ready.get((d.id, signature))     # made in the Prepare 3D task
+        # made in the Prepare 3D task; let go of here once in the layer
+        made = ready.pop((d.id, signature), None)
         try:
             if made is not None and made[0] == names:
                 features = made[1]
@@ -836,8 +837,10 @@ def _sync_models(store, project, chosen, create: bool, gaps: dict):
             _log(f"3D view: '{d.name or d.id}' could not be shown: {exc}")
             changed |= _drop(layer, built, d.id, update=False)
             continue
+        made = None
         old = built[d.id][1] if d.id in built else []
         built[d.id] = (signature, _edit(layer, old, features, update=False))
+        features = None
         changed = True
     wanted = {d.id for _p, d, _la in chosen}
     for gone in [i for i in built if i not in wanted]:

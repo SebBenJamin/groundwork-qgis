@@ -577,8 +577,9 @@ class WorkbenchPlugin:
             # once: an empty cloud is no file, and is not asked for again. A file that was
             # written may be asked for again once it is gone: pictures are written anew
             # when another number of them is shown, and never on the main thread. Cells
-            # made are handed to the fill
-            self._prepared_3d.update(j.path for j in keep_results(task.ran))
+            # made are handed to the fill; those of a cancelled preparation are let go
+            self._prepared_3d.update(j.path for j in keep_results(task.ran, cells=ok))
+            task.jobs, task.ran = [], []        # what they held is handed over or let go
             for error in task.errors:
                 QgsMessageLog.logMessage(f"3D view: {error}", MENU_TITLE,
                                          Qgis.MessageLevel.Warning)

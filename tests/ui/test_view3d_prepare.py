@@ -261,3 +261,107 @@ def test_a_cells_job_that_makes_nothing_is_not_asked_for_again(setup):  # noqa: 
     _choose(prj, ["d"])
     jobs = pending_3d(st, provider, prj)                    # never run (failed)
     assert [j.kind for j in jobs] == ["cells"] and keep_results(jobs) == jobs
+
+
+def test_the_cells_of_each_model_are_let_go_once_in_the_layer(setup, tmp_path,
+                                                             monkeypatch):  # noqa: F811
+    """The cells made by the preparation are held only until their model is in "Models in
+    3D": each model's are let go before the next model's are added."""
+    from groundwork_geophysics.ui import view3d_layers
+    from groundwork_geophysics.ui.view3d_prepare import keep_results, pending_3d, run_job3d
+    from tests.ui.test_view3d_layers import _model
+    st, p, provider, prj = setup
+    _model(st, p, tmp_path, did="e")
+    provider.notify_changed()
+    _choose(prj, ["d", "e"])
+    gone = []
+
+    class Held(list):
+        def __del__(self):
+            gone.append(self.model)
+
+    real_keep = view3d_layers.keep_cells
+
+    def keep(dataset_id, signature, fields, features):
+        held = Held(features)
+        held.model = dataset_id
+        real_keep(dataset_id, signature, fields, held)
+    monkeypatch.setattr(view3d_layers, "keep_cells", keep)
+    jobs = pending_3d(st, provider, prj)
+    for job in jobs:
+        run_job3d(job)
+    keep_results(jobs)
+    added = []
+    real_edit = view3d_layers._edit
+
+    def edit(layer, drop_ids, features, update=True):
+        if isinstance(features, Held):           # the cells (other layers: their own)
+            added.append((features.model, list(gone)))
+        return real_edit(layer, drop_ids, features, update)
+    monkeypatch.setattr(view3d_layers, "_edit", edit)
+    monkeypatch.setattr(view3d_layers, "_model_features",
+                        lambda *a: pytest.fail("cells made on the main thread"))
+    lyr = view3d_layers.sync(st, provider, prj, create=True)["models"]
+    assert [m for m, _gone in added] == ["d", "e"]
+    assert added[1][1] == ["d"]                 # the first let go before the second came
+    assert sorted(gone) == ["d", "e"] and view3d_layers._cells_ready == {}
+    assert lyr.featureCount() > 0
+
+
+def test_a_cancelled_preparation_leaves_the_3d_layers_as_they_were(
+        qgis_app, fake_iface, store_with_model, tmp_path, monkeypatch):
+    """Cancel while "Preparing 3D" makes the cells of a new look: the 3D layers stay as they
+    were, the cells made so far are let go (not kept for a later fill), and the next Show in
+    3D makes them again."""
+    from dataclasses import replace
+
+    from qgis.core import QgsProject
+
+    from groundwork_geophysics.core.colors import ColorScale
+    from groundwork_geophysics.plugin import WorkbenchPlugin
+    from groundwork_geophysics.ui import view3d_layers, view3d_prepare
+    from groundwork_geophysics.ui.view3d_layers import Choice, layers_3d, write_choice
+    from tests.ui.test_view3d_layers import _model
+    st, p, _src = store_with_model
+    _model(st, p, tmp_path, did="e")
+    plugin = WorkbenchPlugin(fake_iface)
+    plugin.initGui()
+    project = QgsProject.instance()
+
+    def settled():
+        layer = layers_3d(project).get("models")
+        return not plugin._prepare_tasks and layer is not None and layer.featureCount() > 0
+    try:
+        plugin.set_store(st)
+        write_choice(project, Choice(frozenset(["d1", "e"])))
+        plugin._sync_3d(create=True)
+        _wait(qgis_app, settled, 60.0)
+        layer = layers_3d(project)["models"]
+        before = _cells(layer)
+        assert {a[2] for a, _g in before} == {"d1", "e"}
+        prov = plugin.provider
+        for did in ("d1", "e"):
+            la = next(la for la in prov.layers(p.id) if la.dataset.id == did)
+            scale = prov.style(did).scale or ColorScale.auto(la.mesh.values)
+            prov.set_style(did, replace(prov.style(did), scale=replace(scale, cmap="viridis")))
+        ran = []
+        real_run = view3d_prepare.run_job3d
+
+        def run(job):                           # cancelled after the first model's cells
+            real_run(job)
+            ran.append(job)
+            for task in list(plugin._prepare_tasks):
+                task.cancel()
+        monkeypatch.setattr(view3d_prepare, "run_job3d", run)
+        plugin._sync_3d(create=True)
+        _wait(qgis_app, lambda: ran and not plugin._prepare_tasks, 60.0)
+        assert [j.kind for j in ran] == ["cells"]
+        assert _cells(layers_3d(project)["models"]) == before
+        assert view3d_layers._cells_ready == {} and ran[0].result is None
+        monkeypatch.setattr(view3d_prepare, "run_job3d", real_run)
+        plugin._sync_3d(create=True)            # asked again: made again, the new look
+        _wait(qgis_app, lambda: settled() and _cells(layers_3d(project)["models"]) != before,
+              60.0)
+    finally:
+        plugin.unload()
+        project.clear()
