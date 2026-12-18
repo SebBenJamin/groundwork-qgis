@@ -298,3 +298,35 @@ def test_the_cell_used_is_the_typed_one_unless_the_grid_is_too_big():
     nx, nz = grid_shape(mesh, 0.05)
     assert nx * nz <= MAX_GRID_NODES
     assert used == pytest.approx(max(200.0 / (nx - 1), 40.0 / (nz - 1)), rel=0.02)
+
+
+def test_only_the_node_lookups_used_last_are_kept_on_their_meshes(monkeypatch):
+    """A survey of hundreds of fills does not keep every fill's lookup of its grid nodes:
+    past the budget the ones used longest ago are let go, and made again (the same) when
+    their mesh is gridded again."""
+    import gc
+    from collections import OrderedDict
+
+    from groundwork_geophysics.core import gridding
+    monkeypatch.setattr(gridding, "_located_kept", OrderedDict())
+    meshes = [regular_mesh(10, 5, fn=lambda s, z, k=k: s + k) for k in range(4)]
+    first = grid_model(meshes[0], None, (21, 11), log=False)
+    t, w = meshes[0]._memo["located"][1:]
+    monkeypatch.setattr(gridding, "_LOCATED_BUDGET", 2 * (t.nbytes + w.nbytes))
+    for mesh in meshes[1:]:
+        grid_model(mesh, None, (21, 11), log=False)
+    assert ["located" in m._memo for m in meshes] == [False, False, True, True]
+    calls = []
+    real = gridding.locate_nodes
+    monkeypatch.setattr(gridding, "locate_nodes", lambda *a: calls.append(1) or real(*a))
+    grid_model(meshes[3], None, (21, 11), log=False)            # kept: not made again
+    assert calls == []
+    again = grid_model(meshes[0], None, (21, 11), log=False)    # made again, the same
+    assert calls == [1]
+    assert np.array_equal(again.values, first.values, equal_nan=True)
+    assert ["located" in m._memo for m in meshes] == [True, False, False, True]
+    del meshes[3]                                               # gone: its share is free
+    gc.collect()
+    grid_model(meshes[1], None, (21, 11), log=False)
+    assert ["located" in m._memo for m in meshes] == [True, True, False]
+    assert len(gridding._located_kept) == 2
