@@ -250,6 +250,54 @@ def _migrate_3_to_4(path: Path) -> None:
         raise ValueError(f"{message} ({exc})") from None
 
 
+#: (index, table, column) of the attribute indexes the store's lookups by id use: without
+#: them each lookup (a profile's station sets, its stations, its datasets) read the whole
+#: table, so a survey of thousands of profiles took minutes to open and import. An index
+#: changes no table and no row: a file with them stays readable by every earlier version.
+INDEXES = (("gw_stations_set_id", "stations", "set_id"),
+           ("gw_station_sets_profile_id", "station_sets", "profile_id"),
+           ("gw_station_sets_id", "station_sets", "id"),
+           ("gw_datasets_profile_id", "datasets", "profile_id"),
+           ("gw_datasets_id", "datasets", "id"),
+           ("gw_profiles_id", "profiles", "id"))
+
+
+def _missing_indexes(ds) -> list[tuple[str, str, str]]:
+    """The ``INDEXES`` the open file lacks (of tables it has)."""
+    have = set()
+    res = ds.ExecuteSQL("SELECT name FROM sqlite_master WHERE type = 'index'")
+    if res is not None:
+        try:
+            have = {f.GetField(0) for f in res}
+        finally:
+            ds.ReleaseResultSet(res)
+    return [i for i in INDEXES if i[0] not in have and ds.GetLayerByName(i[1]) is not None]
+
+
+def _add_indexes(path: Path) -> bool:
+    """Add the ``INDEXES`` a file lacks. Best effort: a file that cannot be written now (read
+    only, locked) stays as it is and is only slower; True when anything was added."""
+    try:
+        with _exceptions():
+            ds = ogr.Open(str(path), 0)
+            try:
+                missing = _missing_indexes(ds)
+            finally:
+                ds = None
+            if not missing or not os.access(path, os.W_OK):
+                return False
+            ds = ogr.Open(str(path), 1)
+            try:
+                for name, table, column in _missing_indexes(ds):
+                    ds.ExecuteSQL(f'CREATE INDEX IF NOT EXISTS "{name}" '  # nosec B608
+                                  f'ON "{table}" ("{column}")')
+            finally:
+                ds = None
+    except RuntimeError:
+        return False
+    return True
+
+
 #: metres: where the old line is sampled to find what lands on an end of the new line (the
 #: exact points where the old line passes an end are added, so on a straight new line no
 #: excursion is missed; on a bent one an excursion shorter than this may be)
@@ -517,6 +565,7 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
                     meta.CreateFeature(f)
             finally:
                 meta = ds = None
+        _add_indexes(path)
         note_written(path)
         return cls(path, crs_authid)
 
@@ -550,7 +599,9 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
         if version == "3":
             _migrate_3_to_4(path)
             version = "4"
-        note_written(path)                      # migrated, or another file at this path
+        if version == str(SCHEMA_VERSION):
+            _add_indexes(path)                  # a file made before they were: added once
+        note_written(path)                     # migrated, or another file at this path
         if version != str(SCHEMA_VERSION):
             raise ValueError(f"unsupported schema_version {version} in {path} "
                              f"(this plugin reads version {SCHEMA_VERSION})")
@@ -829,9 +880,15 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
         old = self._select(lyr, f"id = {_q(d.id)}")
         if old:
             seq = old[0].GetFieldAsInteger64("seq")
-        else:
-            seq = 1 + max((f.GetFieldAsInteger64("seq") for f in self._select(lyr)),
-                          default=0)
+        else:                                   # a NULL seq counts as 0, as it reads
+            res = ds.ExecuteSQL('SELECT MAX(COALESCE("seq", 0)) FROM "datasets"')
+            try:
+                top = res.GetNextFeature() if res is not None else None
+                seq = 1 + (top.GetFieldAsInteger64(0) if top is not None
+                           and not top.IsFieldNull(0) else 0)
+            finally:
+                if res is not None:
+                    ds.ReleaseResultSet(res)
         self._delete_where(lyr, f"id = {_q(d.id)}")
         f = ogr.Feature(lyr.GetLayerDefn())
         for key in ("id", "profile_id", "station_set_id", "kind", "source_path", "source_sha1",
