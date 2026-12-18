@@ -909,9 +909,10 @@ class SectionDock(QDockWidget):
         if not np.array_equal(profile.xy, self._profile.xy):
             self._profile = profile
             self._set_curve(profile)
-        self._sync_layers()
-        self._update_info()
-        self._draw_when_ready()
+        with self.provider.store.reading():     # one store pass for the list, notes, drawing
+            self._sync_layers()
+            self._update_info()
+            self._draw_when_ready()
         if settled:
             self.readout.setText(settled)
 
@@ -1029,12 +1030,13 @@ class SectionDock(QDockWidget):
         self._set_curve(profile)
         if self._source is not None and is_cleared(self.canvas):
             self.canvas.setSources([self._source])
-        with self.provider.store.reading():     # one open file for the Layers list and notes
+        # one store pass for the Layers list, the notes, the drawing's snapshot and the view
+        with self.provider.store.reading():
             self._sync_layers()
             self._update_info()
-        self._stop_preparing()                  # another profile: drawn as it comes
-        self.canvas.refresh()
-        self.zoom_full()
+            self._stop_preparing()              # another profile: drawn as it comes
+            self.canvas.refresh()
+            self.zoom_full()
         self.show_cursor(None)
         self._set_hint()
         self.profile_changed.emit(profile_id)

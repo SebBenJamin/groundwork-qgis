@@ -238,27 +238,41 @@ def _intersections(a_xy: np.ndarray, b_xy: np.ndarray) -> list[tuple[float, floa
     b = np.asarray(b_xy, float)
     ra, rb = np.diff(a, axis=0), np.diff(b, axis=0)
     la, lb = np.hypot(*ra.T), np.hypot(*rb.T)
-    ca, cb = _cum(a), _cum(b)
     keep_a, keep_b = la > 0, lb > 0
     if not keep_a.any() or not keep_b.any():
         return []
-    # segment i of a vs segment j of b: a_i + t r_i = b_j + u q_j
-    r, q = ra[:, None, :], rb[None, :, :]
-    w = b[None, :-1, :] - a[:-1, None, :]
+    # only the segments of each line that come near the other line's box can cross it (the
+    # same cheap test as for ties, ``may_tie``): a long line beside the profile, or a profile
+    # beside a long contour, is not tested segment against segment
+    if len(ra) > 1 or len(rb) > 1:
+        seg_a = np.column_stack([np.minimum(a[:-1], a[1:]), np.maximum(a[:-1], a[1:])])
+        seg_b = np.column_stack([np.minimum(b[:-1], b[1:]), np.maximum(b[:-1], b[1:])])
+        keep_a &= may_tie(seg_a, line_boxes([b])[0], 0.0)
+        keep_b &= may_tie(seg_b, line_boxes([a])[0], 0.0)
+        if not keep_a.any() or not keep_b.any():
+            return []
+    ia, ib = np.flatnonzero(keep_a), np.flatnonzero(keep_b)
+    ca, cb = _cum(a), _cum(b)
+    # segment i of a vs segment j of b: a_i + t r_i = b_j + u q_j (each pair on its own: the
+    # numbers of a pair are the same whichever other segments are tested with it)
+    sra, srb, sla, slb = ra[ia], rb[ib], la[ia], lb[ib]
+    r, q = sra[:, None, :], srb[None, :, :]
+    w = b[:-1][ib][None, :, :] - a[:-1][ia][:, None, :]
     denom = r[..., 0] * q[..., 1] - r[..., 1] * q[..., 0]
     cross_wr = w[..., 0] * r[..., 1] - w[..., 1] * r[..., 0]
     cross_wq = w[..., 0] * q[..., 1] - w[..., 1] * q[..., 0]
     with np.errstate(divide="ignore", invalid="ignore"):
         t = cross_wq / denom
         u = cross_wr / denom
-    ea, eb = _EPS / np.where(la > 0, la, 1.0)[:, None], _EPS / np.where(lb > 0, lb, 1.0)[None, :]
-    ok = (np.abs(denom) > _EPS * la[:, None] * lb[None, :]) & keep_a[:, None] & keep_b[None, :]
+    ea, eb = _EPS / sla[:, None], _EPS / slb[None, :]
+    ok = np.abs(denom) > _EPS * sla[:, None] * slb[None, :]
     ok &= (t >= -ea) & (t <= 1 + ea) & (u >= -eb) & (u <= 1 + eb)
-    ii, jj = np.nonzero(ok)
+    ki, kj = np.nonzero(ok)
     hits: list[tuple[float, float, float]] = []
-    for i, j in zip(ii, jj):
-        sa = ca[i] + min(max(t[i, j], 0.0), 1.0) * la[i]
-        sb = cb[j] + min(max(u[i, j], 0.0), 1.0) * lb[j]
+    for k, m in zip(ki, kj):
+        i, j = ia[k], ib[m]
+        sa = ca[i] + min(max(t[k, m], 0.0), 1.0) * la[i]
+        sb = cb[j] + min(max(u[k, m], 0.0), 1.0) * lb[j]
         cosang = abs(ra[i] @ rb[j]) / (la[i] * lb[j])
         hits.append((float(sa), float(sb), float(np.degrees(np.arccos(min(cosang, 1.0))))))
     hits.sort()
