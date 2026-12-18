@@ -218,3 +218,21 @@ def test_a_derived_layer_with_nothing_to_show_is_kept_empty_when_asked(drawn):
     provider.notify_changed()
     assert sync(st, provider, prj, keep=True) is layer
     assert layer.featureCount() == 0 and prj.mapLayer(layer.id()) is layer
+
+
+def test_the_layer_of_many_profiles_opens_the_project_file_once(drawn, tmp_path, monkeypatch):
+    """Opening a project with a hundred profiles asked the store for each one's electrodes,
+    opening the GeoPackage hundreds of times; now once for all of them."""
+    from groundwork_geophysics.store import gpkg_store
+    from groundwork_geophysics.ui.derived_layers import _rows
+    st, p, provider, prj = drawn
+    for k in range(5):
+        q = profile_from_polyline(f"E{k}", CRS, np.array([[0.0, 10.0 + k], [60.0, 10.0 + k]]))
+        st.save_profile(q)
+        _model(st, q, tmp_path, did=f"m{k}")
+    gpkg_store._SHARED.clear()                          # nothing kept from before
+    opened = []
+    real = gpkg_store.ogr.Open
+    monkeypatch.setattr(gpkg_store.ogr, "Open", lambda *a: opened.append(a) or real(*a))
+    rows = _rows(st, provider)
+    assert len({r[0] for r in rows}) == 6 and len(opened) == 1

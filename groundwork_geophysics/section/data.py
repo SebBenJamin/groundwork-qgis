@@ -675,13 +675,21 @@ def _context_for_look(context, look):
 def has_own_heights(store, profile_id: str) -> bool:
     """Whether the profile has heights of its own in the store: stations with heights, or a
     model stored as an elevation model (not readings, a reflection section or a fill)."""
+    sets = store.station_sets(profile_id)
+    if station_line(sets) is not None:
+        return True
+    return _own_heights(sets, store.datasets(profile_id))
+
+
+def _own_heights(sets: list[StationSet], datasets: list[Dataset]) -> bool:
+    """``has_own_heights`` of a profile with these station sets and datasets."""
     from ..core.dataset_types import READINGS_KINDS
-    if station_line(store.station_sets(profile_id)) is not None:
+    if station_line(sets) is not None:
         return True
     return any(d.kind not in READINGS_KINDS and not is_trace_kind(d.kind)
                and not is_fill_kind(d.kind)
                and (d.reader_options or {}).get("z_kind") == "elevation"
-               for d in store.datasets(profile_id))
+               for d in datasets)
 
 
 def without_heights(context: ContextItems) -> tuple[ContextItems, bool]:
@@ -1229,6 +1237,8 @@ class SectionDataProvider:
         self._gathered = GatheredContext()
         self._ties: dict[str, tuple[float, list[Tie]]] = {}     # id -> (near_miss, ties)
         self._builds: dict[str, _Built] = {}    # profile id -> its placement and surface
+        #: profile id -> what ``_build_inputs`` read from the store and worked out from it
+        self._build_reads: dict[str, tuple] = {}
         #: profile id -> whether a sounding near it has an elevation of its own, from the
         #: point layers alone (``sounding_source``); dropped with the gathered context
         self._elevated: dict[str, bool] = {}
@@ -2441,14 +2451,54 @@ class SectionDataProvider:
                        self._fill_token(profile, d) if is_fill_kind(d.kind) else None)
                       for d in datasets))
 
+    def _build_inputs(self, profile_id: str) -> tuple:
+        """(profile, station sets, datasets, ``_inputs_key``) of ``profile_id`` for ``_build``.
+        What the store says is remembered while no change notice came (``_epoch``) and the
+        store's file is unchanged (``change_mark``); the key while, in addition, the same
+        store pass goes on (``pass_mark``: within one pass the files on disk are taken as
+        they were, as the store takes its own). Drawing a section asks for this dozens of
+        times, for a profile tied to many others hundreds. Each caller gets a profile of its
+        own (it may change it); the station sets and datasets are shared (nothing changes
+        them)."""
+        profile, sets, datasets, keyed, sig = self._reads(profile_id)
+        here = getattr(self.store, "pass_mark", lambda: None)()
+        shown = self._shown_of(datasets)
+        if keyed is not None and here is not None and keyed[0] == here and keyed[1] == shown:
+            key = keyed[2]
+        else:
+            key = self._inputs_key(profile, sets, datasets)
+        if sig is not None:
+            self._build_reads[profile_id] = (sig, profile, sets, datasets, (here, shown, key))
+        return (None if profile is None else copy.deepcopy(profile)), sets, datasets, key
+
+    def _reads(self, profile_id: str) -> tuple:
+        """(profile, station sets, datasets, the key kept with them or None, what they are
+        kept under or None) of ``profile_id``, from the store or as last read while no change
+        notice came and the store's file is unchanged (``_build_inputs``). Shared, not
+        copied: for who only looks at them."""
+        store = self.store
+        mark = getattr(store, "change_mark", lambda: None)()
+        sig = None if mark is None else (self._epoch, mark)
+        kept = self._build_reads.get(profile_id) if sig is not None else None
+        if kept is not None and kept[0] == sig:
+            return kept[1], kept[2], kept[3], kept[4], sig
+        profile = self._profile(profile_id)
+        sets = store.station_sets(profile_id)
+        datasets = store.datasets(profile_id)
+        if sig is not None:
+            self._build_reads[profile_id] = (sig, profile, sets, datasets, None)
+        return profile, sets, datasets, None, sig
+
+    def _shown_of(self, datasets: list[Dataset]) -> tuple:
+        """The value each dataset's readings layer shows (part of ``_inputs_key``; a style
+        may change it without a change notice)."""
+        return tuple(getattr(self._styles.get(d.id), "shown", None) for d in datasets)
+
     def _build(self, profile_id: str) -> _Built:
         """The profile's ``_Built``, its inputs read from the store; the placement and
         surface worked out before are kept only while those inputs are unchanged, and not
         after a dataset failed with an OSError (it may read next time)."""
-        profile = self._profile(profile_id)
-        sets = self.store.station_sets(profile_id)
-        datasets = self.store.datasets(profile_id)
-        key = self._inputs_key(profile, sets, datasets)
+        profile, sets, datasets, key = self._build_inputs(profile_id)
         built = self._builds.get(profile_id)
         if built is None or built.key != key or built.transient():
             built = self._builds[profile_id] = _Built(key)
@@ -2510,10 +2560,10 @@ class SectionDataProvider:
     def _has_heights(self, profile_id: str) -> bool:
         """Stations with heights, a model stored as an elevation model (not readings), or a
         sounding with an elevation of its own (``_has_elevated_soundings``)."""
-        profile = self._profile(profile_id)
+        profile, sets, datasets = self._reads(profile_id)[:3]
         if profile is None:
             return False
-        if has_own_heights(self.store, profile_id):
+        if _own_heights(sets, datasets):
             return True
         return self._has_elevated_soundings(profile)
 

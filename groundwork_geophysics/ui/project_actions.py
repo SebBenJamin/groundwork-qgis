@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 from qgis.core import (QgsLineSymbol, QgsMarkerSymbol, QgsPalLayerSettings, QgsProject,
@@ -469,13 +470,31 @@ def add_model(store: ProjectStore, profile_id: str, station_set_id: str, path: P
     file already read that way (it is then not read again). ``profile`` and ``station_set``
     are saved with the dataset in one transaction (nothing is saved when one write fails).
     A failure of ``provider``'s listeners after the save raises ``NotRefreshed``."""
+    dataset = model_dataset(store, profile_id, station_set_id, path, reader, options, name,
+                            result=result, kind=kind)
+    if profile is None and station_set is None:
+        store.save_dataset(dataset)
+    else:
+        store.save_import(profile, station_set, dataset)
+    if provider is not None:
+        after_save(dataset, provider.notify_changed)
+    return dataset
+
+
+def model_dataset(store: ProjectStore, profile_id: str, station_set_id: str, path: Path,
+                  reader: str, options: dict, name: str,
+                  result: readers.ReaderResult | None = None, kind: str | None = None,
+                  profile: Profile | None = None) -> Dataset:
+    """The dataset ``add_model`` saves, nothing saved (the file is read here unless
+    ``result`` holds it, on ``profile`` or else the stored profile ``profile_id``)."""
     path = Path(path)
     opts = dict(options)
     opts["chainage_offset"] = float(opts.get("chainage_offset") or 0.0)
     if kind in IP_KINDS and reader != readers.FALLBACK:    # a table's value is its column
         opts.setdefault("value", IP_VALUE)      # the file's IP values, not its resistivity
     if result is None:
-        result = read_for(store, store.profile(profile_id), path, reader, opts)
+        result = read_for(store, profile if profile is not None else store.profile(profile_id),
+                          path, reader, opts)
     if kind in IP_KINDS:
         no_ip_values(result, path)
     opts["z_kind"] = checked_z_kind(opts, result, path)
@@ -492,19 +511,12 @@ def add_model(store: ProjectStore, profile_id: str, station_set_id: str, path: P
         # placed by its own zero, offset, direction or pins, never by the station metres
         opts["placement"] = {**opts["placement"], "own": True}
     data = result.traces if result.traces is not None else result.mesh
-    dataset = Dataset(uuid.uuid4().hex, profile_id, station_set_id,
-                      read_kind or "ert_model",
-                      model_source_path(store, path),
-                      mtime, sha1, reader or result.provenance.get("reader", ""), opts,
-                      dict(result.provenance), name=name or readers.default_name(path, reader or None),
-                      quantity=data.quantity, unit=data.unit)
-    if profile is None and station_set is None:
-        store.save_dataset(dataset)
-    else:
-        store.save_import(profile, station_set, dataset)
-    if provider is not None:
-        after_save(dataset, provider.notify_changed)
-    return dataset
+    return Dataset(uuid.uuid4().hex, profile_id, station_set_id,
+                   read_kind or "ert_model",
+                   model_source_path(store, path),
+                   mtime, sha1, reader or result.provenance.get("reader", ""), opts,
+                   dict(result.provenance), name=name or readers.default_name(path, reader or None),
+                   quantity=data.quantity, unit=data.unit)
 
 
 def draft_profile(store: ProjectStore, placement: Placement, name: str, method: str
@@ -629,11 +641,45 @@ def add_data(store: ProjectStore, placement: Placement, path: Path, reader: str,
     the save (layers, ``provider``'s listeners) raises ``NotRefreshed`` with
     ``(profile, dataset)``. ``result``: the file already read with these options and onto
     this profile (a preview's read), so it is not read again."""
+    made = prepared_data(store, placement, path, reader, options, name, method,
+                         station_set_id=station_set_id, result=result)
+    store.save_import(made.changed, made.station_set, made.dataset)
+    steps = []
+    if made.created or made.station_set is not None:
+        steps.append(lambda: refresh_layers(store, project))
+    if provider is not None:
+        steps.append(provider.notify_changed)
+    after_save((made.profile, made.dataset), *steps)
+    return made.profile, made.dataset
+
+
+@dataclass
+class PreparedData:
+    """What ``add_data`` saves for one file, nothing saved yet: the profile the file goes on,
+    the profile to save (new, or with a stated spacing; else None), the new station set or
+    None, and the dataset."""
+    profile: Profile
+    changed: Profile | None
+    station_set: StationSet | None
+    dataset: Dataset
+    created: bool
+
+
+def prepared_data(store: ProjectStore, placement: Placement, path: Path, reader: str,
+                  options: dict, name: str, method: str, station_set_id: str | None = None,
+                  result: readers.ReaderResult | None = None,
+                  profile: Profile | None = None) -> PreparedData:
+    """``add_data`` up to the save: the file read and its dataset made, nothing written.
+    ``profile``: the profile ``placement.profile_id`` names when it is not saved yet (made
+    for files added together; it has no station sets)."""
     path = Path(path)
     created = placement.profile_id is None
     if created:                             # made exactly as New Profile makes it
         profile, new_set = build_profile(store, placement, name or path.stem, method)
         sets = [new_set] if new_set is not None else []
+    elif profile is not None and placement.positions is None:
+        sets, new_set = [], None
+        _state_spacing(profile, placement)
     else:
         profile, sets, new_set = draft_profile(store, placement, name or path.stem, method)
         _state_spacing(profile, placement)
@@ -644,14 +690,7 @@ def add_data(store: ProjectStore, placement: Placement, path: Path, reader: str,
         opts.setdefault("value", IP_VALUE)
     if result is None:
         result = read_for(store, profile, path, reader, opts)
+    dataset = model_dataset(store, profile.id, station_set_id, path, reader, opts, name,
+                            result=result, kind=model_kind(method) if method else None)
     changed = profile if created or placement.spacing is not None else None
-    dataset = add_model(store, profile.id, station_set_id, path, reader, opts, name,
-                        result=result, profile=changed, station_set=new_set,
-                        kind=model_kind(method) if method else None)
-    steps = []
-    if created or new_set is not None:
-        steps.append(lambda: refresh_layers(store, project))
-    if provider is not None:
-        steps.append(provider.notify_changed)
-    after_save((profile, dataset), *steps)
-    return profile, dataset
+    return PreparedData(profile, changed, new_set, dataset, created)

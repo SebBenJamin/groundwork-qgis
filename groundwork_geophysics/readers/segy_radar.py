@@ -257,12 +257,16 @@ def _scan(segyio, f, path: Path, endian: str, until=None) -> _Heads:
     def column(name):
         return np.asarray(f.attributes(getattr(tf, name))[:]).reshape(-1)
 
+    def first(name):
+        """The field of the first trace alone (a column is a pass over the whole file)."""
+        return np.asarray(f.attributes(getattr(tf, name))[0]).reshape(-1)[0]
+
     n = int(f.tracecount)
     with path.open("rb") as fh:
         text = _segy.decode_text(fh.read(3200))
     heads = _Heads(n=n, n_samples=len(f.samples),
                    raw_dt=float(segyio.tools.dt(f, fallback_dt=0.0)),
-                   delay=float(column("DelayRecordingTime")[0]) if n and until is None
+                   delay=float(first("DelayRecordingTime")) if n and until is None
                    else 0.0, endian=endian,
                    sample_format=int(f.bin[segyio.BinField.Format]), text=text)
     if not n:
@@ -278,7 +282,7 @@ def _scan(segyio, f, path: Path, endian: str, until=None) -> _Heads:
     scalars = column("SourceGroupScalar")
     scalar = _powers(scalars)
     heads.scalar = int(scalars[0])
-    units = int(column("CoordinateUnits")[0])
+    units = int(first("CoordinateUnits"))
     heads.geographic = units in (2, 3)
     flat = []
     if units != 4:                                       # packed DMS: no positions

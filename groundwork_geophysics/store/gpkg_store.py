@@ -646,6 +646,8 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
         local.depth = getattr(local, "depth", 0) + 1
         if local.depth == 1:
             local.memo = {}
+            local.mark = None
+            local.serial = getattr(local, "serial", 0) + 1
         try:
             yield self
         finally:
@@ -653,6 +655,34 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
             if not local.depth:
                 local.ds = None
                 local.memo = {}
+                local.mark = None
+
+    def pass_mark(self):
+        """Which ``reading`` pass of this thread goes on (None outside one): something
+        worked out from the files on disk inside a pass holds until the pass ends."""
+        local = self._pass()
+        if not getattr(local, "depth", 0):
+            return None
+        return (threading.get_ident(), local.serial)
+
+    def change_mark(self):
+        """Something that differs whenever the file was written since (here, or by another
+        program while no pass goes on); None when the file cannot be looked at. Inside a pass
+        the file is looked at once."""
+        fkey = _file_key(self.path)
+        with _SHARED_LOCK:
+            writes = _WRITES.get(fkey, 0)
+        local = self._pass()
+        inside = getattr(local, "depth", 0)
+        if inside:
+            kept = getattr(local, "mark", None)
+            if kept is not None and kept[0] == writes:
+                return kept
+        state = _file_state(self.path)
+        mark = None if state is None else (writes, state)
+        if inside:
+            local.mark = mark
+        return mark
 
     def _kept(self, key: tuple, read, copied: bool = True):
         """``read()``'s answer. Inside a ``reading`` pass it is asked for once per ``key``

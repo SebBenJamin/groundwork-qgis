@@ -595,7 +595,7 @@ def test_a_profile_made_while_the_dialog_is_open_is_offered_at_once(
     assert dlg._profiles_changed not in provider.on_change
 
 
-def test_adding_many_files_can_be_cancelled_before_the_next_file(
+def test_cancel_while_adding_many_files_adds_none_of_them(
         qgis_app, make_dialog, project_store, tmp_path, monkeypatch, warnings_shown):
     from qgis.PyQt.QtWidgets import QProgressDialog
     st, prj = project_store
@@ -607,17 +607,49 @@ def test_adding_many_files_can_be_cancelled_before_the_next_file(
     _add_to(dlg, p, 6)
     dlg.radar_box.by_spacing.setChecked(True)
     _type(dlg.radar_box.spacing_edit, "0,1")
+    profiles = [x.id for x in st.profiles()]
     asked = []
 
     def cancelled(self):
         asked.append(self.labelText())
-        return len(asked) > 2                       # Cancel pressed while file 2 is added
+        return len(asked) > 2                       # Cancel pressed while file 2 is read
     monkeypatch.setattr(QProgressDialog, "wasCanceled", cancelled)
     dlg.accept()
     assert asked[:2] == ["Adding file 1 of 6…", "Adding file 2 of 6…"]
-    assert sorted(d.name for d in st.datasets(p.id)) == ["LA010034", "LA020034"]
-    assert dlg.result() == 1
-    assert "Stopped: 2 of 6 files added, 4 not added" in dlg.last_warning
+    # nothing of the files read before the Cancel is in the project: all or nothing
+    assert st.datasets(p.id) == [] and [x.id for x in st.profiles()] == profiles
+    assert dlg.result() == 0 and not getattr(dlg, "added", [])
+    assert [r for r in range(6) if dlg.files_box.status(r) == "Ready"] == list(range(6))
+
+
+def test_many_files_are_saved_in_one_write_and_told_once(
+        qgis_app, fake_iface, project_store, tmp_path, monkeypatch):
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.ui.add_data_dialog import AddDataDialog
+    st, prj = project_store
+    p = _profile(st, "LA0034")
+    files = _swath_files(tmp_path, 34, channels=(1, 2, 3, 4, 5, 6), coordinates=False,
+                         stated={c: 0.0 for c in range(1, 7)})
+    dlg = AddDataDialog(fake_iface, st, None, provider=SectionDataProvider(st), project=prj)
+    dlg.show()
+    dlg.set_files(files)
+    _add_to(dlg, p, 6)
+    dlg.radar_box.by_spacing.setChecked(True)
+    _type(dlg.radar_box.spacing_edit, "0,1")
+    writes, told = [], []
+    real = type(st).save_imports
+    monkeypatch.setattr(type(st), "save_imports",
+                        lambda self, imports, progress=None: (writes.append(len(imports)),
+                                                              real(self, imports, progress))[1])
+    for name in ("save_dataset", "save_import"):
+        monkeypatch.setattr(type(st), name, lambda self, *a, **k: pytest.fail("one by one"))
+    dlg.provider.on_change.append(lambda: told.append(1))
+    dlg.accept()
+    assert writes == [6] and dlg.result() == 1
+    assert sorted(d.name for d in st.datasets(p.id)) == [f"LA0{c}0034" for c in range(1, 7)]
+    assert told == [1]
+    dlg.close()
+    dlg.deleteLater()
 
 
 from pathlib import Path  # noqa: E402  (used by the tests above)

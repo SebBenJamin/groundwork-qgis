@@ -39,16 +39,18 @@ def _number(value) -> str:
 def _rows(store, provider) -> list[tuple]:
     """(profile_id, name, number, kind, x, y) of every derived electrode."""
     rows = []
-    for profile in store.profiles():
-        try:
-            found = provider.electrodes(profile.id)
-        except Exception:                           # not workable for this profile: skip it  # nosec B112
-            continue
-        if found is None or found.kind == "imported" or not len(found.chainage):
-            continue
-        xy = profile.chainage.to_xy(found.chainage)
-        for n, (x, y) in zip(found.numbers, xy):
-            rows.append((profile.id, profile.name, _number(n), found.kind, float(x), float(y)))
+    with store.reading():                           # one open file for every profile's questions
+        for profile in store.profiles():
+            try:
+                found = provider.electrodes(profile.id)
+            except Exception:                       # not workable for this profile: skip it  # nosec B112
+                continue
+            if found is None or found.kind == "imported" or not len(found.chainage):
+                continue
+            xy = profile.chainage.to_xy(found.chainage)
+            for n, (x, y) in zip(found.numbers, xy):
+                rows.append((profile.id, profile.name, _number(n), found.kind, float(x),
+                             float(y)))
     return rows
 
 

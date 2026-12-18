@@ -330,20 +330,44 @@ def test_many_radar_files_look_at_each_file_once_and_show_that_they_work(
                         staticmethod(lambda c: cursors.append(1) or real_cursor(c)))
     real_progress = add_data_dialog.AddDataDialog._progress
     monkeypatch.setattr(add_data_dialog.AddDataDialog, "_progress",
-                        lambda self, n: progress.append(n) or real_progress(self, n))
+                        lambda self, n, *a: progress.append(n) or real_progress(self, n, *a))
     st, prj = project_store
     dlg = make_dialog(st, prj)
     dlg.set_files([str(p) for p in files])
-    assert cursors                                              # choosing: the wait cursor
+    assert cursors and progress == [12]                         # choosing: cursor and progress
     _type(dlg.radar_box.velocity_edit, "0,1")
     dlg._refresh()
     dlg._refresh()
     cursors.clear()
+    progress.clear()
     dlg.accept()
     assert dlg.result() == 1, warnings_shown
     assert cursors and progress == [12]                         # adding: cursor and progress
     assert sorted(map(str, scans)) == sorted(map(str, files))   # each file's headers once
     assert len(offsets) == 12                                   # each channel's place once
+
+
+def test_cancel_while_many_radar_files_are_looked_at_keeps_the_files_chosen_before(
+        qgis_app, make_dialog, project_store, tmp_path, monkeypatch):
+    from qgis.PyQt.QtWidgets import QProgressDialog
+    first = _channel_files(tmp_path, "Site_000", 0.0)
+    more = [p for k in range(1, 4) for p in _channel_files(tmp_path, f"Site_{k:03d}", 3.0 * k)]
+    st, prj = project_store
+    dlg = make_dialog(st, prj)
+    dlg.set_files([str(p) for p in first])
+    rows = dlg.files_box.targets()
+    asked = []
+
+    def cancelled(self):
+        asked.append(self.labelText())
+        return len(asked) > 2
+    monkeypatch.setattr(QProgressDialog, "wasCanceled", cancelled)
+    dlg.set_files([str(p) for p in first + more])
+    assert asked[:2] == ["Looking at file 1 of 12…", "Looking at file 2 of 12…"]
+    assert dlg.files_box.targets() == rows                     # as before the Cancel
+    monkeypatch.setattr(QProgressDialog, "wasCanceled", lambda self: False)
+    dlg.set_files([str(p) for p in first + more])
+    assert len(dlg.files_box.targets()) == 12
 
 
 def test_the_files_table_takes_the_height_the_dialog_has_left(
