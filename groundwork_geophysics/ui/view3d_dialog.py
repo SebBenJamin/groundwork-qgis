@@ -89,6 +89,13 @@ BOREHOLE_TIP = "The diameter of the borehole columns in 3D.\nAuto: {} m from the
 STATION_LABEL = "Station sphere size"
 STATION_TIP = ("The diameter of the station spheres in 3D, while their 3D style is the "
                "plugin's own.\nAuto: {} m from the station spacing")
+#: asked before cells are built that need much of the memory free now (``ask_cells``)
+CELLS_QUESTION = ("The models shown as cells make {cells} cells in 3D. They need about "
+                  "{need} GB of memory, and {free} GB is free now: QGIS may become very slow "
+                  "or close.\n\nShown as point clouds or section pictures, the same models "
+                  "need far less memory.")
+CELLS_ANYWAY = "Show as Cells Anyway"
+CELLS_OTHER = "Choose Another Look"
 MAX_SIZE = 50.0                         # m
 _KIND, _ID = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1
 
@@ -106,6 +113,33 @@ def _size_box(value: float | None, auto: float, tip: str) -> QgsDoubleSpinBox:
     box.setValue(value or 0.0)
     box.setToolTip(tip.format(QLocale().toString(float(auto), "f", 2)))
     return box
+
+
+def _gb(n_bytes: float) -> str:
+    return QLocale().toString(n_bytes / 1024 ** 3, "f", 1)
+
+
+def cells_question_box(parent, cells: int, need: int, free: int):
+    """The question asked before building cells that need much of the free memory: the
+    box, with ``CELLS_OTHER`` its default and what Esc gives (``ask_cells``)."""
+    from qgis.PyQt.QtWidgets import QMessageBox
+    box = QMessageBox(QMessageBox.Icon.Warning, TITLE,
+                      CELLS_QUESTION.format(cells=QLocale().toString(int(cells)),
+                                            need=_gb(need), free=_gb(free)),
+                      QMessageBox.StandardButton.NoButton, parent)
+    box.setObjectName("cells_question")
+    anyway = box.addButton(CELLS_ANYWAY, QMessageBox.ButtonRole.AcceptRole)
+    other = box.addButton(CELLS_OTHER, QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(other)
+    box.setEscapeButton(other)
+    return box, anyway
+
+
+def ask_cells(parent, cells: int, need: int, free: int) -> bool:
+    """True when the user still wants the cells built (``CELLS_ANYWAY``)."""
+    box, anyway = cells_question_box(parent, cells, need, free)
+    box.exec()
+    return box.clickedButton() is anyway
 
 
 def _swath_text(group) -> str:
@@ -158,6 +192,7 @@ class View3dDialog(QDialog):
         self.budget_note.setObjectName("budget_note")
         self.budget_note.hide()
         self.buttons = None                     # made below; the note sets OK and Apply
+        self.stay_open = False                  # see ``_ok``
         for profile in store.profiles():
             top = QTreeWidgetItem([profile.name])
             top.setFlags(top.flags() | Qt.ItemFlag.ItemIsUserCheckable
@@ -280,8 +315,12 @@ class View3dDialog(QDialog):
         set_reading_order(self)
 
     def _ok(self) -> None:
+        # a slot of ``applied`` sets ``stay_open`` when the user chose another look in the
+        # question before building cells (``ask_cells``): the dialog stays as it is then
+        self.stay_open = False
         self.applied.emit()
-        self.accept()
+        if not self.stay_open:
+            self.accept()
 
     def picture_count(self) -> int:
         """The section pictures the ticks give: one per profile (one that can be shown) with

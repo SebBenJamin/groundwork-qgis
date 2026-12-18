@@ -75,6 +75,9 @@ class WorkbenchPlugin:
         self._prepared_3d: set = set()          # 3D files a task tried and could not make
         self._prepare_tasks: list = []          # the running "Preparing 3D" tasks
         self._waiting_3d: list = []             # refills asked for while one prepares
+        #: Show in 3D's Apply or OK waiting for its refill: (the choice before, the choice
+        #: asked for, the dialog); its cells are asked about before they are built
+        self._cells_ask: tuple | None = None
         self.style_watch: StyleWatch | None = None
         self._context_logged: set[tuple[str, str]] = set()
         self.dock: SectionDock | None = None
@@ -676,6 +679,7 @@ class WorkbenchPlugin:
         if ids and self.model_reader.request(ids, again):
             return True
         from .ui.view3d_prepare import Prepare3DTask, keep_results, pending_3d
+        ask, self._cells_ask = self._cells_ask, None
         try:
             jobs = [j for j in pending_3d(store, provider, project)
                     if j.path not in self._prepared_3d]
@@ -685,6 +689,8 @@ class WorkbenchPlugin:
             return False
         if not jobs:
             return False
+        if ask is not None and not self._cells_fit(jobs, ask):
+            return True                         # nothing built, the 3D layers as they were
         task = Prepare3DTask(jobs)
         self._prepare_tasks.append(task)
 
@@ -710,6 +716,35 @@ class WorkbenchPlugin:
         from qgis.core import QgsApplication
         QgsApplication.taskManager().addTask(task)
         return True
+
+    def _cells_fit(self, jobs, ask: tuple) -> bool:
+        """Show in 3D's Apply or OK is about to build cells: when they would take much of
+        the memory free now (``view3d_prepare.cells_too_big``), ask first. True to build
+        them; False after Choose Another Look: the choice before is kept and Show in 3D
+        shows the choice asked for again, to pick another look. Only the dialog's path asks
+        (scripts calling ``view3d_layers.sync`` are not asked)."""
+        from .core.memory import free_bytes
+        from .ui.view3d_dialog import ask_cells
+        from .ui.view3d_prepare import cells_too_big
+        free = free_bytes()
+        big = cells_too_big(jobs, free)
+        if big is None:
+            return True
+        from qgis.PyQt import sip
+        before, asked, dialog = ask
+        # Apply keeps the dialog open; after OK it is closed (and deleted) by now
+        open_ = dialog is not None and not sip.isdeleted(dialog) and dialog.isVisible()
+        parent = dialog if open_ else self.iface.mainWindow()
+        if ask_cells(parent, big[0], big[1], free):
+            return True
+        view3d_layers.write_choice(QgsProject.instance(), before)
+        if open_:
+            dialog.stay_open = True             # OK asked at once: it does not close
+            dialog.raise_()
+            dialog.activateWindow()
+        else:
+            self.show_in_3d(asked)
+        return False
 
     def _fill_3d(self, create: bool, boreholes: bool) -> dict:
         if self.provider is None or self._syncing_3d:
@@ -810,10 +845,11 @@ class WorkbenchPlugin:
         show = QMessageBox.information if result is not None else QMessageBox.warning
         show(parent, export_dialog.TITLE, message)
 
-    def show_in_3d(self):
+    def show_in_3d(self, choice=None):
         """Show in 3D…: pick the models and boreholes in a non-modal dialog (one at a time;
         asked again, it comes to the front); Apply and OK make the layers follow the
-        choice."""
+        choice. ``choice``: the ticks and looks the dialog opens with (the project's by
+        default)."""
         from qgis.PyQt.QtGui import QGuiApplication
         from qgis.PyQt.QtCore import Qt as QtNs
 
@@ -844,7 +880,7 @@ class WorkbenchPlugin:
                 with_boreholes = profiles_with_boreholes(self.store, self.provider)
                 with_soundings = profiles_with_soundings_of(
                     self.provider, [p.id for p in self.store.profiles()], project)
-                dialog = View3dDialog(self.store, read_choice(project), local=local,
+                dialog = View3dDialog(self.store, choice or read_choice(project), local=local,
                                       parent=self.iface.mainWindow(),
                                       with_boreholes=with_boreholes,
                                       with_soundings=with_soundings,
@@ -909,7 +945,11 @@ class WorkbenchPlugin:
             return
         project = QgsProject.instance()
         choice = dialog.choice()
+        before = view3d_layers.read_choice(project)
         write_choice(project, choice)
+        # cells that would take much of the free memory are asked about before they are
+        # built, once the models are read (``_cells_fit``)
+        self._cells_ask = (before, choice, dialog)
         # the chosen size, or one fitting the stations imported since
         project_actions.fit_station_spheres(self.store, project,
                                             (choice.station_size or 0) / 2 or None)

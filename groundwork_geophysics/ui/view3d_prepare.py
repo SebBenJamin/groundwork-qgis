@@ -13,6 +13,40 @@ from qgis.core import QgsTask
 from . import view3d_layers as v3
 
 TASK_TITLE = "Preparing 3D"
+#: the memory one cell of "Models in 3D" takes inside QGIS: its feature, geometry and
+#: attributes in the memory layer, about 2.8 KB as measured on QGIS 4.2. It is QGIS's own
+#: cost per feature, not a property of a survey
+CELL_BYTES = 2800
+#: ask before building cells that would take more than this share of the memory free now:
+#: QGIS itself, the 3D view's scene and other programs need the rest, and free memory
+#: shrinks while the cells are made
+ASK_SHARE = 0.5
+#: ... and never for less than this (about 180,000 cells): a small project is never asked
+ASK_FLOOR = 512 * 1024 ** 2
+
+
+def cells_in(jobs) -> int:
+    """How many cells the "cells" jobs make (each model's cells; those the section leaves
+    out are counted too: an upper bound, at no cost)."""
+    count = 0
+    for job in jobs:
+        if job.kind == "cells":
+            mesh = getattr(job.section_layer, "mesh", None)
+            count += 0 if mesh is None else len(mesh.cells)
+    return count
+
+
+def cells_too_big(jobs, free: int | None) -> tuple[int, int] | None:
+    """(cells, bytes they need) when building the cells of ``jobs`` would take more than
+    ``ASK_SHARE`` of ``free`` bytes (and more than ``ASK_FLOOR``); None otherwise, and when
+    the free memory is not known (``free`` None)."""
+    if free is None:
+        return None
+    count = cells_in(jobs)
+    need = count * CELL_BYTES
+    if need <= ASK_FLOOR or need <= ASK_SHARE * free:
+        return None
+    return count, need
 
 
 @dataclass

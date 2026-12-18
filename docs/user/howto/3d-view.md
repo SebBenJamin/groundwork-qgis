@@ -176,7 +176,10 @@ A drag turns the view as usual, and QGIS's current 3D tool (identify, measure) s
 - A style or size you set yourself stays when the plugin rebuilds a layer.
 - A very large model (hundreds of thousands of cells) makes **Cells** slow: show it **Smooth**,
   or fewer models at once. A survey of hundreds of profiles shown as **Cells** needs more
-  memory than most computers have: show it as **Point Cloud** or **Section Picture**.
+  memory than most computers have: show it as **Point Cloud** or **Section Picture**. When
+  the cells about to be built would need much of the memory free at that moment, **Apply**
+  and **OK** ask first and say how much: **Choose Another Look** (the default) builds
+  nothing and goes back to **Show in 3D…**; **Show as Cells Anyway** builds them.
 
 ### Your own 3D map view
 

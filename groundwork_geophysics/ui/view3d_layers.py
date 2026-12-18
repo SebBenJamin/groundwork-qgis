@@ -2557,7 +2557,9 @@ def sync(store, provider, project: QgsProject, create: bool = False,
     project was opened; it is removed when nothing needs it any more. Ids that no longer
     exist are ignored; a model that cannot be read is left out (and logged). Without
     ``boreholes`` (only a section style changed) the borehole layer is left as it is, but
-    for soundings coloured by their section's scale (``sounding_colours``)."""
+    for soundings coloured by their section's scale (``sounding_colours``). Cells are built
+    without asking: the question before cells that need much of the free memory belongs to
+    Show in 3D's Apply and OK (``plugin._cells_fit``, ``view3d_prepare.cells_too_big``)."""
     with one_refill(), store.reading():         # one open store for all its questions
         return _sync(store, provider, project, create, boreholes)
 
