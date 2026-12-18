@@ -1177,17 +1177,20 @@ def reduce_image(placed: PlacedTraces, max_width: int = 4096, max_height: int = 
     first_own = np.searchsorted(col, np.arange(w))
     count = np.where(own > 0, own, 1)
     start = np.where(own > 0, first_own, 0)
-    src = np.concatenate([np.arange(st, st + c) if o else np.array([nearest[j]])
-                          for j, (st, c, o) in enumerate(zip(start, count, own))])
     col_start = np.concatenate([[0], np.cumsum(count)[:-1]])
+    # per column its own traces one after the other, else the one nearest to its centre
+    first = np.where(own > 0, start, nearest).astype(np.int64)
+    src = np.repeat(first, count) + (np.arange(int(count.sum())) - np.repeat(col_start, count))
 
     if (zt == zt[0]).all() and w * sec.n_samples <= 32 * _BLOCK:
         # one top for all traces: every trace maps samples to rows alike, so the columns can be
         # reduced first (same result, far less work)
         a = _columns(a, src, col_start, count, mute)
-        mute = None                                 # the columns hold NaN where muted
-        zt = np.full(w, zt[0])
-        src, col_start, count = np.arange(w), np.arange(w), np.ones(w, np.int64)
+        zc = zmax - (np.arange(h) + 0.5) * dz       # row centres
+        # (the columns hold NaN where muted) every column maps samples to rows alike: the
+        # rows are worked out once for all of them
+        return _flat_rows(a, float(zt[0]), placed.depths, d_edges, zc, zmax, dz), \
+            (s0, s1, zmin, zmax)
 
     image = np.full((h, w), np.nan, np.float32)
     zc = zmax - (np.arange(h) + 0.5) * dz           # row centres
@@ -1223,6 +1226,33 @@ def _columns(a, src, col_start, count, mute=None) -> np.ndarray:
         out[j0:j1] = vals if hi - lo == j1 - j0 else _strongest(vals, col_start[j0:j1] - lo, axis=0)
         j0 = j1
     return out
+
+
+def _flat_rows(cols, top: float, depths, d_edges, zc, zmax, dz) -> np.ndarray:
+    """(h, w) float32: the columns ``cols`` (w, n_samples) on the image rows, every column
+    hung from the same ``top``: as ``_trace_rows`` makes them (the strongest sample per row,
+    else the nearest sample, NaN above and below the samples), with which sample each row
+    takes worked out once for all columns. Same values, bit for bit."""
+    h, ns = zc.size, depths.size
+    d = top - zc                                    # depth of each row centre below the top
+    k = np.searchsorted(d_edges, d, side="right") - 1
+    k = np.where(d == d_edges[-1], ns - 1, k)
+    inside = (k >= 0) & (k < ns)
+    k = np.clip(k, 0, ns - 1)
+    # the rows that hold sample centres, and where each run of samples in one row starts
+    r = np.clip(np.floor((zmax - top + depths) / dz).astype(np.int64), 0, h - 1)
+    starts = np.flatnonzero(np.r_[True, r[1:] != r[:-1]])
+    one_each = starts.size == ns                    # no row holds two sample centres
+    w = cols.shape[0]
+    image = np.empty((h, w), np.float32)
+    step = max(1, _BLOCK // max(h, ns))
+    for j0 in range(0, w, step):
+        vals = cols[j0:j0 + step]
+        rows = vals[:, k]
+        rows[:, ~inside] = np.nan
+        rows[:, r[starts]] = vals if one_each else _strongest(vals, starts, axis=1)
+        image[:, j0:j0 + step] = rows.T
+    return image
 
 
 def _cells(span: float, widths: np.ndarray, cap: int) -> int:

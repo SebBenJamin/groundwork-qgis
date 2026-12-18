@@ -853,3 +853,26 @@ def test_the_flat_top_of_a_densely_sampled_wavelet_is_not_taken_for_clipped():
     wave = np.where((t >= 100) & (t < 500), np.sin((t - 100) * 2 * np.pi / 400), 0.0) * 1000
     s = _section(np.tile(wave.astype(np.float32), (20, 1)), step=1e-9)
     assert first_arrival(s) == pytest.approx(104e-9, abs=1e-9)     # 5 % of the top
+
+
+@pytest.mark.parametrize("caps", [(4096, 4096), (40, 25), (17, 300)])
+def test_a_flat_topped_picture_is_the_same_as_worked_out_trace_by_trace(monkeypatch, caps):
+    """The rows of a section hung from one top are worked out once for all columns; the
+    picture is the same, bit for bit, as when each trace is put on the rows by itself (the
+    way taken for a section whose top varies, forced here by a tiny block size)."""
+    import groundwork_geophysics.core.trace_section as ts
+    rng = np.random.default_rng(7)
+    a = rng.normal(size=(60, 90)).astype(np.float32)
+    x = np.sort(np.cumsum(rng.uniform(0.1, 1.0, 60)))
+    x[10:13] = x[10]                                    # traces at one place
+    for velocity in (ts.Velocity(0.1e9), ts.Velocity(table=((0.0, 0.08e9), (40e-9, 0.12e9)))):
+        placed = ts.place(ts.TraceSection(a, x, 0.0, 1e-9, "time"), 20.0, velocity)
+        mute = rng.random(a.shape) < 0.1
+        mute[5] = True
+        for m in (None, mute):
+            once, e1 = ts.reduce_image(placed, *caps, amplitudes=a * 2, mute=m)
+            with monkeypatch.context() as mp:
+                mp.setattr(ts, "_BLOCK", 1)
+                each, e2 = ts.reduce_image(placed, *caps, amplitudes=a * 2, mute=m)
+            assert e1 == e2 and once.shape == each.shape
+            assert once.tobytes() == each.tobytes()
