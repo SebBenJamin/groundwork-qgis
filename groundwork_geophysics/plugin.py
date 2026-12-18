@@ -99,6 +99,7 @@ class WorkbenchPlugin:
         self._view3d_timer = None
         self._view3d_boreholes = False          # the next refill also gathers boreholes
         self._view3d_stale = False              # a refill waits for a 3D view to open
+        self._strips_arriving = False           # only web strips arrived: no 3D refill
         self.view3d_action = None
         self.package_action = None
         self.export_action = None
@@ -346,6 +347,7 @@ class WorkbenchPlugin:
                                             exclude=lambda: own_layer_ids(store, project),
                                             cache_dir=cache_folder(store))
             self.gatherer.background = True             # a web strip never freezes QGIS
+            self.gatherer.on_strips = self._strips_arrived
             self.provider.refresh_web_layers = self.gatherer.refresh_web_layers
             self.provider.has_web_layers = self.gatherer.uses_web_layers
             self.provider.finish_context_fetches = self.gatherer.finish_fetches
@@ -474,6 +476,8 @@ class WorkbenchPlugin:
     def _schedule_3d(self, boreholes: bool = False) -> None:
         """A section style changed (or, with ``boreholes``, the data or context): refill
         the 3D layers once things settle."""
+        if self._strips_arriving:               # drawn in the section only
+            return
         self._view3d_boreholes = self._view3d_boreholes or boreholes
         if self._view3d_timer is None:
             self._view3d_timer = QTimer()
@@ -482,11 +486,30 @@ class WorkbenchPlugin:
                 lambda: self._sync_3d(boreholes=self._view3d_boreholes))
         self._view3d_timer.start(300)
 
+    def _strips_arrived(self) -> None:
+        """Strips from web layers arrived: the section draws them; nothing in 3D shows them,
+        so the 3D layers are not refilled."""
+        if self.provider is None:
+            return
+        self._strips_arriving = True
+        try:
+            self.provider.notify_strips()
+        finally:
+            self._strips_arriving = False
+
     def _interp_changed_3d(self) -> None:
         """The interpretation was edited: the 3D view's section pictures draw it, so they
         are refilled when a 3D map view is open; otherwise they are only noted as out of date
         (as ``_fill_3d`` does), since an edit takes no model or profile out of the 3D
-        layers."""
+        layers. Nothing is done when no section picture paints the interpretation: then
+        nothing in 3D shows it."""
+        try:
+            painted = view3d_layers.paints_interpretation(
+                self.provider.store, view3d_layers.read_choice(QgsProject.instance()))
+        except Exception:                       # cannot tell: refilled as before
+            painted = True
+        if not painted:
+            return
         if view3d_view.views_open(self.iface):
             self._schedule_3d()
         else:
@@ -508,12 +531,16 @@ class WorkbenchPlugin:
         if self._prepare_tasks:                 # filled when the running preparation is done
             self._waiting_3d.append((create, boreholes, then))
             return {}
-        if (create or view3d_view.views_open(self.iface)) and \
-                self._prepare_3d_first(create, boreholes, then):
-            return {}
-        layers = self._fill_3d(create, boreholes)
-        if then is not None:
-            then(layers)
+        # one refill: the chosen models are gathered once for preparing, filling and the box
+        # ``then`` asks for, not by each step again; the store is read in one pass
+        with view3d_layers.one_refill():
+            with self.provider.store.reading():
+                if (create or view3d_view.views_open(self.iface)) and \
+                        self._prepare_3d_first(create, boreholes, then):
+                    return {}
+                layers = self._fill_3d(create, boreholes)
+            if then is not None:
+                then(layers)
         return layers
 
     def _prepare_3d_first(self, create: bool, boreholes: bool, then) -> bool:
@@ -531,7 +558,7 @@ class WorkbenchPlugin:
                 self._sync_3d(create, boreholes, then)
         if ids and self.model_reader.request(ids, again):
             return True
-        from .ui.view3d_prepare import Prepare3DTask, pending_3d
+        from .ui.view3d_prepare import Prepare3DTask, keep_results, pending_3d
         try:
             jobs = [j for j in pending_3d(store, provider, project)
                     if j.path not in self._prepared_3d]
@@ -549,8 +576,9 @@ class WorkbenchPlugin:
                 self._prepare_tasks.remove(task)
             # once: an empty cloud is no file, and is not asked for again. A file that was
             # written may be asked for again once it is gone: pictures are written anew
-            # when another number of them is shown, and never on the main thread
-            self._prepared_3d.update(j.path for j in task.ran if not j.path.exists())
+            # when another number of them is shown, and never on the main thread. Cells
+            # made are handed to the fill
+            self._prepared_3d.update(j.path for j in keep_results(task.ran))
             for error in task.errors:
                 QgsMessageLog.logMessage(f"3D view: {error}", MENU_TITLE,
                                          Qgis.MessageLevel.Warning)

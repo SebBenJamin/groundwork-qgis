@@ -21,6 +21,7 @@ import json
 import os
 import re
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -454,9 +455,11 @@ def _layer(store, project, kind: str, wanted: bool, create: bool) -> QgsVectorLa
     return layer
 
 
-def _edit(layer: QgsVectorLayer, drop_ids, features) -> list[int]:
+def _edit(layer: QgsVectorLayer, drop_ids, features, update: bool = True) -> list[int]:
     """Delete ``drop_ids`` and add ``features`` through the provider (by id, so a filter on
-    the layer never hides a feature from it); the ids of the added features."""
+    the layer never hides a feature from it); the ids of the added features. Without
+    ``update`` the caller asks the 3D view to rebuild the layer once, after all its edits
+    (``_updated``)."""
     provider = layer.dataProvider()
     if drop_ids:
         provider.deleteFeatures(list(drop_ids))
@@ -464,13 +467,19 @@ def _edit(layer: QgsVectorLayer, drop_ids, features) -> list[int]:
     if features:
         ok, out = provider.addFeatures(features)
         added = [f.id() for f in out] if ok else []
+    if update:
+        _updated(layer)
+    return added
+
+
+def _updated(layer: QgsVectorLayer) -> None:
+    """The layer's features changed: its extent, the map and the 3D view follow."""
     layer.updateExtents()
     layer.triggerRepaint()
     try:
         layer.trigger3DUpdate()
     except AttributeError:
         pass
-    return added
 
 
 def _fresh(layer: QgsVectorLayer) -> dict:
@@ -507,6 +516,12 @@ def _threshold(section_layer) -> float | None:
 
 
 def _model_features(layer, profile, dataset, section_layer, gap: float) -> list[QgsFeature]:
+    return cell_features(layer.fields(), profile, dataset, section_layer, gap)
+
+
+def cell_features(fields, profile, dataset, section_layer, gap: float) -> list[QgsFeature]:
+    """The model's cells as features with ``fields`` (any thread: plain NumPy and feature
+    objects, no layer)."""
     from ..core.colors import ColorScale
     from ..core.view3d import curtain_arrays, faces_wkb
     mesh = section_layer.mesh
@@ -514,7 +529,6 @@ def _model_features(layer, profile, dataset, section_layer, gap: float) -> list[
     cells = curtain_arrays(mesh, profile.chainage, scale.rgba(mesh.values),
                            _threshold(section_layer), gap,
                            keep_faded=section_layer.style.fade_mode != "blank")
-    fields = layer.fields()
     head = [profile.id, profile.name, dataset.id, dataset.name or dataset.id]
     colours = ["#%02x%02x%02x" % tuple(rgb) for rgb in cells.rgb.tolist()]
     out = []
@@ -545,23 +559,87 @@ def _chosen_models(store, choice: Choice) -> list[tuple]:
             for d in of_profile.get(profile.id, ())]
 
 
-def _drop(layer, built: dict, dataset_id: str) -> None:
+def paints_interpretation(store, choice: Choice) -> bool:
+    """Whether a section picture of the choice paints the interpretation: only then does an
+    edit of the interpretation change anything in 3D."""
+    if not choice.interpretation or not choice.models:
+        return False
+    if any(choice.looks.get(m) == "picture" for m in choice.models):
+        return True
+    return any(choice.look_for(d) == "picture" for _p, d in _chosen_models(store, choice))
+
+
+def _drop(layer, built: dict, dataset_id: str, update: bool = True) -> bool:
     entry = built.pop(dataset_id, None)
     if entry is not None:
-        _edit(layer, entry[1], [])
+        _edit(layer, entry[1], [], update)
+    return entry is not None
+
+
+#: the answers of the refill under way (``one_refill``), else None
+_refill: dict | None = None
+
+
+@contextmanager
+def one_refill():
+    """One refill of the 3D layers (preparing, filling, the box of what is shown), with no
+    return to the event loop inside: the chosen models are gathered (``_gather``) and each
+    profile asked whether it is local once while the section data stays as it is (the
+    provider's ``answers_key``), not by each step again. Nested refills are one refill."""
+    global _refill
+    if _refill is not None:
+        yield
+        return
+    _refill = {"local": {}, "gathered": None}
+    try:
+        yield
+    finally:
+        _refill = None
+
+
+def _answers_key(provider, profile_id: str):
+    """The provider's ``answers_key`` (None for one without: nothing is remembered)."""
+    key = getattr(provider, "answers_key", None)
+    try:
+        return None if key is None else (id(provider), profile_id, *key(profile_id))
+    except Exception:
+        return None
 
 
 def _is_local(provider, profile_id: str) -> bool:
+    memo = _refill
+    key = None if memo is None else _answers_key(provider, profile_id)
+    if key is not None and key in memo["local"]:
+        return memo["local"][key]
     try:
-        return bool(provider.is_local(profile_id))
+        answer = bool(provider.is_local(profile_id))
     except Exception:
-        return False
+        answer = False
+    if key is not None:
+        memo["local"][key] = answer
+    return answer
 
 
 def _gather(store, provider, choice: Choice) -> list[tuple]:
     """(profile, dataset, section layer or None) of every chosen model that still exists;
     None for a model on a local profile (no real heights: not in 3D) or one whose profile
-    could not be read (logged)."""
+    could not be read (logged). Inside ``one_refill`` gathered once for the same choice
+    while the section data stays as it is."""
+    memo = _refill
+    if memo is None:
+        return _gather_now(store, provider, choice)
+    key = (id(store), _answers_key(provider, ""))
+    kept = memo["gathered"]
+    if key[1] is not None and kept is not None and kept[0] == key and kept[1] == choice:
+        return list(kept[2])
+    gathered = _gather_now(store, provider, choice)
+    # the key after the gather: reading the models may have told a change
+    after = (id(store), _answers_key(provider, ""))
+    memo["gathered"] = (after, choice, list(gathered)) if after == key else None
+    return gathered
+
+
+def _gather_now(store, provider, choice: Choice) -> list[tuple]:
     out, by_profile = [], {}
     for profile, d in _chosen_models(store, choice):
         if profile.id not in by_profile:
@@ -734,9 +812,13 @@ def _sync_models(store, project, chosen, create: bool, gaps: dict):
         return None
     _upgrade_models(layer)
     built = _fresh(layer)
+    ready = dict(_cells_ready)                  # taken now, or out of date after this fill
+    _cells_ready.clear()
+    names = layer.fields().names()
+    changed = False                             # the 3D view rebuilds the layer once
     for profile, d, section_layer in chosen:
         if not _shown(section_layer):
-            _drop(layer, built, d.id)
+            changed |= _drop(layer, built, d.id, update=False)
             if section_layer is not None and section_layer.error:
                 _log(f"3D view: '{d.name or d.id}' left out: {section_layer.error}")
             continue
@@ -744,18 +826,78 @@ def _sync_models(store, project, chosen, create: bool, gaps: dict):
         signature = (_signature(section_layer, profile), profile.name, d.name, gap)
         if d.id in built and built[d.id][0] == signature:
             continue
+        made = ready.get((d.id, signature))     # made in the Prepare 3D task
         try:
-            features = _model_features(layer, profile, d, section_layer, gap)
+            if made is not None and made[0] == names:
+                features = made[1]
+            else:
+                features = _model_features(layer, profile, d, section_layer, gap)
         except Exception as exc:
             _log(f"3D view: '{d.name or d.id}' could not be shown: {exc}")
-            _drop(layer, built, d.id)
+            changed |= _drop(layer, built, d.id, update=False)
             continue
         old = built[d.id][1] if d.id in built else []
-        built[d.id] = (signature, _edit(layer, old, features))
+        built[d.id] = (signature, _edit(layer, old, features, update=False))
+        changed = True
     wanted = {d.id for _p, d, _la in chosen}
     for gone in [i for i in built if i not in wanted]:
-        _drop(layer, built, gone)
+        changed |= _drop(layer, built, gone, update=False)
+    if changed:
+        _updated(layer)
     return layer
+
+
+#: (dataset id, cells signature) -> (field names, features): cells made in the Prepare 3D
+#: task (``cells_pending``, ``keep_cells``), taken by the next fill (``_sync_models``)
+_cells_ready: dict = {}
+
+
+def _cell_plan(provider, gathered, choice: Choice) -> list:
+    """(profile, dataset, section layer, gap, signature) of the models shown as cells, as
+    ``_sync`` and ``_sync_models`` work them out."""
+    from ..core.view3d import curtain_gap
+    look = {d.id: choice.look_for(d) for _p, d, _la in gathered}
+    cells = [(p, d, la) for p, d, la in gathered
+             if look[d.id] == "section" and (not _shown(la) or _as_cells(la))]
+    pictured = [(p, d, la) for p, d, la in gathered if look[d.id] == "picture"]
+    gaps, _picture_gaps = _stack_gaps(provider, [c for c in cells if _shown(c[2])],
+                                      [c for c in pictured if _pictured(c[2])])
+    out = []
+    for profile, d, section_layer in cells:
+        if not _shown(section_layer):
+            continue
+        gap = gaps.get(d.id) or curtain_gap(profile.chainage.length)
+        out.append((profile, d, section_layer, gap,
+                    (_signature(section_layer, profile), profile.name, d.name, gap)))
+    return out
+
+
+def model_fields():
+    """The fields of "Models in 3D" (a copy)."""
+    from qgis.core import QgsFields
+    geometry, fields, _name, _style = _KINDS["models"]
+    return QgsFields(QgsVectorLayer(f"{geometry}?{fields.lstrip('&')}", "", "memory").fields())
+
+
+def cells_pending(project, provider, gathered, choice: Choice) -> list:
+    """(profile, dataset, section layer, gap, signature) of the models whose cells the next
+    fill would make anew and that are not made yet (main thread)."""
+    layer = layers_3d(project).get("models")
+    built = _built.get(layer.id(), {}) if layer is not None and layer.property(_FILLED) \
+        else {}
+    return [plan for plan in _cell_plan(provider, gathered, choice)
+            if not (plan[1].id in built and built[plan[1].id][0] == plan[4])
+            and (plan[1].id, plan[4]) not in _cells_ready]
+
+
+def short_hash(value) -> str:
+    """A short name for ``value`` (within one session: ``hash`` of arrays is not stable)."""
+    return hashlib.sha1(repr(value).encode(), usedforsecurity=False).hexdigest()[:10]
+
+
+def keep_cells(dataset_id: str, signature, fields, features) -> None:
+    """Cells made in the Prepare 3D task, for the next fill (main thread)."""
+    _cells_ready[(dataset_id, signature)] = (fields.names(), features)
 
 
 # -- smooth models as point clouds, contours as lines ---------------------------------------
@@ -1262,6 +1404,18 @@ def _interpretation(provider, profile_id: str):
     profile of an array radar with pieces drawn on other channels than the one shown, two
     more: None (no compared version) and the ids of those pieces, drawn paler as in the
     section (``interp_render.draw_interpretation``)."""
+    memo = _refill
+    key = None if memo is None else _answers_key(provider, profile_id)
+    if key is not None and key in memo.setdefault("interp", {}):
+        return memo["interp"][key]
+    answer = _interpretation_now(provider, profile_id)
+    after = None if key is None else _answers_key(provider, profile_id)
+    if after is not None and after[:3] == key[:3]:  # no change told meanwhile (the context
+        memo["interp"][after] = answer          # may have been gathered): the same for the
+    return answer                               # fill as for preparing
+
+
+def _interpretation_now(provider, profile_id: str):
     try:
         snap = provider.snapshot(profile_id)
     except Exception as exc:
@@ -1814,21 +1968,37 @@ def _surface_at(line, s: float) -> float | None:
     return float(np.interp(s, line[0], line[1]))
 
 
-def _borehole_rows(store, provider, project, choice: Choice) -> list[tuple]:
+def _borehole_rows(store, provider, project, choice: Choice, notes: dict | None = None,
+                   only: str | None = None, seen: set | None = None) -> list[tuple]:
     """(profile id, label, source layer name, ``BoreholeInterval``) of the ticked profiles'
-    boreholes and soundings (a sounding: one interval per layer). A local profile shows
-    neither in 3D: its heights mean nothing there."""
+    boreholes and soundings (a sounding: one interval per layer; a column near two profiles
+    once, with the first). A local profile shows neither in 3D: its heights mean nothing
+    there. ``notes`` (when given) is told what the rows came from besides the section data:
+    "layers" (source layer id -> its name), "failed" (a profile could not be gathered),
+    "claimed" (profile id -> the columns it holds) and "parts" (profile id -> what its
+    soundings coloured by the section's scale take their colours from, ``_colour_part``).
+    ``only``: the rows of that profile alone, its columns not among ``seen``."""
     from ..core.context import is_column
-    rows, seen = [], set()
+    notes = {} if notes is None else notes
+    notes.update(layers={}, failed=False, claimed={}, parts={})
+    rows, seen = [], set() if seen is None else set(seen)
     for profile in store.profiles():
         if profile.id not in choice.boreholes or _is_local(provider, profile.id):
             continue                                # a local section has no place in 3D
+        if only is not None and profile.id != only:
+            continue
         try:
             # the columns only: the ties would read the models of every crossing profile
             items = provider.drawn_context(profile.id, ties=False)
         except Exception as exc:
             _log(f"3D view: boreholes of '{profile.name}' could not be gathered: {exc}")
+            notes["failed"] = True
             continue
+        claimed = notes["claimed"][profile.id] = []
+        if items is not None:
+            part = _colour_part(provider, profile.id, items)
+            if part is not None:
+                notes["parts"][profile.id] = part
         line, colours = None, None
         for point in [] if items is None else items.points:
             if not is_column(point):
@@ -1837,12 +2007,15 @@ def _borehole_rows(store, provider, project, choice: Choice) -> list[tuple]:
             if key in seen:
                 continue
             seen.add(key)
+            claimed.append(key)
             surface = None
             if point.z_top is None:                 # only then is the drawn surface needed
                 line = _surface_line(provider, profile.id) if line is None else line
                 surface = _surface_at(line, point.s)
             source = project.mapLayer(point.layer_id) if point.layer_id else None
             name = source.name() if source is not None else ""
+            if point.layer_id:
+                notes["layers"][point.layer_id] = name
             if point.kind == "sounding":
                 colours = _sounding_colours(provider, profile.id, items) if colours is None \
                     else colours
@@ -1853,6 +2026,25 @@ def _borehole_rows(store, provider, project, choice: Choice) -> list[tuple]:
             for iv in intervals:
                 rows.append((profile.id, point.label, name, iv))
     return rows
+
+
+def _colour_part(provider, profile_id: str, items):
+    """What the colours of the profile's soundings coloured by its section's scale depend
+    on that a redraw may change: the sounding entries' settings and the scales they take
+    (``section_scale``); None when none is coloured so."""
+    from ..core.context_settings import SoundingSetting
+    from ..section.sounding_draw import section_scale
+    entries = sorted({p.entry for p in items.points if p.kind == "sounding"})
+    settings = {e: items.sounding_views.get(e) or SoundingSetting("") for e in entries}
+    by_section = [e for e in entries if settings[e].colour not in ("own", "style")]
+    if not by_section:
+        return None
+    try:
+        layers = provider.layers(profile_id)
+    except Exception:                       # as ``_sounding_colours``: no scale to lend
+        layers = []
+    return (repr(sorted(settings.items())),
+            tuple(repr(section_scale(settings[e], layers)) for e in by_section))
 
 
 def _column_key(point) -> tuple:
@@ -1945,12 +2137,32 @@ def _sync_boreholes(store, provider, project, choice: Choice, create: bool, may_
     if layer is None:
         _sync_borehole_names(store, project, [], may_create)
         return None
-    rows = _borehole_rows(store, provider, project, choice)
-    _sync_borehole_names(store, project, _collars(rows), may_create)
     radius = (choice.borehole_width or auto_borehole_width(store)) / 2
-    signature = [(pid, label, lid, iv) for pid, label, lid, iv in rows] + [radius]
     built = _fresh(layer)
-    built["hidden"] = _hidden(store, choice)
+    hidden = _hidden(store, choice)
+    key = _rows_key(store, provider, choice, radius, hidden)
+    if key is not None and built.get("rows_key") == key and "rows" in built \
+            and all(_layer_name(project, lid) == name
+                    for lid, name in built.get("row_layers", {}).items()):
+        # nothing the columns are made of has changed since they were built: the section
+        # data told no change, the same boreholes are ticked and hidden, the same size
+        _sync_borehole_names(store, project, built["collars"], may_create)
+        built["hidden"] = hidden
+        return layer
+    notes: dict = {}
+    rows = _borehole_rows(store, provider, project, choice, notes)
+    collars = _collars(rows)
+    _sync_borehole_names(store, project, collars, may_create)
+    signature = [(pid, label, lid, iv) for pid, label, lid, iv in rows] + [radius]
+    built["hidden"] = hidden
+    built["parts"], built["claimed"] = notes["parts"], notes["claimed"]
+    # remembered only when every profile could be gathered (a passing error is tried again)
+    # and no change was told meanwhile
+    after = _rows_key(store, provider, choice, radius, hidden)
+    same = key is not None and after is not None and \
+        all(a[2] == b[2] for a, b in zip(key[0], after[0]))
+    built["rows_key"] = after if same and not notes["failed"] else None
+    built["row_layers"], built["collars"] = notes["layers"], collars
     if built.get("rows") == signature:
         return layer
     features = []
@@ -1961,9 +2173,73 @@ def _sync_boreholes(store, provider, project, choice: Choice, create: bool, may_
                          float(iv.z_top - iv.z_bottom)])
         features.append(f)
     layer.dataProvider().truncate()
-    _edit(layer, [], features)
+    fids = _edit(layer, [], features)
     built["rows"] = signature
+    built["fids"] = fids if len(fids) == len(rows) else None
     return layer
+
+
+def _recolour_boreholes(store, provider, project, choice: Choice, layer) -> bool:
+    """A redraw: the soundings coloured by their section's scale take the scale it has now
+    (only the profiles whose scale changed are gathered again, and only the colours of
+    their columns change). False when that is not enough (hidden boreholes, other sounding
+    settings, columns that differ in more than colour): the boreholes are refilled then."""
+    built = _built.get(layer.id(), {})
+    if built.get("hidden") != _hidden(store, choice):
+        return False
+    parts = built.get("parts") or {}
+    changed = {}
+    for pid, part in parts.items():
+        try:
+            items = provider.drawn_context(pid, ties=False)
+        except Exception:
+            return False
+        now = None if items is None else _colour_part(provider, pid, items)
+        if now != part:
+            if now is None or now[0] != part[0]:    # other settings: more than colours
+                return False
+            changed[pid] = now
+    if not changed:
+        return True
+    rows, fids, claimed = built.get("rows"), built.get("fids"), built.get("claimed") or {}
+    if rows is None or fids is None:
+        return False
+    field = layer.fields().indexOf("color")
+    values: dict = {}
+    for pid in changed:
+        others = {k for p, keys in claimed.items() if p != pid for k in keys}
+        notes: dict = {}
+        new = _borehole_rows(store, provider, project, choice, notes, only=pid, seen=others)
+        span = [i for i, row in enumerate(rows[:-1]) if row[0] == pid]
+        if notes["failed"] or len(new) != len(span) or any(
+                rows[i][:3] != row[:3]
+                or replace(rows[i][3], rgb=row[3].rgb) != row[3] for i, row in zip(span, new)):
+            return False
+        for i, row in zip(span, new):
+            if rows[i][3].rgb != row[3].rgb:
+                values[fids[i]] = {field: QColor(*row[3].rgb).name()}
+            rows[i] = row
+        parts[pid] = changed[pid]
+    if values:
+        layer.dataProvider().changeAttributeValues(values)
+        _updated(layer)
+    return True
+
+
+def _rows_key(store, provider, choice: Choice, radius: float, hidden: tuple):
+    """What the borehole columns depend on besides the section data: the provider's change
+    count and whether each ticked profile's context is still the one gathered
+    (``answers_key``: a context dropped and gathered anew counts as changed); None when the
+    provider cannot say."""
+    states = tuple(_answers_key(provider, pid) for pid in sorted(choice.boreholes))
+    if any(state is None for state in states):
+        return None
+    return (states, tuple(p.id for p in store.profiles()), radius, hidden)
+
+
+def _layer_name(project, layer_id: str) -> str:
+    layer = project.mapLayer(layer_id)
+    return layer.name() if layer is not None else ""
 
 
 def _hidden(store, choice: Choice) -> tuple:
@@ -2005,6 +2281,11 @@ def shown_box(store, provider, project: QgsProject) -> tuple | None:
     shows in 3D: the ticked models under their profile lines (in any look) and the borehole
     columns; ``None`` when nothing is shown. From the models themselves, as a section
     picture's own extent is in the earth frame and a fresh point cloud has no heights yet."""
+    with one_refill(), store.reading():         # one open store for its questions
+        return _shown_box(store, provider, project)
+
+
+def _shown_box(store, provider, project: QgsProject) -> tuple | None:
     from ..section.data import layer_bounds
     xs, ys, zs = [], [], []
     for profile, _d, section_layer in _gather(store, provider, read_choice(project)):
@@ -2103,8 +2384,9 @@ def sync(store, provider, project: QgsProject, create: bool = False,
     ``create`` (the user asked) or when a model's mode newly needs it, never just because the
     project was opened; it is removed when nothing needs it any more. Ids that no longer
     exist are ignored; a model that cannot be read is left out (and logged). Without
-    ``boreholes`` (only a section style changed) the borehole layer is left as it is."""
-    with store.reading():                       # one open store for all its questions
+    ``boreholes`` (only a section style changed) the borehole layer is left as it is, but
+    for soundings coloured by their section's scale (``sounding_colours``)."""
+    with one_refill(), store.reading():         # one open store for all its questions
         return _sync(store, provider, project, create, boreholes)
 
 
@@ -2177,8 +2459,9 @@ def _sync(store, provider, project: QgsProject, create: bool, boreholes: bool) -
     _sweep_pictures(cloud_folder(store), in_use | planned)
     layer = layers_3d(project).get("boreholes")
     if not boreholes and layer is not None:
-        # a redraw: of the boreholes, only hiding or showing one in a section can change
-        boreholes = _built.get(layer.id(), {}).get("hidden") != _hidden(store, choice)
+        # a redraw: of the boreholes, only hiding or showing one in a section can change,
+        # and the colours of soundings coloured by their section's scale
+        boreholes = not _recolour_boreholes(store, provider, project, choice, layer)
     if boreholes or layer is None:
         layer = _sync_boreholes(store, provider, project, choice, create, may_create)
     elif before is not None:    # a redraw: the borehole names stay as the last sync left them

@@ -4,7 +4,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from matplotlib import colormaps
 
 COLORMAPS: list[str] = ["Spectral_r", "turbo", "jet", "viridis", "RdYlBu_r", "gray", "gray_r"]
 
@@ -47,6 +46,7 @@ class ColorScale:
             table = np.asarray(self.lut, dtype=np.uint8).reshape(-1, 4)
             out = table[np.rint(t * (len(table) - 1)).astype(int)].copy()
         else:
+            from matplotlib import colormaps   # here, not at plugin start (slow import)
             out = np.rint(colormaps[self.cmap](t) * 255).astype(np.uint8)
         out[~valid, :] = 0
         return out

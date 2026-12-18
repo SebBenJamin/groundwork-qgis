@@ -1,5 +1,6 @@
 """The 3D view's slow part, computed in a QGIS task: the point clouds, contour lines and
-section pictures of the chosen models that have no file yet. ``pending_3d`` lists them on
+section pictures of the chosen models that have no file yet, and the cells of the models
+shown as cells that are not built yet (handed to the fill: ``keep_results``). ``pending_3d`` lists them on
 the main thread (with plain copies of what they need), ``run_job3d`` computes one anywhere;
 filling the 3D layers afterwards (``view3d_layers.sync``) only picks up the files."""
 from __future__ import annotations
@@ -16,7 +17,7 @@ TASK_TITLE = "Preparing 3D"
 
 @dataclass
 class Job3D:
-    kind: str                       # "cloud", "contours" or "picture"
+    kind: str                       # "cloud", "contours", "picture" or "cells"
     path: Path
     name: str
     crs_authid: str
@@ -37,19 +38,34 @@ class Job3D:
     place: object = None
     #: how coarse the picture is drawn (``view3d_layers.picture_level`` of all shown)
     level: int = 0
+    #: cells: the fields of "Models in 3D", what they are made of (``_sync_models``' signature)
+    #: and, once made, the features
+    fields: object = None
+    signature: object = None
+    result: object = None
 
 
 def pending_3d(store, provider, project) -> list[Job3D]:
     """The clouds, contour lines and section pictures the current 3D choice needs and that
     have no file yet (main thread; the chosen models must have been read)."""
-    with store.reading():                       # one open store for all its questions
+    with v3.one_refill(), store.reading():      # one open store, one gather
         return _pending(store, provider, project)
 
 
 def _pending(store, provider, project) -> list[Job3D]:
     choice = v3.read_choice(project)
     jobs, topos = [], {}
-    for profile, d, la in v3._gather(store, provider, choice):
+    gathered = v3._gather(store, provider, choice)
+    plans = v3.cells_pending(project, provider, gathered, choice)
+    fields = v3.model_fields() if plans else None
+    for profile, d, la, gap, signature in plans:
+        # no file: the path only names the job (the plugin asks for one that failed once)
+        path = v3.cloud_folder(store) / f"cells-{d.id}-{v3.short_hash(signature)}"
+        mine = replace(profile, xy=profile.xy.copy(), metadata=dict(profile.metadata))
+        jobs.append(Job3D("cells", path, d.name or d.id, store.crs_authid, mine, d,
+                          replace(la, style=replace(la.style)), None, gap=gap,
+                          fields=fields, signature=signature))
+    for profile, d, la in gathered:
         if not v3._shown(la):
             continue
         if profile.id not in topos:
@@ -111,8 +127,27 @@ def run_job3d(job: Job3D) -> None:
         v3._write_picture(job.path, job.crs_authid, job.transform_context, job.profile,
                           job.layers, job.topo, job.interpretation, job.gap, job.base,
                           job.to_ecef, place=job.place, level=job.level)
+    elif job.kind == "cells":
+        job.result = v3.cell_features(job.fields, job.profile, job.dataset, job.section_layer,
+                                      job.gap)
     else:
         v3._contour_rows(job.path, job.profile, job.dataset, job.section_layer, job.topo)
+
+
+def keep_results(jobs) -> list:
+    """Hand the cells made by ``jobs`` to the next fill (main thread, after the task); the
+    jobs that made nothing (asked for no more)."""
+    failed = []
+    for job in jobs:
+        if job.kind != "cells":
+            if not job.path.exists():
+                failed.append(job)
+        elif job.result is None:
+            failed.append(job)
+        else:
+            v3.keep_cells(job.dataset.id, job.signature, job.fields, job.result)
+            job.result = None
+    return failed
 
 
 class Prepare3DTask(QgsTask):

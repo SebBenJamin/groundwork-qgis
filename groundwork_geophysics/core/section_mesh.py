@@ -5,8 +5,6 @@ from dataclasses import dataclass, field, replace
 from typing import Callable
 
 import numpy as np
-from matplotlib.path import Path
-from scipy.spatial import Delaunay
 
 from .cell_centres import cell_boxes, quads
 
@@ -184,6 +182,7 @@ class SectionMesh:
         quantity = kw.get("quantity", "resistivity")
         if quantity == "resistivity" and not np.all(v > 0):
             raise ValueError("Resistivity values must be positive (the log-mean needs v > 0)")
+        from scipy.spatial import Delaunay   # here, not at plugin start (slow import)
         try:
             simplices = Delaunay(pts).simplices
         except Exception as exc:  # scipy QhullError for collinear/degenerate input
@@ -376,6 +375,7 @@ class SectionMesh:
         b = self._cell_bboxes()
         cand = np.nonzero((b[:, 0] <= x) & (x <= b[:, 1]) & (b[:, 2] <= z) & (z <= b[:, 3]))[0]
         tol = 1e-9 * max(1.0, abs(x), abs(z))
+        from matplotlib.path import Path   # here, not at plugin start (slow import)
         for i in cand:
             row = self.cells[i]
             path = Path(self.vertices[row[row >= 0]])
