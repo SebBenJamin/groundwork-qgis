@@ -62,6 +62,39 @@ def test_a_new_line_reads_a_map_file_again(qgis_app, tmp_path, counted):
     assert len(counted) == 2
 
 
+def test_a_moved_project_folder_and_a_plugin_update_keep_the_reads(qgis_app, tmp_path,
+                                                                   counted, monkeypatch):
+    """A file named relative to the project: the folder moved as a whole (modification
+    times kept) and a new plugin version still find the remembered read."""
+    import shutil
+
+    from groundwork_geophysics.core.model import Dataset, file_fingerprint, profile_from_stations
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.store.gpkg_store import ProjectStore
+    from groundwork_geophysics.ui import help as help_module
+    from tests.conftest import FIXTURES
+
+    home = tmp_path / "before"
+    home.mkdir()
+    src = home / "f001_res.dat"
+    shutil.copy2(FIXTURES / "ert" / "f001_res.dat", src)
+    st = ProjectStore.create(home / "p.gpkg", "EPSG:25832")
+    p, s = profile_from_stations("P1", "EPSG:25832", np.array([[0, 0, 100], [50, 0, 102.0]]))
+    st.save_profile(p)
+    st.save_station_set(s)
+    mt, sha = file_fingerprint(src)
+    st.save_dataset(Dataset("d1", p.id, s.id, "ert_model", "f001_res.dat", mt, sha,
+                            "r2_res_dat", {"z_kind": "elevation"}, {}, name="P1 model"))
+    first = _values(SectionDataProvider(st), p.id)
+    assert len(counted) == 1
+    del st
+    moved = shutil.copytree(home, tmp_path / "after")       # copy2: times kept
+    monkeypatch.setattr(help_module, "plugin_version", lambda: "99.0.0")
+    again = _values(SectionDataProvider(ProjectStore.open(moved / "p.gpkg")), p.id)
+    assert len(counted) == 1                                # no second file read
+    np.testing.assert_array_equal(first, again)
+
+
 def test_an_unwritable_cache_is_skipped(qgis_app, store_with_model, counted):
     from groundwork_geophysics.section.data import SectionDataProvider, cache_folder
 

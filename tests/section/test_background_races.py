@@ -63,14 +63,17 @@ def test_a_failed_read_does_not_keep_a_tie_waiting(qgis_app, store_with_model):
     assert asked == [] and tie.columns                  # read here, as before
 
 
-# -- 7: remembered reads end with the plugin version ---------------------------------------
-def test_remembered_reads_belong_to_one_plugin_version(qgis_app, store_with_model,
-                                                       monkeypatch):
+# -- 7: remembered reads end with the read format, not with the plugin version --------------
+def test_remembered_reads_belong_to_one_read_format(qgis_app, store_with_model, monkeypatch):
     from groundwork_geophysics.section import data
     from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.ui import help as help_module
     st, p, _src = store_with_model
     [before] = SectionDataProvider(st).unread([p.id])
-    monkeypatch.setattr(data, "_cache_version", lambda: "99.0.0/1")
+    monkeypatch.setattr(help_module, "plugin_version", lambda: "99.0.0")
+    [same] = SectionDataProvider(st).unread([p.id])
+    assert same.cache_file == before.cache_file         # an update keeps the reads
+    monkeypatch.setattr(data, "READ_FORMAT", data.READ_FORMAT + 1)
     [after] = SectionDataProvider(st).unread([p.id])
     assert before.cache_file != after.cache_file
 

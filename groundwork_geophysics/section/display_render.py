@@ -51,7 +51,10 @@ def gridding_now() -> str | None:
 LEVEL_CAP = 4096
 #: the picture levels are kept on disk only when making them took longer than this
 LEVEL_CACHE_MIN_SECONDS = 0.2
-#: changes when what a level file holds changes
+#: the format of a level file; part of its key. It MUST be raised whenever what a level file
+#: holds changes or whenever the picture levels are made differently (``_make_grids`` and
+#: what it calls): level files are keyed by the read (``core.read_cache.READ_FORMAT``), not
+#: by the plugin's version, so nothing else makes an update draw them again
 LEVEL_FORMAT = 1
 _RAMP_STEPS = 1024               # colours of a section's ramp table (one more: no value)
 #: section pictures kept in memory: the last ``_TRACE_CACHE_SIZE`` always (what was kept

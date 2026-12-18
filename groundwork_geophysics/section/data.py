@@ -39,7 +39,7 @@ from ..core.interpolators import Interpolation
 from ..core.layout import Electrodes, derived_electrodes, model_stations
 from ..core.model import Dataset, Profile, StationSet
 from ..core.placement import DistanceMap, FitReport
-from ..core.read_cache import load_result, save_result
+from ..core.read_cache import READ_FORMAT, load_result, save_result
 from ..core.section_mesh import SectionMesh
 from ..core.ties import Tie
 from ..core.trace_section import (BAD_RADAR_VELOCITY, BEYOND_RECORD, C_M_PER_NS,
@@ -1069,17 +1069,6 @@ class RadarRead:
     #: radargram placed by coordinates (None otherwise): the slices use them in place of the
     #: profile's line and the sideways offset
     positions: object = None
-
-
-#: changes when what a remembered read holds changes
-CACHE_FORMAT = 4
-
-
-def _cache_version() -> str:
-    """The plugin version and cache format a remembered read was made with: a new plugin
-    (a fixed reader) reads every file again."""
-    from ..ui.help import plugin_version
-    return f"{plugin_version()}/{CACHE_FORMAT}"
 
 
 def run_job(job: ReadJob) -> readers.ReaderResult:
@@ -3036,9 +3025,11 @@ class SectionDataProvider:
             else None
         st = os.stat(path)
         read_part = {k: v for k, v in d.reader_options.items() if k not in HANG_KEYS}
-        key = (d.id, st.st_mtime, json.dumps(read_part, sort_keys=True),
-               path, d.reader, _companion_mtime(path, d.reader_options), line, st.st_size,
-               _cache_version())
+        # the file as the dataset names it (a path relative to the project stays relative):
+        # a project folder moved or copied as a whole finds its remembered reads; the size
+        # and modification time tell a changed file, READ_FORMAT a changed reader
+        key = (READ_FORMAT, d.id, st.st_mtime, st.st_size, json.dumps(read_part, sort_keys=True),
+               d.source_path, d.reader, _companion_mtime(path, d.reader_options), line)
         options = read_options(d.reader_options)
         if on_map:
             options["xy_to_distance"] = xy_to_distance_on(profile, _map_crs(d),
@@ -3486,7 +3477,7 @@ class SectionDataProvider:
         """What the colour limits of a swath depend on besides the clip percent, without
         reading its channels: the profile's line, station sets and datasets with their files
         and options (``_inputs_key``), the channels in order with the display options each
-        is drawn with, the surface the channels hang from and the plugin's read format."""
+        is drawn with, the surface the channels hang from and the read format."""
         looks = []
         for c in group.channels:
             if c.dataset_id in datasets:
@@ -3495,7 +3486,7 @@ class SectionDataProvider:
         ground = None if surface is None else (
             surface.kind, bool(surface.local), _array_key(np.asarray(surface.line[0], float)),
             _array_key(np.asarray(surface.line[1], float)))
-        text = repr((built.key, group.current.dataset_id, looks, ground, _cache_version()))
+        text = repr((built.key, group.current.dataset_id, looks, ground, READ_FORMAT))
         return hashlib.sha1(text.encode("utf-8", "replace"), usedforsecurity=False).hexdigest()
 
     def _work_out_clip(self, built: _Built, group: ChannelGroup, datasets: dict, made: dict,
