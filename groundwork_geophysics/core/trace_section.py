@@ -844,11 +844,13 @@ def _dewow_into(out: np.ndarray, window: int) -> None:
             out[r0:r1] = a - (s[:, hi] - s[:, lo]) / (cnt[:, hi] - cnt[:, lo])
 
 
-def _background_all_into(out: np.ndarray) -> None:
-    """Subtract the mean trace of the whole line (float64, NaN left out) from ``out``."""
+def _background_all_into(out: np.ndarray, row_len: int | None = None) -> None:
+    """Subtract the mean trace of the whole line (float64, NaN left out) from ``out``.
+    ``row_len``: the samples per trace of the whole record when ``out`` holds a part of
+    them (``display_columns``): the traces are summed in the blocks the whole record is."""
     ns = out.shape[1]
     total, count = np.zeros(ns), np.zeros(ns)
-    for r0, r1 in _row_blocks(out.shape[0], ns):
+    for r0, r1 in _row_blocks(out.shape[0], ns if row_len is None else row_len):
         a = out[r0:r1].astype(np.float64)
         ok = np.isfinite(a)
         total += np.where(ok, a, 0.0).sum(axis=0)
@@ -998,6 +1000,72 @@ def display_values(section: TraceSection, gain: DisplayGain, *, time_zero: float
         _gain_into(out, section.sample_axis()[skip:], section.step, gain, float(time_zero),
                    section.domain == "time")
     return copy
+
+
+def display_columns(section: TraceSection, gain: DisplayGain, lo: int, hi: int, *,
+                    skip: int = 0) -> np.ndarray | None:
+    """The data samples ``lo`` to ``hi`` (counted from ``skip``) of every trace exactly as
+    ``display_values(section, gain, skip=skip)[:, skip + lo:skip + hi]`` gives them, bit for
+    bit, without filtering the rest of the record: for a time slice, which needs only the
+    samples of its windows. ``lo`` and ``hi`` are clipped to the record.
+
+    Only dewow and the background removal of the whole line ("all") can be worked out on a
+    part; None for any other option that is on (``display_values`` then). Dewow needs the
+    samples half its window past ``hi`` (fewer at the record's end), and its running sums
+    start at the first data sample as the whole record's do (rounding alike); the background
+    is the mean over all traces of each sample, summed in the same blocks of traces."""
+    ns = max(0, section.n_samples - min(section.n_samples, max(0, int(skip))))
+    skip = section.n_samples - ns
+    lo, hi = max(0, int(lo)), min(ns, int(hi))
+    if hi <= lo:
+        return np.empty((section.n_traces, 0), np.float32) if gain.active() else \
+            section.amplitudes[:, skip:skip]
+    if not gain.active():
+        return section.amplitudes[:, skip + lo:skip + hi]
+    if gain.background not in ("", "all") or \
+            replace(gain, dewow_window=None, background="").active():
+        return None
+    background = gain.background == "all"
+    # numpy sums a single column over the traces pairwise but two or more one trace after
+    # the other, as the whole record is summed: then one more column, dropped at the end
+    a = max(0, min(lo, ns - 2)) if background else lo
+    b = max(hi, min(ns, a + 2)) if background else hi
+    out = np.empty((section.n_traces, b - a), np.float32)
+    if gain.dewow_window is not None and gain.dewow_window > 0:
+        _dewow_columns_into(out, section.amplitudes, skip, ns, a, b,
+                            _odd(gain.dewow_window / section.step))
+    else:
+        out[:] = section.amplitudes[:, skip + a:skip + b]
+    if background:
+        _background_all_into(out, ns)
+    return out[:, lo - a:hi - a]
+
+
+def _dewow_columns_into(out: np.ndarray, amplitudes: np.ndarray, skip: int, ns: int,
+                        a: int, b: int, window: int) -> None:
+    """``out`` (traces x ``b - a``) = the data samples ``a`` to ``b`` of ``amplitudes`` dewowed
+    as ``_dewow_into`` dewows the whole data part (``ns`` samples from ``skip``): the same
+    running sums from the first data sample, so the same rounding, over only the samples up
+    to half a window past ``b``."""
+    h = (window - 1) // 2
+    end = min(ns, b + h)                        # the last running sum needed
+    k = np.arange(a, b)
+    w0 = np.clip(k - h, 0, ns)
+    w1 = np.clip(k - h + window, 0, ns)
+    for r0, r1 in _row_blocks(out.shape[0], end):
+        part = amplitudes[r0:r1, skip:skip + end].astype(np.float32).astype(np.float64)
+        ok = np.isfinite(part)
+        s = np.zeros((part.shape[0], end + 1))
+        own = part[:, a:b]
+        if ok.all():
+            np.cumsum(part, axis=1, out=s[:, 1:])
+            out[r0:r1] = own - (s[:, w1] - s[:, w0]) / (w1 - w0)
+            continue
+        np.cumsum(np.where(ok, part, 0.0), axis=1, out=s[:, 1:])
+        cnt = np.zeros((part.shape[0], end + 1))
+        np.cumsum(ok, axis=1, out=cnt[:, 1:])
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out[r0:r1] = own - (s[:, w1] - s[:, w0]) / (cnt[:, w1] - cnt[:, w0])
 
 
 #: a time section sampled finer than this (s) is a radar record: the gain with time counts its

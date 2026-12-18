@@ -37,6 +37,54 @@ def test_levelled_leaves_a_line_with_too_few_values_and_nan_as_they_are():
     assert out[20] == 50.0 and np.isnan(out[21])
 
 
+def _levelled_one_by_one(values, keys):
+    """The levelling as it was written first: group after group (the reference)."""
+    values = np.asarray(values, dtype=np.float64)
+    out = values.copy()
+    ok = np.isfinite(values)
+    if not ok.any():
+        return out
+    target = float(np.median(values[ok]))
+    _, inverse = np.unique(np.asarray(keys), return_inverse=True)
+    for k in range(int(inverse.max()) + 1):
+        own = (inverse == k) & ok
+        if own.sum() < 8:
+            continue
+        median = float(np.median(values[own]))
+        if median > 0:
+            out[inverse == k] = values[inverse == k] * (target / median)
+    return out
+
+
+def test_levelled_gives_bit_for_bit_what_the_group_by_group_levelling_gave():
+    rng = np.random.default_rng(11)
+    for _ in range(60):
+        n = int(rng.integers(1, 3000))
+        keys = rng.integers(0, int(rng.integers(1, 40)), n) * 7 - 3
+        values = rng.lognormal(0.0, 1.0, n) * rng.choice([1.0, 1e-6, 1e6])
+        values[rng.random(n) < rng.choice([0.0, 0.1, 0.9])] = np.nan
+        values[rng.random(n) < 0.05] = rng.choice([0.0, -1.0])
+        got, want = ts.levelled(values, keys), _levelled_one_by_one(values, keys)
+        assert np.array_equal(got, want, equal_nan=True)
+
+
+def test_window_values_of_a_part_of_the_record_are_those_of_the_whole():
+    rng = np.random.default_rng(4)
+    a = rng.normal(size=(5, 300)).astype(np.float32)
+    for _ in range(200):
+        t0, t_from = rng.uniform(-5, 40), rng.uniform(-20, 300)
+        t_to = t_from + rng.uniform(0.1, 60)
+        lo, hi = ts.window_samples(300, 2.0, 1.0, t0, t_from, t_to)
+        want = ts.window_values(a, 2.0, 1.0, t0, t_from, t_to)
+        if hi <= lo:
+            assert np.isnan(want).all()
+            continue
+        start = int(rng.integers(0, lo + 1))
+        stop = int(rng.integers(hi, 301))
+        got = ts.window_values(a[:, start:stop], 2.0, 1.0, t0, t_from, t_to, start=start, n=300)
+        assert np.array_equal(got, want, equal_nan=True)
+
+
 def test_bin_grid_is_north_up_and_averages_the_traces_of_a_cell():
     xy = np.array([[10.2, 20.2], [10.3, 20.4], [11.7, 20.1], [10.1, 21.6]])
     grid = ts.bin_grid(xy, np.array([1.0, 3.0, 5.0, 7.0]), 1.0)

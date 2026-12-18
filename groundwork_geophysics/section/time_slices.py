@@ -25,8 +25,8 @@ import numpy as np
 
 from ..core.dataset_types import is_radar_kind
 from ..core.time_slice import (SliceGrid, bin_grid, dominant_frequency, levelled, offset_xy,
-                               window_values)
-from ..core.trace_section import DisplayGain, display_values
+                               window_samples, window_values)
+from ..core.trace_section import DisplayGain, display_columns, display_values
 from ..readers.errors import plain_error
 from .data import RadarRead, _antenna_mhz, _number_or_nan, _reserved, run_job
 
@@ -325,10 +325,8 @@ def _line_values(line: SliceLine, windows, options: SliceOptions):
         window = options.dewow_window or dewow_window_of(provenance, section, time_zero, skip,
                                                          read.job.cache_file)
     gain = DisplayGain(dewow_window=window, background="all" if options.background else "")
-    values = display_values(section, gain, skip=skip)[:, skip:]
     first = section.first + skip * section.step
-    per_window = [window_values(values, first, section.step, time_zero, a, b)
-                  for a, b in windows]
+    per_window = _window_values(section, gain, skip, first, time_zero, windows)
     if not any(np.isfinite(v).any() for v in per_window):
         raise _LeftOut(OUTSIDE_RECORD)
     # the positions kept with the read: the file's headers are not read again
@@ -338,6 +336,24 @@ def _line_values(line: SliceLine, windows, options: SliceOptions):
         return own, per_window
     s = section.x if read.dmap is None else np.asarray(read.dmap(section.x), dtype=np.float64)
     return offset_xy(line.chainage, s, line.offset), per_window
+
+
+def _window_values(section, gain: DisplayGain, skip: int, first: float, time_zero: float,
+                   windows) -> list:
+    """One array of window values per window of the radargram's traces filtered by ``gain``:
+    only the samples the windows hold are filtered (``display_columns``, the same values as
+    the filters over the whole record), all of them when the filters cannot work on a part."""
+    ns = section.n_samples - skip
+    spans = [window_samples(ns, first, section.step, time_zero, a, b) for a, b in windows]
+    spans = [(lo, hi) for lo, hi in spans if hi > lo]
+    if not spans:
+        return [np.full(section.n_traces, np.nan) for _ in windows]
+    lo, hi = min(s[0] for s in spans), max(s[1] for s in spans)
+    values = display_columns(section, gain, lo, hi, skip=skip)
+    if values is None:
+        values, lo = display_values(section, gain, skip=skip)[:, skip:], 0
+    return [window_values(values, first, section.step, time_zero, a, b, start=lo, n=ns)
+            for a, b in windows]
 
 
 def compute(lines: list[SliceLine], windows, options: SliceOptions,

@@ -51,20 +51,32 @@ def offset_xy(chainage, s, offset: float = 0.0) -> np.ndarray:
     return xy + float(offset) * np.where(np.isfinite(left), left, 0.0)
 
 
+def window_samples(n: int, first: float, step: float, time_zero: float, t_from: float,
+                   t_to: float) -> tuple[int, int]:
+    """``(lo, hi)``: the samples of a record of ``n`` whose time after ``time_zero`` lies in
+    ``[t_from, t_to)`` (``window_values``); ``hi <= lo`` when none does."""
+    lo = int(np.ceil((time_zero + t_from - first) / step - 1e-9))
+    hi = int(np.ceil((time_zero + t_to - first) / step - 1e-9))
+    return max(0, lo), min(int(n), hi)
+
+
 def window_values(values: np.ndarray, first: float, step: float, time_zero: float,
-                  t_from: float, t_to: float) -> np.ndarray:
+                  t_from: float, t_to: float, *, start: int = 0,
+                  n: int | None = None) -> np.ndarray:
     """One number per trace of ``values`` (traces x samples): the mean absolute amplitude of
     the samples whose time after ``time_zero`` lies in ``[t_from, t_to)`` (seconds; ``first``
     and ``step`` the time of the first sample and between samples). NaN samples are left out;
-    a trace without a sample in the window gives NaN."""
-    n = values.shape[1]
-    lo = int(np.ceil((time_zero + t_from - first) / step - 1e-9))
-    hi = int(np.ceil((time_zero + t_to - first) / step - 1e-9))
-    lo, hi = max(0, lo), min(n, hi)
+    a trace without a sample in the window gives NaN.
+
+    ``values`` may hold a part of the record: its columns are the samples from ``start`` of
+    a record of ``n`` samples (the times still count from ``first``); it must hold the
+    window's samples."""
+    n = start + values.shape[1] if n is None else int(n)
+    lo, hi = window_samples(n, first, step, time_zero, t_from, t_to)
     out = np.full(values.shape[0], np.nan)
     if hi <= lo:
         return out
-    a = np.abs(values[:, lo:hi].astype(np.float64))
+    a = np.abs(values[:, lo - start:hi - start].astype(np.float64))
     ok = np.isfinite(a)
     count = ok.sum(axis=1)
     np.divide(np.where(ok, a, 0.0).sum(axis=1), count, out=out, where=count > 0)
@@ -82,13 +94,22 @@ def levelled(values: np.ndarray, keys: np.ndarray) -> np.ndarray:
         return out
     target = float(np.median(values[ok]))
     _, inverse = np.unique(np.asarray(keys), return_inverse=True)
-    for k in range(int(inverse.max()) + 1):
-        own = (inverse == k) & ok
-        if own.sum() < _MIN_FOR_LEVEL:
-            continue
-        median = float(np.median(values[own]))
-        if median > 0:
-            out[inverse == k] = values[inverse == k] * (target / median)
+    inverse = inverse.reshape(-1)
+    groups = int(inverse.max()) + 1
+    # every group's median at once: its values sorted, the middle one or the mean of the
+    # middle two (as np.median takes it)
+    order = np.lexsort((values[ok], inverse[ok]))
+    ranked = values[ok][order]
+    count = np.bincount(inverse[ok], minlength=groups)
+    begin = np.concatenate([[0], np.cumsum(count)[:-1]])
+    upper = ranked[np.minimum(begin + count // 2, max(0, len(ranked) - 1))]
+    lower = ranked[np.minimum(begin + (count - 1) // 2, max(0, len(ranked) - 1))]
+    median = np.where(count % 2 == 1, upper, (lower + upper) / 2.0)
+    use = (count >= _MIN_FOR_LEVEL) & (median > 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        factor = target / median
+    scaled = use[inverse]
+    out[scaled] = values[scaled] * factor[inverse[scaled]]
     return out
 
 
