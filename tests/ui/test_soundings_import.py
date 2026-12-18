@@ -1376,3 +1376,55 @@ def test_the_match_table_is_filled_once_positions_come_from_a_layer(project_stor
     dlg.from_files.setChecked(True)
     dlg.from_layer.setChecked(True)
     assert dlg.match_status(1) != "Matched" and dlg.match_status(0) == "Matched"
+
+
+def _model_file(path, rows):
+    """A small Workbench model file: rows of (record, x, y, rho1, rho2)."""
+    head = ("/DATA TYPE\n/DTTTEM\n/COORDINATE SYSTEM\n/WGS 84 UTM zone 32N (epsg:32632)\n"
+            "/NUMBER OF LAYERS\n/2\n"
+            "/RECORD  LINE_NO  UTMX  UTMY  RHO_I_1  RHO_I_2  DEP_TOP_1  DEP_TOP_2\n")
+    body = "".join(f"  {r}  10  {x}  {y}  {a}  {b}  0.0  5.0\n" for r, x, y, a, b in rows)
+    path.write_text(head + body, encoding="utf-8")
+    return path
+
+
+def test_only_exact_repeats_are_left_out_by_default(project_store, tmp_path, make_dialog):
+    # records at one place whose layers differ by under 1 % are proposed, not left out by
+    # default: every record is imported unless the user ticks the box
+    from groundwork_geophysics.ui.soundings_import import NEAR_WORDS, run_import
+    st, prj = project_store
+    near = _model_file(tmp_path / "near.inv", [(1, 500000.0, 6200000.0, 100.0, 20.0),
+                                                (2, 500000.0, 6200000.0, 100.5, 20.0),
+                                                (3, 500050.0, 6200000.0, 50.0, 20.0)])
+    dlg = make_dialog(prj, st, [near])
+    assert dlg.twice_check.isVisibleTo(dlg) and not dlg.twice_check.isChecked()
+    assert dlg.twice_check.text() == \
+        "Leave out 1 sounding nearly the same as another in these files"
+    assert NEAR_WORDS in dlg.twice_check.toolTip() and "Tick to leave it out" in \
+        dlg.twice_check.toolTip()
+    assert dlg.summary.text().startswith("3 of 3 soundings have a position and will be imported")
+    settings = _settings()
+    first = run_import(dlg.plan(), st, prj, settings)
+    assert first.imported == 3 and first.left_out == []
+    # the same file again: exact repeats of what is stored, ticked as before
+    again = make_dialog(prj, st, [near], settings.soundings)
+    assert again.stored_check.isVisibleTo(again) and again.stored_check.isChecked()
+    assert again.stored_check.text() == "Leave out 3 soundings that are already in the project"
+    # an exact repeat beside a near one in these files: unticked (not every one is exact)
+    mixed = _model_file(tmp_path / "mixed.inv", [(1, 1.0, 2.0, 100.0, 20.0),
+                                                  (2, 1.0, 2.0, 100.0, 20.0),
+                                                  (3, 9.0, 2.0, 100.0, 20.0),
+                                                  (4, 9.0, 2.0, 100.4, 20.0)])
+    mixed_dlg = make_dialog(prj, st, [mixed])
+    assert not mixed_dlg.twice_check.isChecked()
+    mixed_dlg.twice_check.setChecked(True)                 # the user's choice counts
+    assert "2 left out as repeats" in mixed_dlg.summary.text()
+
+
+def test_exact_repeats_inside_the_files_stay_ticked(project_store, tmp_path, make_dialog):
+    st, prj = project_store
+    same = _model_file(tmp_path / "same.inv", [(1, 500000.0, 6200000.0, 100.0, 20.0),
+                                                (2, 500000.0, 6200000.0, 100.0, 20.0)])
+    dlg = make_dialog(prj, st, [same])
+    assert dlg.twice_check.isVisibleTo(dlg) and dlg.twice_check.isChecked()
+    assert dlg.twice_check.text() == "Leave out 1 sounding that comes twice in these files"

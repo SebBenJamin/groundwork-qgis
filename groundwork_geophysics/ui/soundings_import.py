@@ -472,6 +472,13 @@ def _same_layers(a: tuple, b: tuple) -> bool:
             and bool(np.all(np.abs(va - vb) <= SAME_SHARE * np.abs(vb))))
 
 
+def _equal_layers(a: tuple, b: tuple) -> bool:
+    """Exactly the same tops and resistivities."""
+    (ta, va), (tb, vb) = a, b
+    return (np.array_equal(ta, tb, equal_nan=True)
+            and np.array_equal(va, vb, equal_nan=True))
+
+
 def _cell(x: float, y: float) -> tuple[int, int]:
     return int(math.floor(x / 0.01)), int(math.floor(y / 0.01))
 
@@ -486,13 +493,21 @@ class _Places:
         self._by_cell.setdefault(_cell(x, y), []).append((x, y, key))
 
     def has(self, x: float, y: float, key: tuple) -> bool:
+        return self.match(x, y, key) > 0
+
+    def match(self, x: float, y: float, key: tuple) -> int:
+        """2 when a sounding at the place has exactly these layers, 1 when only within
+        ``SAME_SHARE``, 0 when none has."""
         cx, cy = _cell(x, y)
+        best = 0
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
                 for px, py, pkey in self._by_cell.get((cx + dx, cy + dy), ()):
                     if math.hypot(px - x, py - y) <= 0.01 + 1e-9 and _same_layers(pkey, key):
-                        return True
-        return False
+                        if _equal_layers(pkey, key):
+                            return 2
+                        best = 1
+        return best
 
 
 def _stored_places(setting: SoundingSetting, project) -> tuple[_Places, object] | None:
@@ -529,22 +544,37 @@ def _stored_places(setting: SoundingSetting, project) -> tuple[_Places, object] 
 SAME_WORDS = "the same position within 1 cm and the same layers"
 
 
+#: ... and how one that is only nearly the same is
+NEAR_WORDS = "the same position within 1 cm and layers within 1 %"
+
+
 def repeats(kept, xy, entries, source, project) -> list[frozenset]:
     """Per sounding the kinds of repeat it is: ``STORED`` when it equals one stored in an
     entry of the project, ``TWICE`` when it equals an earlier one of the same import
-    (``SAME_WORDS``); both, one or none. ``xy`` in ``source``."""
+    (``SAME_WORDS``, the layers within ``SAME_SHARE``); both, one or none. ``xy`` in
+    ``source``."""
+    return [kinds for kinds, _exact in repeat_kinds(kept, xy, entries, source, project)]
+
+
+def repeat_kinds(kept, xy, entries, source, project) -> list[tuple[frozenset, frozenset]]:
+    """Per sounding (``repeats``' kinds, those of them where the other sounding has exactly
+    the same tops and resistivities): a record that only nearly equals another is the
+    user's to leave out, not left out by default."""
     stored = [s for s in (_stored_places(e, project) for e in entries) if s is not None]
     moved = [_moved(xy, source, crs, project) if crs.isValid() else None for _p, crs in stored]
     seen = _Places()
-    out: list[frozenset] = []
+    out: list[tuple[frozenset, frozenset]] = []
     for i, (s, (x, y)) in enumerate(zip(kept, xy)):
         key = _layers_key(s)
-        kinds = set()
-        if any(m is not None and places.has(*m[i], key) for (places, _c), m in zip(stored, moved)):
-            kinds.add(STORED)
-        if seen.has(x, y, key):
-            kinds.add(TWICE)
-        out.append(frozenset(kinds))
+        kinds, exact = set(), set()
+        found = max((places.match(*m[i], key) for (places, _c), m in zip(stored, moved)
+                     if m is not None), default=0)
+        for kind, level in ((STORED, found), (TWICE, seen.match(x, y, key))):
+            if level:
+                kinds.add(kind)
+            if level == 2:
+                exact.add(kind)
+        out.append((frozenset(kinds), frozenset(exact)))
         seen.add(x, y, key)
     return out
 

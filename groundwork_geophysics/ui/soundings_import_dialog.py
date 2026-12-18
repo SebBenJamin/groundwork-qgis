@@ -66,18 +66,27 @@ REPEAT_STORED = ("Leave out {n} soundings that are already in the project",
                  "Leave out 1 sounding that is already in the project")
 REPEAT_TWICE = ("Leave out {n} soundings that come twice in these files",
                 "Leave out 1 sounding that comes twice in these files")
+#: ... when some are only nearly the same as the other sounding (unticked at first)
+NEAR_STORED = ("Leave out {n} soundings nearly the same as ones in the project",
+               "Leave out 1 sounding nearly the same as one in the project")
+NEAR_TWICE = ("Leave out {n} soundings nearly the same as others in these files",
+              "Leave out 1 sounding nearly the same as another in these files")
 _REPEATS_NAMED = 3
 
 
-def repeat_tip(names: list[str]) -> str:
+def repeat_tip(names: list[str], exact: bool = True) -> str:
     """"V1, V2, V3 and 2 more: the same position within 1 cm and the same layers as another
-    sounding. Untick to import them as well.\""""
+    sounding. Untick to import them as well." (not ``exact``: some only nearly the same,
+    "…: the same position within 1 cm and layers within 1 % of another sounding. Tick to
+    leave them out.")"""
     shown = ", ".join(names[:_REPEATS_NAMED])
     more = len(names) - _REPEATS_NAMED
     if more > 0:
         shown += f" and {fmt_count(more)} more"
-    return (f"{shown}: {imp.SAME_WORDS} as another sounding. Untick to import "
-            f"{'it' if len(names) == 1 else 'them'} as well.")
+    them = "it" if len(names) == 1 else "them"
+    if not exact:
+        return f"{shown}: {imp.NEAR_WORDS} of another sounding. Tick to leave {them} out."
+    return f"{shown}: {imp.SAME_WORDS} as another sounding. Untick to import {them} as well."
 
 
 def point_text(name: str, place) -> str:
@@ -891,7 +900,7 @@ class SoundingsImportDialog(QDialog):
         self.summary.setText(self._summary(n, kept, xy, left) if self.read is not None else "")
 
     def _repeats(self, kept: list, xy: list, crs) -> list:
-        """``imp.repeats`` of the soundings about to be imported, in the CRS they are written
+        """``imp.repeat_kinds`` of the soundings about to be imported, in the CRS they are written
         in (cached: the entries' tables are read)."""
         if not kept or crs is None:
             return []
@@ -905,26 +914,38 @@ class SoundingsImportDialog(QDialog):
             self._repeat_key = key
             try:
                 moved = imp._moved(xy, crs, target, self.project)
-                self._repeat = imp.repeats(kept, moved, self.entries, target, self.project)
+                self._repeat = imp.repeat_kinds(kept, moved, self.entries, target,
+                                                self.project)
             except Exception:                   # noqa: BLE001 - the import says why
                 self._repeat = []
+            # found afresh: a box is ticked at first only when every repeat it leaves out
+            # is exactly the same as the other sounding (otherwise every record is imported)
+            for check, reason in ((self.stored_check, imp.STORED),
+                                  (self.twice_check, imp.TWICE)):
+                check.blockSignals(True)
+                check.setChecked(all(reason in exact for kinds, exact in self._repeat
+                                     if reason in kinds))
+                check.blockSignals(False)
         return self._repeat
 
     def _show_repeats(self, kept: list, xy: list, crs) -> int:
         """One tick box per kind of repeat the files hold, ticked by default; how many will
         be left out."""
         found = self._repeats(kept, xy, crs)
-        for check, reason, words in ((self.stored_check, imp.STORED, REPEAT_STORED),
-                                     (self.twice_check, imp.TWICE, REPEAT_TWICE)):
-            names = [s.name for s, kinds in zip(kept, found) if reason in kinds]
+        for check, reason, words, near in (
+                (self.stored_check, imp.STORED, REPEAT_STORED, NEAR_STORED),
+                (self.twice_check, imp.TWICE, REPEAT_TWICE, NEAR_TWICE)):
+            names = [s.name for s, (kinds, _e) in zip(kept, found) if reason in kinds]
+            exact = all(reason in e for kinds, e in found if reason in kinds)
             check.setVisible(bool(names))
             if names:
-                check.setText(words[len(names) == 1].format(n=fmt_count(len(names))))
-                check.setToolTip(repeat_tip(names))
+                check.setText((words if exact else near)[len(names) == 1].format(
+                    n=fmt_count(len(names))))
+                check.setToolTip(repeat_tip(names, exact))
         ticked = {k for k, check in ((imp.STORED, self.stored_check),
                                      (imp.TWICE, self.twice_check))
                   if check.isChecked() and not check.isHidden()}
-        return sum(1 for kinds in found if kinds & ticked)
+        return sum(1 for kinds, _e in found if kinds & ticked)
 
     def _summary(self, n: int, kept: list, xy: list, left: int = 0) -> str:
         """"9 of 9 soundings have a position and will be imported." (with ``left`` repeats
