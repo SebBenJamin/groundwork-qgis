@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import csv
 import re
+import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr  # nosec B406
@@ -55,53 +56,80 @@ def _unique(name: str, taken: set) -> str:
 
 
 def export_scene(scene: Scene, folder, formats=(OMF, DXF, VTK, CSV), author: str = "",
-                 progress=None) -> Result:
+                 progress=None, cancelled=None) -> Result:
     """Write ``scene`` into ``folder`` (made when missing) in ``formats`` and the README
-    beside them; what a format cannot hold is in the result's notes and in the README."""
+    beside them; what a format cannot hold is in the result's notes and in the README.
+    ``progress(0..100)`` is told how far it is; ``cancelled()`` is asked as it goes: when it
+    says yes, ``Stopped`` is raised and none of the files this export wrote is left."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     result = Result(folder, notes=list(scene.notes))
     stem = file_name(scene.name)
     steps = [f for f in (OMF, DXF, VTK, CSV) if f in formats]
     listing = []
-    for i, code in enumerate(steps):
-        if progress is not None:
-            progress(100.0 * i / max(1, len(steps)))
-        if code == OMF:
-            from .omf import write_omf
-            path = folder / f"{stem}.omf"
-            write_omf(scene, path, author)
-            made = [path]
-            listing.append((path.name, "Everything in one file, Open Mining Format 0.9: "
-                            "profiles, stations, models with their values and colour "
-                            "scales, soundings, boreholes, interpretation."))
-        elif code == DXF:
-            path = folder / f"{stem}.dxf"
-            write_dxf(scene, path)
-            made = [path]
-            listing.append((path.name, "A 3D drawing: profile lines, stations with their "
-                            "numbers, soundings and boreholes with their texts, the "
-                            "interpretation, and the contour lines of the models whose "
-                            "section shows contours. One drawing layer per thing. Model "
-                            "cells are not in the drawing."))
-        elif code == VTK:
-            made = write_vtk(scene, folder / "vtk", stem)
-            listing.append((f"vtk/{stem}.vtm", "Opens everything at once in ParaView or "
-                            "PyVista (pyvista.read); the .vtp files beside it are one per "
-                            "profile, model and so on. Models carry their values per cell "
-                            "and, as \"colour\", the colour Groundwork shows them in."))
-        else:
-            made = write_csv(scene, folder / "csv")
-            listing.append(("csv/", "Tables, comma separated, decimal point, UTF-8. One "
-                            "file per kind; models one file each in csv/models, one row "
-                            "per cell at its centre."))
-        result.files += made
-    readme = folder / README
-    readme.write_text(readme_text(scene, listing), encoding="utf-8")
-    result.files.append(readme)
+    written: list = []                          # every file of this export, as it is made
+
+    def part(i: int):
+        """``progress`` within the i-th format, told as a fraction of it."""
+        if progress is None:
+            return None
+        return lambda fraction: progress(100.0 * (i + fraction) / max(1, len(steps)))
+
+    def stop_here() -> None:
+        if cancelled is not None and cancelled():
+            raise Stopped()
+
+    try:
+        for i, code in enumerate(steps):
+            stop_here()
+            if progress is not None:
+                progress(100.0 * i / max(1, len(steps)))
+            if code == OMF:
+                from .omf import write_omf
+                path = folder / f"{stem}.omf"
+                written.append(path)
+                write_omf(scene, path, author)
+                made = [path]
+                listing.append((path.name, "Everything in one file, Open Mining Format 0.9: "
+                                "profiles, stations, models with their values and colour "
+                                "scales, soundings, boreholes, interpretation."))
+            elif code == DXF:
+                path = folder / f"{stem}.dxf"
+                written.append(path)
+                write_dxf(scene, path, cancelled, part(i))
+                made = [path]
+                listing.append((path.name, "A 3D drawing: profile lines, stations with their "
+                                "numbers, soundings and boreholes with their texts, the "
+                                "interpretation, and the contour lines of the models whose "
+                                "section shows contours. One drawing layer per thing. Model "
+                                "cells are not in the drawing."))
+            elif code == VTK:
+                made = write_vtk(scene, folder / "vtk", stem, cancelled, written, part(i))
+                listing.append((f"vtk/{stem}.vtm", "Opens everything at once in ParaView or "
+                                "PyVista (pyvista.read); the .vtp files beside it are one per "
+                                "profile, model and so on. Models carry their values per cell "
+                                "and, as \"colour\", the colour Groundwork shows them in."))
+            else:
+                made = write_csv(scene, folder / "csv", cancelled, written, part(i))
+                listing.append(("csv/", "Tables, comma separated, decimal point, UTF-8. One "
+                                "file per kind; models one file each in csv/models, one row "
+                                "per cell at its centre."))
+            result.files += made
+        stop_here()
+        readme = folder / README
+        readme.write_text(readme_text(scene, listing), encoding="utf-8")
+        result.files.append(readme)
+    except Stopped:
+        for path in written:
+            Path(path).unlink(missing_ok=True)
+        raise
     if progress is not None:
         progress(100.0)
     return result
+
+
+class Stopped(Exception):
+    """The user stopped the export while its files were written (none of them is left)."""
 
 
 # -- tables ---------------------------------------------------------------------------------
@@ -113,6 +141,23 @@ def _cell(column: str, value) -> str:
     return str(value)
 
 
+def _column(column: str, values) -> list[str]:
+    """``_cell`` of every value of a column: a column of floats (an array or a list of them)
+    formatted in one pass, the finite ones found with NumPy; any other column value by
+    value."""
+    if isinstance(values, np.ndarray) and values.dtype.kind == "f" and values.ndim == 1:
+        floats = values.tolist()
+    elif isinstance(values, list) and all(type(v) is float for v in values):
+        floats = values
+    else:
+        return [_cell(column, v) for v in values]
+    fmt = "{:.2f}".format if column in _METRES else "{:.6g}".format
+    out = list(map(fmt, floats))
+    for i in np.flatnonzero(~np.isfinite(np.asarray(floats, dtype=float))).tolist():
+        out[i] = ""
+    return out
+
+
 def _write_table(path: Path, columns: list, rows) -> None:
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f)
@@ -120,14 +165,19 @@ def _write_table(path: Path, columns: list, rows) -> None:
         writer.writerows(rows)
 
 
-def write_csv(scene: Scene, folder) -> list:
+def write_csv(scene: Scene, folder, cancelled=None, written=None, progress=None) -> list:
     """The elements' tables: one file per group with the element's name first; the models
-    one file each (they are long and differ in their columns)."""
+    one file each (they are long and differ in their columns). ``cancelled()`` is asked
+    between files (``Stopped``); each file is added to ``written`` before it is made."""
     from .gather import MODELS
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     out, taken = [], set()
-    for group in scene.groups():
+    written = [] if written is None else written
+    groups = scene.groups()
+    for g, group in enumerate(groups):
+        if progress is not None:
+            progress(g / max(1, len(groups)))
         tables = [(e.name, e.table) for e in scene.elements
                   if e.group == group and e.table is not None and len(e.table)]
         if not tables:
@@ -135,10 +185,12 @@ def write_csv(scene: Scene, folder) -> list:
         if group == MODELS:
             (folder / "models").mkdir(exist_ok=True)
             for name, table in tables:
+                if cancelled is not None and cancelled():
+                    raise Stopped()
                 path = folder / "models" / f"{_unique(file_name(name), taken)}.csv"
+                written.append(path)
                 cols = list(table.columns)
-                _write_table(path, cols, zip(*[[_cell(c, v) for v in table.columns[c]]
-                                               for c in cols]))
+                _write_table(path, cols, zip(*[_column(c, table.columns[c]) for c in cols]))
                 out.append(path)
             continue
         cols = []
@@ -148,10 +200,13 @@ def write_csv(scene: Scene, folder) -> list:
         rows = []
         for name, table in tables:
             n = len(table)
-            data = [[_cell(c, v) for v in table.columns[c]] if c in table.columns
+            data = [_column(c, table.columns[c]) if c in table.columns
                     else [""] * n for c in cols]
             rows += [[name, *row] for row in zip(*data)]
+        if cancelled is not None and cancelled():
+            raise Stopped()
         path = folder / f"{file_name(group)}.csv"
+        written.append(path)
         _write_table(path, [head, *cols], rows)
         out.append(path)
     return out
@@ -235,19 +290,30 @@ def vtp_text(element) -> str:
             + _connectivity("Polys", polys) + "\n</Piece></PolyData>\n</VTKFile>\n")
 
 
-def write_vtk(scene: Scene, folder, stem: str) -> list:
+def write_vtk(scene: Scene, folder, stem: str, cancelled=None, written=None,
+              progress=None) -> list:
     """One .vtp per element in a folder per group, and ``<stem>.vtm`` that names them all
-    (a multi-block file: groups, in them the elements)."""
+    (a multi-block file: groups, in them the elements). ``cancelled()`` is asked between
+    files (``Stopped``); each file is added to ``written`` before it is made."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     out, blocks = [], []
+    written = [] if written is None else written
+    done, total = 0, max(1, len(scene.elements))
     for g, group in enumerate(scene.groups()):
         (folder / file_name(group)).mkdir(exist_ok=True)
         taken, inner = set(), []
         for element in (e for e in scene.elements if e.group == group):
+            if done % 50 == 0:
+                if cancelled is not None and cancelled():
+                    raise Stopped()
+                if progress is not None:
+                    progress(done / total)
+            done += 1
             element.check()
             name = f"{_unique(file_name(element.name), taken)}.vtp"
             path = folder / file_name(group) / name
+            written.append(path)
             path.write_text(vtp_text(element), encoding="utf-8")
             out.append(path)
             inner.append(f'<DataSet index="{len(inner)}" name={quoteattr(element.name)} '
@@ -255,6 +321,7 @@ def write_vtk(scene: Scene, folder, stem: str) -> list:
         blocks.append(f'<Block index="{g}" name={quoteattr(group)}>\n'
                       + "\n".join(inner) + "\n</Block>")
     vtm = folder / f"{stem}.vtm"
+    written.append(vtm)
     vtm.write_text('<?xml version="1.0"?>\n<VTKFile type="vtkMultiBlockDataSet" '
                    'version="1.0" byte_order="LittleEndian" header_type="UInt32">\n'
                    f"<!-- {escape(scene.about())} -->\n<vtkMultiBlockDataSet>\n"
@@ -278,71 +345,160 @@ def _label(text: str) -> str:
     return f'LABEL(t:"{text}",s:1g,p:1)'
 
 
-def write_dxf(scene: Scene, path) -> int:
+def write_dxf(scene: Scene, path, cancelled=None, progress=None) -> int:
     """The scene's lines, points and texts as a 3D drawing (OGR's DXF writer), a drawing
     layer per element; a model gives its contour lines, a layer per level. Returns the
-    number of entities written."""
-    from osgeo import ogr
+    number of entities written. ``progress(fraction)`` is told how far it is and
+    ``cancelled()`` asked as it goes; when that says yes, ``Stopped`` is raised and no file
+    is left.
 
-    from .gather import BOREHOLES, SOUNDINGS, STATIONS
+    OGR's DXF writer writes every value with a write of its own (and copies its file line by
+    line when it is closed), and it looks a new entity's layer up in a plain list of the
+    layers it has to add: a survey with thousands of soundings took a minute and a half. So
+    the drawing is written into memory and goes to disk at once, and its layers are named
+    in the header it starts from (as it would add them, in the same order)."""
+    import uuid
+
+    from osgeo import gdal, ogr
     path = Path(path)
     driver = ogr.GetDriverByName("DXF")
     if path.exists():
         path.unlink()
-    ds = driver.CreateDataSource(str(path))
+    entities = list(_drawing(scene))
+    folder = f"/vsimem/groundwork_{uuid.uuid4().hex}"
+    mem = f"{folder}/{path.name}"
+    options = []
+    header = _header_text([layer for layer, _k, _c, _s in entities])
+    if header is not None:
+        gdal.FileFromMemBuffer(f"{folder}/header.dxf", header.encode("ascii"))
+        options = [f"HEADER={folder}/header.dxf"]
+    ds = driver.CreateDataSource(mem, options=options)
     if ds is None:
         raise OSError(f"cannot create {path}")
     count = 0
+    done = False
     try:
         lyr = ds.CreateLayer("entities", None, ogr.wkbUnknown)
-
-        def put(layer: str, geom, style: str | None = None) -> None:
-            nonlocal count
-            f = ogr.Feature(lyr.GetLayerDefn())
-            f.SetField("Layer", dxf_text(layer))
-            f.SetGeometry(geom)
+        defn = lyr.GetLayerDefn()
+        i_layer = defn.GetFieldIndex("Layer")
+        for layer, kind, coords, style in entities:
+            if count % 2000 == 0:
+                if cancelled is not None and cancelled():
+                    raise Stopped()
+                if progress is not None:
+                    progress(count / len(entities))
+            f = ogr.Feature(defn)
+            f.SetFieldString(i_layer, layer)
+            xyz = np.ascontiguousarray(coords, dtype="<f8").reshape(-1, 3)
+            if kind == POINTS:
+                wkb = _POINT_WKB + xyz[0].tobytes()
+            else:
+                wkb = _LINE_WKB + struct.pack("<I", len(xyz)) + xyz.tobytes()
+            f.SetGeometryDirectly(ogr.CreateGeometryFromWkb(wkb))
             if style:
                 f.SetStyleString(style)
             lyr.CreateFeature(f)
             count += 1
-
-        def line(points):
-            g = ogr.Geometry(ogr.wkbLineString25D)
-            for x, y, z in points:
-                g.AddPoint(float(x), float(y), float(z))
-            return g
-
-        def point(p):
-            g = ogr.Geometry(ogr.wkbPoint25D)
-            g.AddPoint(float(p[0]), float(p[1]), float(p[2]))
-            return g
-
-        for e in scene.elements:
-            layer = f"{e.group} - {e.name}"
-            texts = next((v.texts for v in e.values if v.texts is not None), None)
-            if e.kind == POINTS:
-                for i, p in enumerate(e.vertices):
-                    put(layer, point(p))
-                    if e.group == STATIONS and texts is not None:
-                        put(layer, point(p), _label(texts[i]))
-            elif e.kind == LINES:
-                for run in _runs(e.cells):
-                    put(layer, line(e.vertices[run]))
-                if e.group in (BOREHOLES, SOUNDINGS):
-                    put(layer, point(e.vertices[0]), _label(e.name))
-                    table = e.table.columns if e.table is not None else {}
-                    said = texts if texts is not None else [
-                        f"{v:.4g} Ohm.m" for v in table.get("resistivity_ohm.m", [])]
-                    for (a, b), text in zip(e.cells, said):
-                        if text:
-                            put(layer, point((e.vertices[a] + e.vertices[b]) / 2),
-                                _label(text))
-            for level, xyz in e.contours:
-                unit = e.values[0].unit if e.values else ""
-                put(f"Contours - {e.name} - {level} {unit}".strip(), line(xyz))
+        lyr = None
+        ds = None                               # the drawing is finished (in memory)
+        _from_memory(mem, path)
+        done = True
     finally:
-        ds = None
+        lyr = ds = None
+        try:
+            gdal.RmdirRecursive(folder)
+        except RuntimeError:                    # nothing there (exceptions switched on)
+            pass
+        if not done:
+            path.unlink(missing_ok=True)
     return count
+
+
+def _drawing(scene: Scene):
+    """(layer name as written, POINTS or LINES, the point or the line's vertices, style or
+    None) of every entity of the drawing, in the order they are written."""
+    from .gather import BOREHOLES, SOUNDINGS, STATIONS
+    for e in scene.elements:
+        layer = dxf_text(f"{e.group} - {e.name}")
+        texts = next((v.texts for v in e.values if v.texts is not None), None)
+        if e.kind == POINTS:
+            for i, p in enumerate(e.vertices):
+                yield layer, POINTS, p, None
+                if e.group == STATIONS and texts is not None:
+                    yield layer, POINTS, p, _label(texts[i])
+        elif e.kind == LINES:
+            for run in _runs(e.cells):
+                yield layer, LINES, e.vertices[run], None
+            if e.group in (BOREHOLES, SOUNDINGS):
+                yield layer, POINTS, e.vertices[0], _label(e.name)
+                table = e.table.columns if e.table is not None else {}
+                said = texts if texts is not None else [
+                    f"{v:.4g} Ohm.m" for v in table.get("resistivity_ohm.m", [])]
+                for (a, b), text in zip(e.cells, said):
+                    if text:
+                        yield (layer, POINTS, (e.vertices[a] + e.vertices[b]) / 2,
+                               _label(text))
+        for level, xyz in e.contours:
+            unit = e.values[0].unit if e.values else ""
+            yield dxf_text(f"Contours - {e.name} - {level} {unit}".strip()), LINES, xyz, None
+
+
+#: well-known binary of a 3D point and the start of a 3D line (little endian, 25D types)
+_POINT_WKB = struct.pack("<BI", 1, 0x80000001)
+_LINE_WKB = struct.pack("<BI", 1, 0x80000002)
+#: the layer "0" of OGR's DXF header, which a layer it adds is a copy of
+_LAYER_ZERO = ("  0\nLAYER\n  5\n10\n330\n2\n100\nAcDbSymbolTableRecord\n100\n"
+               "AcDbLayerTableRecord\n  2\n0\n 70\n     0\n 62\n     7\n  6\nContinuous\n"
+               "370\n    -3\n390\nF\n")
+#: layer handles in the header from here (OGR's entities start at 20000 hex)
+_FIRST_HANDLE = 0x1000
+_MOST_LAYERS = 0x1E000
+
+
+def _header_text(layers: list) -> str | None:
+    """OGR's own DXF header with the drawing's layers in its layer table, each a copy of
+    layer 0 as OGR adds a layer, in the order OGR would add them; None (OGR adds them
+    itself) when that header is not found as expected. A name that differs from another
+    only in case, or has spaces at an end, is left for OGR to add, as before."""
+    from osgeo import gdal
+    found = gdal.FindFile("gdal", "header.dxf")
+    if not found:
+        return None
+    try:
+        with open(found, encoding="ascii", newline="") as f:
+            text = f.read().replace("\r\n", "\n")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if text.count(_LAYER_ZERO) != 1:
+        return None
+    names = list(dict.fromkeys(layers))
+    folded: dict = {}
+    for name in names:
+        folded[name.casefold()] = folded.get(name.casefold(), 0) + 1
+    plain = [n for n in names if n != "0" and folded[n.casefold()] == 1 and n == n.strip()
+             and n.isprintable()]
+    if not plain or len(plain) > _MOST_LAYERS:
+        return None
+    records = "".join(_LAYER_ZERO.replace("  5\n10\n", f"  5\n{_FIRST_HANDLE + i:X}\n")
+                      .replace("  2\n0\n", f"  2\n{name}\n") for i, name in enumerate(plain))
+    return text.replace(_LAYER_ZERO, _LAYER_ZERO + records)
+
+
+def _from_memory(mem: str, path: Path, chunk: int = 1 << 24) -> None:
+    """The in-memory file ``mem`` written to ``path`` in large pieces."""
+    from osgeo import gdal
+    f = gdal.VSIFOpenL(mem, "rb")
+    if f is None:
+        raise OSError(f"cannot write {path}")
+    try:
+        with open(path, "wb") as out:
+            while True:
+                data = gdal.VSIFReadL(1, chunk, f)
+                if not data:
+                    break
+                out.write(data)
+    finally:
+        gdal.VSIFCloseL(f)
 
 
 def _runs(cells) -> list:

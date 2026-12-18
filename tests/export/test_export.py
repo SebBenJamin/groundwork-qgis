@@ -252,3 +252,113 @@ def test_the_menu_entry_exports_the_open_project(qgis_app, fake_iface, site, tmp
     finally:
         plugin.unload()
         prj.clear()
+
+
+def test_table_columns_are_written_as_value_by_value_was():
+    """The columns of floats are formatted in one pass: the text of every cell is what it
+    was value by value (metres to the centimetre, others to 6 digits, nothing for nan)."""
+    from groundwork_geophysics.export.files import _cell, _column
+    floats = np.array([1.0, -0.0, 1e-9, 123456789.0, np.nan, np.inf, -np.inf, 2.675, 0.125])
+    columns = [("x", floats), ("resistivity_ohm.m", floats),
+               ("z", floats.astype(np.float32)), ("value", floats.tolist()),
+               ("depth_top_m", [0.5, float("nan"), 3.0]), ("station", np.array([1, 2, 30])),
+               ("name", ["A", "", "B"]), ("mixed", [1, 2.5, "c", None, np.float64(7.0)]),
+               ("empty", [])]
+    for column, values in columns:
+        assert _column(column, values) == [_cell(column, v) for v in values], column
+
+
+def _dxf_scene(names):
+    from groundwork_geophysics.export.scene import LINES, POINTS, Element, Scene
+    scene = Scene("Drawing", "EPSG:25832")
+    for i, name in enumerate(names):
+        z = np.array([[100.0 + i, 200.0, 50.0], [100.0 + i, 200.0, 40.0],
+                      [100.0 + i, 200.0, 30.0]])
+        scene.elements.append(Element(LINES, name, "Soundings", z, np.array([[0, 1], [1, 2]])))
+    scene.elements.append(Element(POINTS, "S", "Stations", np.array([[1.0, 2.0, 3.0]])))
+    return scene
+
+
+def test_the_drawing_names_its_layers_in_its_header_once_each(tmp_path):
+    """The drawing's layers are in the header OGR starts from (it then need not look each
+    entity's layer up in a list): every layer once, in the order of the entities, a name
+    that differs from another only in case left to OGR as before; the entities and their
+    layers read back as written."""
+    import re
+
+    from osgeo import ogr
+
+    from groundwork_geophysics.export.files import write_dxf
+    names = ["A1", "B 2", "a1", "Café", "C3"]
+    path = tmp_path / "d.dxf"
+    count = write_dxf(_dxf_scene(names), path)
+    text = path.read_bytes().decode("ascii")
+    table = re.findall(r"  0\nLAYER\n  5\n[0-9A-F]+\n330\n2\n100\nAcDbSymbolTableRecord\n100\n"
+                       r"AcDbLayerTableRecord\n  2\n(.*)\n", text.replace("\r\n", "\n"))
+    assert table == ["0", "Soundings - B 2", "Soundings - Caf_", "Soundings - C3",
+                     "Stations - S", "Soundings - A1"]
+    with ogr.ExceptionMgr():
+        ds = ogr.Open(str(path))
+        feats = list(ds.GetLayer(0))
+    assert len(feats) == count == 2 * len(names) + 1
+    assert [f.GetField("Layer") for f in feats][::2][:5] == [
+        "Soundings - A1", "Soundings - B 2", "Soundings - a1", "Soundings - Caf_",
+        "Soundings - C3"]
+    assert feats[0].GetGeometryRef().GetPoints() == [(100.0, 200.0, 50.0), (100.0, 200.0, 40.0),
+                                                     (100.0, 200.0, 30.0)]
+    assert feats[-1].GetGeometryRef().GetPoint() == (1.0, 2.0, 3.0)
+
+
+def test_a_stopped_export_leaves_none_of_its_files(site, tmp_path):
+    from groundwork_geophysics.export.files import Stopped, export_scene
+    scene = _scene(site)
+    asks = []
+    export_scene(scene, tmp_path / "whole", cancelled=lambda: asks.append(1) and False)
+    assert len(asks) > 5
+    for asked_until_stop in range(1, len(asks) + 1):
+        asked = []
+
+        def cancelled():
+            asked.append(1)
+            return len(asked) >= asked_until_stop
+        out = tmp_path / f"out{asked_until_stop}"
+        with pytest.raises(Stopped):
+            export_scene(scene, out, cancelled=cancelled)
+        assert [p for p in out.rglob("*") if p.is_file()] == [], asked_until_stop
+
+
+def test_the_files_are_written_beside_the_box_and_cancel_stops_them(site, tmp_path,
+                                                                    monkeypatch):
+    import threading
+
+    from qgis.PyQt.QtWidgets import QProgressDialog
+
+    from groundwork_geophysics.export import files
+    from groundwork_geophysics.ui import export_dialog
+    store, provider, _profile = site
+    threads = []
+    real = files.write_csv
+
+    def write_csv(*a, **k):
+        threads.append(threading.current_thread() is threading.main_thread())
+        return real(*a, **k)
+    monkeypatch.setattr(files, "write_csv", write_csv)
+    result, message = export_dialog.run_export(store, provider, tmp_path / "out",
+                                               ("csv", "dxf"))
+    assert result is not None and threads == [False]
+    assert len(list((tmp_path / "out").glob("*.dxf"))) == 1
+    # Cancel pressed while the drawing is written (after the tables)
+    stop_writing = {"on": False}
+    monkeypatch.setattr(QProgressDialog, "wasCanceled", lambda self: stop_writing["on"])
+    real_dxf = files.write_dxf
+
+    def write_dxf(*a, **k):
+        stop_writing["on"] = True
+        import time
+        time.sleep(0.3)                         # the box sees Cancel meanwhile
+        return real_dxf(*a, **k)
+    monkeypatch.setattr(files, "write_dxf", write_dxf)
+    result, message = export_dialog.run_export(store, provider, tmp_path / "stopped",
+                                               ("csv", "dxf"))
+    assert result is None and message == export_dialog.CANCELLED
+    assert [p for p in (tmp_path / "stopped").rglob("*") if p.is_file()] == []
