@@ -1,6 +1,7 @@
 """Plugin object: owns the 'Groundwork' menu, the section panel, the map link
 and the registered profile source, and follows the QGIS project: the workbench project
 (GeoPackage) it refers to is attached on load and detached when the project is cleared."""
+import time
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -44,6 +45,10 @@ def _drawn_interp_layers(store, project) -> list:
     return [layers[name] for name in LAYER_BY_KIND.values() if name in layers]
 
 MENU_TITLE = NAME
+#: ms after a project opens or background work ends before the cache is kept under its limit
+CACHE_LIMIT_DELAY_MS = 5000
+#: s: the least time between two runs of it
+CACHE_LIMIT_EVERY_S = 60
 _ICON_DIR = Path(__file__).parent / "icons"
 
 
@@ -103,6 +108,11 @@ class WorkbenchPlugin:
         self.view3d_action = None
         self.package_action = None
         self.export_action = None
+        self.cache_action = None
+        self._cache_dialog = None               # Cache…, non-modal, one at a time
+        self._cache_timer = None                # brings the cache under its limit, later
+        self._cache_limiting = None             # the thread doing that
+        self._cache_limited_at = -1e9           # when it last ran (time.monotonic)
         self._view3d_dialog = None              # Show in 3D…, non-modal, one at a time
 
     @property
@@ -143,6 +153,13 @@ class WorkbenchPlugin:
         from .ui.export_dialog import MENU_TEXT as EXPORT_TEXT, MENU_TIP as EXPORT_TIP
         self.export_action = self.add_action(EXPORT_TEXT, self.export_for_programs)
         self.export_action.setProperty("enabled_tip", EXPORT_TIP)
+        from .ui.cache_dialog import MENU_TEXT as CACHE_TEXT, MENU_TIP as CACHE_TIP
+        self.cache_action = self.add_action(CACHE_TEXT, self.show_cache)
+        self.cache_action.setProperty("enabled_tip", CACHE_TIP)
+        from .core.cache_use import set_limited
+        from .section.cache_files import limit_gb
+        set_limited(limit_gb() is not None)     # files taken from the cache note their use
+        QgsApplication.taskManager().allTasksFinished.connect(self._schedule_cache_limit)
         self.menu.addSeparator()
         from .ui.profile_actions import RENAME_TEXT
         self.new_profile_action = self.add_action("New Profile…", self.new_profile)
@@ -217,6 +234,13 @@ class WorkbenchPlugin:
             except (TypeError, RuntimeError):
                 pass
         self._project_signals.clear()
+        try:
+            QgsApplication.taskManager().allTasksFinished.disconnect(self._schedule_cache_limit)
+        except (TypeError, RuntimeError):
+            pass
+        if self._cache_timer is not None:
+            self._cache_timer.stop()
+        self._close_cache_dialog()
         stop_following()                    # 2D restyles no longer restyle the 3D style
         self._close_view3d_dialog()
         self._close_profile_dialog()
@@ -301,6 +325,7 @@ class WorkbenchPlugin:
         self._close_context_dialog()
         self._close_plates_dialog()           # it edits the old store's plates
         self._close_slices_dialog()           # it lists the old store's profiles
+        self._close_cache_dialog()            # it counts the old store's files
         for task in list(self._slice_tasks):  # slices of the old store are not shown
             task.cancel()
         self._close_ties_panel()
@@ -386,7 +411,73 @@ class WorkbenchPlugin:
                 self.dock.set_provider(self.provider, self.source)
                 self.dock.set_reader(self.model_reader)
             self.attach_plates()
+            self._schedule_cache_limit()        # a limit set on this computer: kept now
         self._update_actions()
+
+    # -- the cache ---------------------------------------------------------------------------
+    def show_cache(self):
+        """Cache…: the files kept beside the project, by kind, to see and delete, and the
+        limit for this computer (non-modal, one at a time)."""
+        from .ui.cache_dialog import CacheDialog
+        if self.store is None:
+            return
+        if self._cache_dialog is not None:
+            self._cache_dialog.show()
+            self._cache_dialog.raise_()
+            self._cache_dialog.activateWindow()
+            return
+        dialog = CacheDialog(self.store, QgsProject.instance(), self.provider,
+                             busy=self._cache_busy, parent=self.iface.mainWindow())
+        dialog.finished.connect(lambda _r: self._cache_closed(dialog))
+        self._cache_dialog = dialog
+        dialog.show()
+
+    def _cache_closed(self, dialog) -> None:
+        if self._cache_dialog is dialog:
+            self._cache_dialog = None
+        dialog.deleteLater()
+        self._schedule_cache_limit()            # a limit just set: kept now
+
+    def _close_cache_dialog(self):
+        dialog = self._cache_dialog
+        if dialog is not None:
+            dialog.reject()
+
+    def _cache_busy(self) -> str:
+        """Why the cache may not be deleted now ("" when it may): the 3D view's files are
+        being written and taken up by its layers."""
+        if self._prepare_tasks:
+            return "The 3D view is being prepared. Delete again when it is done."
+        return ""
+
+    def _schedule_cache_limit(self, *_):
+        """Keep the cache under the limit set on this computer, a few seconds from now (once,
+        however often asked meanwhile): after a project opens and after background work."""
+        from .section.cache_files import limit_gb
+        if self.store is None or limit_gb() is None:
+            return
+        if self._cache_timer is None:
+            self._cache_timer = QTimer()
+            self._cache_timer.setSingleShot(True)
+            self._cache_timer.timeout.connect(self._apply_cache_limit)
+        # at most once a minute: the project's datasets are listed on the main thread
+        since = time.monotonic() - self._cache_limited_at
+        self._cache_timer.start(max(CACHE_LIMIT_DELAY_MS,
+                                    int((CACHE_LIMIT_EVERY_S - since) * 1000)))
+
+    def _apply_cache_limit(self):
+        from .ui.cache_dialog import apply_limit
+        if self.store is None or self._cache_dialog is not None or self._prepare_tasks or \
+                (self._cache_limiting is not None and self._cache_limiting.is_alive()):
+            return                              # asked again when the work is done
+        self._cache_limited_at = time.monotonic()
+        try:
+            self._cache_limiting = apply_limit(
+                self.store, QgsProject.instance(), self.provider,
+                log=lambda text: QgsMessageLog.logMessage(text, MENU_TITLE,
+                                                          Qgis.MessageLevel.Info))
+        except Exception as exc:                # never raises out of a timer
+            QgsMessageLog.logMessage(f"Cache: {exc}", MENU_TITLE, Qgis.MessageLevel.Warning)
 
     def attach_plates(self) -> None:
         """Register one source per plate frame and give the frame items their sources (also
@@ -984,6 +1075,7 @@ class WorkbenchPlugin:
                                 (self.view3d_action, has_store, no_project),
                                 (self.package_action, has_store, no_project),
                                 (self.export_action, has_store, no_project),
+                                (self.cache_action, has_store, no_project),
                                 (self.pick_action, has_store, no_project),
                                 (self.rename_action, has_profile,
                                  "Open a profile in the section panel first"),

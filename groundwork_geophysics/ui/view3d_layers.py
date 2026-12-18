@@ -1595,6 +1595,8 @@ def _load_contours(path: Path) -> list | None:
             levels, ends, xyz = data["levels"], data["ends"], data["xyz"]
     except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
         return None
+    from ..core.cache_use import note_use
+    note_use(path)                              # for a cache limit: used just now
     starts = np.concatenate([[0], ends[:-1]]).astype(int)
     return [(float(v), xyz[a:b]) for v, a, b in zip(levels, starts, ends.astype(int))]
 
