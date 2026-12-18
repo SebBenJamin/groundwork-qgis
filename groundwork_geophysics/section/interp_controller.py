@@ -240,7 +240,7 @@ class InterpController(QObject):
         """The drawn ground line of the open profile, or None."""
         try:
             self.dock._current_layers()         # fills the dock's cached topography
-        except Exception:                       # a broken layer must not block drawing
+        except Exception:                       # a broken layer must not block drawing  # nosec B110
             pass
         return self.dock._topo
 
@@ -429,7 +429,7 @@ class InterpController(QObject):
             for layer in self.dock.provider.layers(profile_id):
                 if layer.mesh is not None or layer.traces is not None:
                     return layer.dataset.id, str(layer.dataset.version)
-        except Exception:                   # a broken layer must not block saving
+        except Exception:                   # a broken layer must not block saving  # nosec B110
             pass
         return "", ""
 
@@ -712,7 +712,7 @@ class InterpController(QObject):
                         [piece, opiece], [feat.id] if feat is not None else [], version)
                     store.write_interp(**rows(), derived=inputs)
                     written = True
-                except Exception:               # noqa: BLE001 - the shapes must never cost
+                except Exception:               # noqa: BLE001 - the shapes must never cost  # nosec B110
                     pass                        # the edit: saved alone, shapes after it
                 if not written:
                     store.write_interp(**rows())
@@ -783,7 +783,7 @@ class InterpController(QObject):
                 # what could not be done, or must be decided first, is a warning
                 (bar.pushWarning if text.startswith(WARNING_STARTS) else bar.pushSuccess)(
                     NAME, text)
-        except Exception:                       # no QGIS window (tests, a closed bar)
+        except Exception:                       # no QGIS window (tests, a closed bar)  # nosec B110
             pass
 
     def decide_ground(self, change=False) -> str | None:

@@ -981,7 +981,7 @@ class ContextGatherer:
         key = (layer.source(), layer.subsetString(), setting.label_field, setting.title,
                renderer.dump() if renderer is not None else "", strip, self._crs_authid,
                np.asarray(xy, dtype=float).tobytes().hex(), box.toString(6))
-        digest = hashlib.sha1(repr(key).encode("utf-8", "replace")).hexdigest()[:12]
+        digest = hashlib.sha1(repr(key).encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:12]
         return self._cache_dir / f"strip-{digest}.json"
 
     def _fetch_later(self, path: Path, job: BandJob) -> None:

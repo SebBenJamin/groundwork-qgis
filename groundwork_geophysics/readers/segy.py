@@ -81,7 +81,7 @@ def _segyio():
     when it is installed but cannot be loaded."""
     try:
         libs.ensure_on_path()
-    except Exception:          # outside QGIS (plain Python, tests) there is no profile folder
+    except Exception:          # outside QGIS (plain Python, tests) there is no profile folder  # nosec B110
         pass
     try:
         import segyio

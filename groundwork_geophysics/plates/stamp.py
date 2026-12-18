@@ -152,7 +152,7 @@ def item_rect(item) -> tuple[float, float, float, float]:
 
 def _place(item, x, y, w, h) -> None:
     from qgis.core import QgsLayoutPoint, QgsLayoutSize, QgsUnitTypes
-    mm = QgsUnitTypes.LayoutMillimeters
+    mm = QgsUnitTypes.LayoutUnit.LayoutMillimeters
     item.attemptMove(QgsLayoutPoint(x, y, mm))
     item.attemptResize(QgsLayoutSize(w, h, mm))
 
@@ -167,7 +167,7 @@ def _outline(symbol, width: float):
             layer.setBrushStyle(Qt.BrushStyle.NoBrush)
         if hasattr(layer, "setStrokeWidth"):
             layer.setStrokeWidth(width)
-            layer.setStrokeWidthUnit(QgsUnitTypes.RenderMillimeters)
+            layer.setStrokeWidthUnit(QgsUnitTypes.RenderUnit.RenderMillimeters)
     return symbol
 
 

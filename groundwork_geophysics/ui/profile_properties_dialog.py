@@ -218,7 +218,7 @@ class ProfilePropertiesDialog(QDialog):
                 continue
             try:
                 r = resolve(profile, sets, d, layout)
-            except Exception:               # noqa: BLE001 - its layer shows the error
+            except Exception:               # noqa: BLE001 - its layer shows the error  # nosec B112
                 continue
             if r.fit is not None or r.note:
                 return fit_line(r.fit, r.source == "guessed", r.note)

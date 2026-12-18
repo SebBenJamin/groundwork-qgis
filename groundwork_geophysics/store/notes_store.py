@@ -101,7 +101,7 @@ class FieldNotesMixin:
             ds.StartTransaction()
             try:
                 for name in MAP_TABLES:
-                    ds.ExecuteSQL(f"DELETE FROM {name}")
+                    ds.ExecuteSQL(f"DELETE FROM {name}")  # nosec B608
                 for n in notes:
                     ch = chainage_by_profile.get(n.profile_id)
                     if ch is None:

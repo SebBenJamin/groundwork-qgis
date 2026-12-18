@@ -46,7 +46,7 @@ WRITTEN = "wb_written"
 WRITTEN_STYLE = "wb_written_style"
 WRITTEN_EXTENT = "wb_written_extent"
 PROFILES_PROPERTY = "wb_plate_profiles"
-MM = QgsUnitTypes.LayoutMillimeters
+MM = QgsUnitTypes.LayoutUnit.LayoutMillimeters
 GAP = 4.0               # mm between stacked frames
 SECTION_TITLE_MM = 6.0  # the section title's strip inside the top of each frame
 TITLE_POS_PROPERTY = "wb_written_pos"   # where the plugin last put a section title
@@ -588,7 +588,7 @@ def _update_minimap(layout, store, project, profiles: list) -> None:
     if src.isValid() and dst.isValid() and src != dst:
         try:
             rect = QgsCoordinateTransform(src, dst, project).transformBoundingBox(rect)
-        except Exception:                       # QgsCsException: keep the store extent
+        except Exception:                       # QgsCsException: keep the store extent  # nosec B110
             pass
     m.zoomToExtent(rect)
     m.setCustomProperty(WRITTEN_EXTENT, _extent_key(m.extent()))

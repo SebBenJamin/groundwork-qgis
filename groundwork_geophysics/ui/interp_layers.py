@@ -261,7 +261,7 @@ def _symbol_hash(symbol) -> str:
         following = child.nextSiblingElement("symbol")
         element.removeChild(child)
         child = following
-    return hashlib.sha1(_LAYER_ID.sub("", doc.toString()).encode()).hexdigest()[:16]
+    return hashlib.sha1(_LAYER_ID.sub("", doc.toString()).encode(), usedforsecurity=False).hexdigest()[:16]
 
 
 def _give_source(renderer, geometry) -> None:

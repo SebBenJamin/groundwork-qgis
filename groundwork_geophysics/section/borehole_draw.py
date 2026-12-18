@@ -96,7 +96,7 @@ class SymbolPool:
         for symbol in self._symbols.values():
             try:
                 symbol.stopRender(self.rc)
-            except Exception:
+            except Exception:  # nosec B110
                 pass
         self._symbols.clear()
         return False

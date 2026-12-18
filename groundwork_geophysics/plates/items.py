@@ -20,8 +20,8 @@ from qgis.PyQt.QtGui import QColor, QPen, QPolygonF
 from ..core.borehole_curves import CurveStyle
 from ..ids import NAME
 
-COLOUR_BAR_TYPE = QgsLayoutItemRegistry.PluginItem + 4712
-BOREHOLE_LEGEND_TYPE = QgsLayoutItemRegistry.PluginItem + 4713
+COLOUR_BAR_TYPE = QgsLayoutItemRegistry.ItemType.PluginItem + 4712
+BOREHOLE_LEGEND_TYPE = QgsLayoutItemRegistry.ItemType.PluginItem + 4713
 STEPS = 96
 #: what the column legend says with nothing to list (the plate hides it then)
 EMPTY_LEGEND = "(no boreholes or soundings on this plate)"

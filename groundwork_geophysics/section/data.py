@@ -970,7 +970,7 @@ def _first_top(datasets: list[Dataset], placed: dict, z_kind: str
             continue
         try:
             s, z = _valued_cells(item[0]).top_edge()
-        except Exception:                       # an odd mesh just gives no surface
+        except Exception:                       # an odd mesh just gives no surface  # nosec B112
             continue
         if len(s) >= 2:
             return s, z
@@ -984,7 +984,7 @@ def cache_folder(store) -> Path:
 
 
 def _cache_file(store, dataset_id: str, key: tuple) -> Path:
-    digest = hashlib.sha1(repr(key).encode("utf-8", "replace")).hexdigest()[:12]
+    digest = hashlib.sha1(repr(key).encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:12]
     return cache_folder(store) / f"{dataset_id}-{digest}.npz"
 
 
@@ -1470,7 +1470,7 @@ class SectionDataProvider:
         facts, self._unkept = self._unkept, {}
         try:
             self.store.remember_facts(facts)
-        except Exception:                       # noqa: BLE001 - a read-only project file
+        except Exception:                       # noqa: BLE001 - a read-only project file  # nosec B110
             pass
 
     def _unread_channels(self, profile_id: str, group: ChannelGroup | None = None) -> set[str]:
@@ -1702,7 +1702,7 @@ class SectionDataProvider:
                     self._tracks[d.id] = (job.key, track)
                     self._keep_extent(d, track.xy)
                     return track
-        except Exception:                       # noqa: BLE001 - the file is gone or unreadable
+        except Exception:                       # noqa: BLE001 - the file is gone or unreadable  # nosec B110
             pass
         return ChannelLine(profile.chainage, lateral_offset(d.reader_options))
 
@@ -1731,7 +1731,7 @@ class SectionDataProvider:
         read_part = {k: v for k, v in (d.reader_options or {}).items() if k not in HANG_KEYS}
         text = repr((d.source_path, d.source_sha1, round(float(d.source_mtime or 0.0), 3),
                      d.reader, json.dumps(read_part, sort_keys=True, default=str)))
-        return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:16]
+        return hashlib.sha1(text.encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:16]
 
     def _extents_file(self) -> Path:
         return cache_folder(self.store) / "track_extents.json"
@@ -2742,7 +2742,7 @@ class SectionDataProvider:
                         out.model, out.model_x_max = d, x_max
                         out.layout.guess = guess
                         out.layout.guessed_spacing = float(np.median(np.diff(guess)))
-            except Exception:
+            except Exception:  # nosec B112
                 continue
         if out.model is None and first is not None:
             out.model, out.model_x_max = first
@@ -2760,7 +2760,7 @@ class SectionDataProvider:
                 continue
             try:
                 out[d.id] = resolve(profile, sets, d, sources.layout)
-            except Exception:
+            except Exception:  # nosec B112
                 continue
         return out
 
@@ -2876,7 +2876,7 @@ class SectionDataProvider:
                     continue
                 try:
                     sets = self.sounding_sets(profile.id)
-                except Exception:
+                except Exception:  # nosec B112
                     continue
                 if any(lid == layer_id and n >= 2 for lid, _label, n, _d in sets):
                     out.append(profile.id)
@@ -2937,7 +2937,7 @@ class SectionDataProvider:
         gap = getattr(self._styles.get(d.id), "fill_gap", None)
         if setting is None:
             return None, gap
-        digest = hashlib.sha1()
+        digest = hashlib.sha1(usedforsecurity=False)
         for p in points:
             digest.update(np.array([p.s, p.offset, _number_or_nan(p.z_top),
                                     _number_or_nan(p.bottom), _number_or_nan(p.doi)]).tobytes())
@@ -3092,7 +3092,7 @@ class SectionDataProvider:
                     continue
                 try:
                     job = self._job(d, profile)
-                except Exception:               # noqa: BLE001 - reported when drawn
+                except Exception:               # noqa: BLE001 - reported when drawn  # nosec B112
                     continue
                 hit = self._cache.get(d.id)
                 if (hit is None or hit[0] != job.key) and \
@@ -3496,7 +3496,7 @@ class SectionDataProvider:
             surface.kind, bool(surface.local), _array_key(np.asarray(surface.line[0], float)),
             _array_key(np.asarray(surface.line[1], float)))
         text = repr((built.key, group.current.dataset_id, looks, ground, _cache_version()))
-        return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()
+        return hashlib.sha1(text.encode("utf-8", "replace"), usedforsecurity=False).hexdigest()
 
     def _work_out_clip(self, built: _Built, group: ChannelGroup, datasets: dict, made: dict,
                        surface: Surface | None, percent: float) -> tuple | None:
@@ -3597,7 +3597,7 @@ class SectionDataProvider:
         if self.note_looks is not None and notes:
             try:
                 items = replace(items, note_looks=self.note_looks())
-            except Exception:                   # a broken layer: the default look
+            except Exception:                   # a broken layer: the default look  # nosec B110
                 pass
         hidden = set() if include_hidden else self.hidden_keys(profile_id)
         if hidden:
@@ -3667,7 +3667,7 @@ class SectionDataProvider:
         if items is not None and any(p.kind == "sounding" for p in items.points):
             try:
                 items = without_fill_columns(items, self.layers(profile_id))
-            except Exception:                   # a broken layer must not hide the context
+            except Exception:                   # a broken layer must not hide the context  # nosec B110
                 pass
         if items is not None and self.is_local(profile_id):
             items = without_heights(items)[0]
@@ -3723,7 +3723,7 @@ class SectionDataProvider:
             if context.field_notes and not context.note_looks and self.note_looks:
                 try:                            # the panel's notes are off: no looks yet
                     context = replace(context, note_looks=self.note_looks())
-                except Exception:
+                except Exception:  # nosec B110
                     pass
         if context is not None:
             context = without_fill_columns(context, layers)

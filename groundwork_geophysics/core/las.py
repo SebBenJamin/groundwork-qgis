@@ -73,7 +73,8 @@ def write_las(path, xyz, rgb, extra: dict, wkt: str, scale: float = 0.001) -> No
         scale, scale, scale, *offset,
         hi[0], lo[0], hi[1], lo[1], hi[2], lo[2],
         0, 0, 0, n, n, *([0] * 14))
-    assert len(header) == _HEADER_SIZE
+    if len(header) != _HEADER_SIZE:
+        raise ValueError(f"LAS header is {len(header)} bytes, expected {_HEADER_SIZE}")
     part = path.with_name(path.name + ".part")
     with open(part, "wb") as f:
         f.write(header)
