@@ -324,3 +324,47 @@ def test_a_deleted_model_leaves_the_3d_layers_with_no_3d_view_open(plugin, store
     plug._sync_3d()
     assert calls == before                           # nothing is built ...
     assert "models" not in layers_3d(QgsProject.instance())   # ... but it is gone
+
+
+def test_one_refill_gathers_the_chosen_models_once(plugin, store_with_model, monkeypatch):
+    """OK prepares, fills and frames the 3D view from one gather of the chosen models, and
+    asks each profile whether it is local once per state of the section data, not per step."""
+    from groundwork_geophysics.ui import view3d_layers
+    plug, iface, views, calls, shown = plugin
+    _with_3d(iface, views)
+    views.append(_canvas())
+    plug.set_store(store_with_model[0])              # filled once as it opens
+    calls.clear()
+    gathers, asked = [], []
+    real_gather = view3d_layers._gather_now
+    monkeypatch.setattr(view3d_layers, "_gather_now",
+                        lambda *a: gathers.append(1) or real_gather(*a))
+    real_local = type(plug.provider).is_local
+    monkeypatch.setattr(type(plug.provider), "is_local",
+                        lambda self, pid: asked.append(pid) or real_local(self, pid))
+    monkeypatch.setattr(plug, "_show_3d_view", lambda project, summary: (
+        shown.append(view3d_layers.shown_box(plug.store, plug.provider, project))))
+    _press(plug, monkeypatch)
+    assert calls == [True] and shown[-1] is not None     # filled, and framed
+    assert len(gathers) == 1
+    profile = store_with_model[1].id
+    # the dialog asks once; the refill once before the profile's context is gathered and
+    # once after
+    assert asked.count(profile) <= 3
+
+
+def test_a_change_between_the_steps_of_a_refill_gathers_again(store_with_model):
+    """What is remembered for one refill holds only while the section data stays as it is."""
+    from groundwork_geophysics.section.data import SectionDataProvider
+    from groundwork_geophysics.ui import view3d_layers
+    from groundwork_geophysics.ui.view3d_layers import Choice
+    store, profile, _src = store_with_model
+    provider = SectionDataProvider(store)
+    choice = Choice(frozenset({"d1"}))
+    with view3d_layers.one_refill():
+        first = view3d_layers._gather(store, provider, choice)
+        assert view3d_layers._gather(store, provider, choice) == first
+        provider.notify_redraw()
+        again = view3d_layers._gather(store, provider, choice)
+    assert again is not first and [d.id for _p, d, _la in again] == ["d1"]
+    assert view3d_layers._refill is None

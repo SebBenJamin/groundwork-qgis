@@ -2354,6 +2354,12 @@ class SectionDataProvider:
         surface = self.surface(profile_id)
         return surface is not None and surface.local
 
+    def answers_key(self, profile_id: str) -> tuple:
+        """What ``is_local`` and ``layers`` of the profile depend on besides the store: the
+        change notices told so far and whether its context is gathered. Within one store
+        ``reading`` pass, equal keys give equal answers (the 3D refill asks once)."""
+        return self._epoch, self._gathered.has(profile_id)
+
     def _has_heights(self, profile_id: str) -> bool:
         """Stations with heights, a model stored as an elevation model (not readings), or a
         sounding with an elevation of its own (``_has_elevated_soundings``)."""

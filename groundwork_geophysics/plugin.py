@@ -508,12 +508,16 @@ class WorkbenchPlugin:
         if self._prepare_tasks:                 # filled when the running preparation is done
             self._waiting_3d.append((create, boreholes, then))
             return {}
-        if (create or view3d_view.views_open(self.iface)) and \
-                self._prepare_3d_first(create, boreholes, then):
-            return {}
-        layers = self._fill_3d(create, boreholes)
-        if then is not None:
-            then(layers)
+        # one refill: the chosen models are gathered once for preparing, filling and the box
+        # ``then`` asks for, not by each step again; the store is read in one pass
+        with view3d_layers.one_refill():
+            with self.provider.store.reading():
+                if (create or view3d_view.views_open(self.iface)) and \
+                        self._prepare_3d_first(create, boreholes, then):
+                    return {}
+                layers = self._fill_3d(create, boreholes)
+            if then is not None:
+                then(layers)
         return layers
 
     def _prepare_3d_first(self, create: bool, boreholes: bool, then) -> bool:

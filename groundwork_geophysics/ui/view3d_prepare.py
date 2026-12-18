@@ -42,7 +42,7 @@ class Job3D:
 def pending_3d(store, provider, project) -> list[Job3D]:
     """The clouds, contour lines and section pictures the current 3D choice needs and that
     have no file yet (main thread; the chosen models must have been read)."""
-    with store.reading():                       # one open store for all its questions
+    with v3.one_refill(), store.reading():      # one open store, one gather
         return _pending(store, provider, project)
 
 

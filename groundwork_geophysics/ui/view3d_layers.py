@@ -21,6 +21,7 @@ import json
 import os
 import re
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -551,17 +552,70 @@ def _drop(layer, built: dict, dataset_id: str) -> None:
         _edit(layer, entry[1], [])
 
 
-def _is_local(provider, profile_id: str) -> bool:
+#: the answers of the refill under way (``one_refill``), else None
+_refill: dict | None = None
+
+
+@contextmanager
+def one_refill():
+    """One refill of the 3D layers (preparing, filling, the box of what is shown), with no
+    return to the event loop inside: the chosen models are gathered (``_gather``) and each
+    profile asked whether it is local once while the section data stays as it is (the
+    provider's ``answers_key``), not by each step again. Nested refills are one refill."""
+    global _refill
+    if _refill is not None:
+        yield
+        return
+    _refill = {"local": {}, "gathered": None}
     try:
-        return bool(provider.is_local(profile_id))
+        yield
+    finally:
+        _refill = None
+
+
+def _answers_key(provider, profile_id: str):
+    """The provider's ``answers_key`` (None for one without: nothing is remembered)."""
+    key = getattr(provider, "answers_key", None)
+    try:
+        return None if key is None else (id(provider), profile_id, *key(profile_id))
     except Exception:
-        return False
+        return None
+
+
+def _is_local(provider, profile_id: str) -> bool:
+    memo = _refill
+    key = None if memo is None else _answers_key(provider, profile_id)
+    if key is not None and key in memo["local"]:
+        return memo["local"][key]
+    try:
+        answer = bool(provider.is_local(profile_id))
+    except Exception:
+        answer = False
+    if key is not None:
+        memo["local"][key] = answer
+    return answer
 
 
 def _gather(store, provider, choice: Choice) -> list[tuple]:
     """(profile, dataset, section layer or None) of every chosen model that still exists;
     None for a model on a local profile (no real heights: not in 3D) or one whose profile
-    could not be read (logged)."""
+    could not be read (logged). Inside ``one_refill`` gathered once for the same choice
+    while the section data stays as it is."""
+    memo = _refill
+    if memo is None:
+        return _gather_now(store, provider, choice)
+    key = (id(store), _answers_key(provider, ""))
+    kept = memo["gathered"]
+    if key[1] is not None and kept is not None and kept[0] == key and kept[1] == choice:
+        return list(kept[2])
+    gathered = _gather_now(store, provider, choice)
+    # the key after the gather: reading the models may have told a change
+    after = (id(store), _answers_key(provider, ""))
+    memo["gathered"] = (after, choice, list(gathered)) if after == key else None
+    return gathered
+
+
+def _gather_now(store, provider, choice: Choice) -> list[tuple]:
     out, by_profile = [], {}
     for profile, d in _chosen_models(store, choice):
         if profile.id not in by_profile:
@@ -2005,6 +2059,11 @@ def shown_box(store, provider, project: QgsProject) -> tuple | None:
     shows in 3D: the ticked models under their profile lines (in any look) and the borehole
     columns; ``None`` when nothing is shown. From the models themselves, as a section
     picture's own extent is in the earth frame and a fresh point cloud has no heights yet."""
+    with one_refill(), store.reading():         # one open store for its questions
+        return _shown_box(store, provider, project)
+
+
+def _shown_box(store, provider, project: QgsProject) -> tuple | None:
     from ..section.data import layer_bounds
     xs, ys, zs = [], [], []
     for profile, _d, section_layer in _gather(store, provider, read_choice(project)):
@@ -2104,7 +2163,7 @@ def sync(store, provider, project: QgsProject, create: bool = False,
     project was opened; it is removed when nothing needs it any more. Ids that no longer
     exist are ignored; a model that cannot be read is left out (and logged). Without
     ``boreholes`` (only a section style changed) the borehole layer is left as it is."""
-    with store.reading():                       # one open store for all its questions
+    with one_refill(), store.reading():         # one open store for all its questions
         return _sync(store, provider, project, create, boreholes)
 
 
