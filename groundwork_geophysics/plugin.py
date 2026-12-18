@@ -49,6 +49,8 @@ MENU_TITLE = NAME
 CACHE_LIMIT_DELAY_MS = 5000
 #: s: the least time between two runs of it
 CACHE_LIMIT_EVERY_S = 60
+#: ms between looks whether that run's thread is done
+CACHE_LIMIT_POLL_MS = 200
 _ICON_DIR = Path(__file__).parent / "icons"
 
 
@@ -111,7 +113,8 @@ class WorkbenchPlugin:
         self.cache_action = None
         self._cache_dialog = None               # Cache…, non-modal, one at a time
         self._cache_timer = None                # brings the cache under its limit, later
-        self._cache_limiting = None             # the thread doing that
+        self._cache_limiting = None             # the run doing that (``LimitRun``)
+        self._cache_finish_timer = None         # ends that run on the main thread
         self._cache_limited_at = -1e9           # when it last ran (time.monotonic)
         self._view3d_dialog = None              # Show in 3D…, non-modal, one at a time
 
@@ -240,6 +243,8 @@ class WorkbenchPlugin:
             pass
         if self._cache_timer is not None:
             self._cache_timer.stop()
+        if self._cache_finish_timer is not None:
+            self._cache_finish_timer.stop()
         self._close_cache_dialog()
         stop_following()                    # 2D restyles no longer restyle the 3D style
         self._close_view3d_dialog()
@@ -478,6 +483,25 @@ class WorkbenchPlugin:
                                                           Qgis.MessageLevel.Info))
         except Exception as exc:                # never raises out of a timer
             QgsMessageLog.logMessage(f"Cache: {exc}", MENU_TITLE, Qgis.MessageLevel.Warning)
+            return
+        if self._cache_limiting is not None:
+            if self._cache_finish_timer is None:
+                self._cache_finish_timer = QTimer()
+                self._cache_finish_timer.setInterval(CACHE_LIMIT_POLL_MS)
+                self._cache_finish_timer.timeout.connect(self._finish_cache_limit)
+            self._cache_finish_timer.start()
+
+    def _finish_cache_limit(self):
+        """The limit's thread is done: the 3D files it took go here, on the main thread,
+        where the 3D fill runs."""
+        run = self._cache_limiting
+        try:
+            done = run is None or run.finish()
+        except Exception as exc:                # never raises out of a timer
+            QgsMessageLog.logMessage(f"Cache: {exc}", MENU_TITLE, Qgis.MessageLevel.Warning)
+            done = True
+        if done and self._cache_finish_timer is not None:
+            self._cache_finish_timer.stop()
 
     def attach_plates(self) -> None:
         """Register one source per plate frame and give the frame items their sources (also
