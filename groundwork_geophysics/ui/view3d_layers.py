@@ -455,9 +455,11 @@ def _layer(store, project, kind: str, wanted: bool, create: bool) -> QgsVectorLa
     return layer
 
 
-def _edit(layer: QgsVectorLayer, drop_ids, features) -> list[int]:
+def _edit(layer: QgsVectorLayer, drop_ids, features, update: bool = True) -> list[int]:
     """Delete ``drop_ids`` and add ``features`` through the provider (by id, so a filter on
-    the layer never hides a feature from it); the ids of the added features."""
+    the layer never hides a feature from it); the ids of the added features. Without
+    ``update`` the caller asks the 3D view to rebuild the layer once, after all its edits
+    (``_updated``)."""
     provider = layer.dataProvider()
     if drop_ids:
         provider.deleteFeatures(list(drop_ids))
@@ -465,13 +467,19 @@ def _edit(layer: QgsVectorLayer, drop_ids, features) -> list[int]:
     if features:
         ok, out = provider.addFeatures(features)
         added = [f.id() for f in out] if ok else []
+    if update:
+        _updated(layer)
+    return added
+
+
+def _updated(layer: QgsVectorLayer) -> None:
+    """The layer's features changed: its extent, the map and the 3D view follow."""
     layer.updateExtents()
     layer.triggerRepaint()
     try:
         layer.trigger3DUpdate()
     except AttributeError:
         pass
-    return added
 
 
 def _fresh(layer: QgsVectorLayer) -> dict:
@@ -508,6 +516,12 @@ def _threshold(section_layer) -> float | None:
 
 
 def _model_features(layer, profile, dataset, section_layer, gap: float) -> list[QgsFeature]:
+    return cell_features(layer.fields(), profile, dataset, section_layer, gap)
+
+
+def cell_features(fields, profile, dataset, section_layer, gap: float) -> list[QgsFeature]:
+    """The model's cells as features with ``fields`` (any thread: plain NumPy and feature
+    objects, no layer)."""
     from ..core.colors import ColorScale
     from ..core.view3d import curtain_arrays, faces_wkb
     mesh = section_layer.mesh
@@ -515,7 +529,6 @@ def _model_features(layer, profile, dataset, section_layer, gap: float) -> list[
     cells = curtain_arrays(mesh, profile.chainage, scale.rgba(mesh.values),
                            _threshold(section_layer), gap,
                            keep_faded=section_layer.style.fade_mode != "blank")
-    fields = layer.fields()
     head = [profile.id, profile.name, dataset.id, dataset.name or dataset.id]
     colours = ["#%02x%02x%02x" % tuple(rgb) for rgb in cells.rgb.tolist()]
     out = []
@@ -556,10 +569,11 @@ def paints_interpretation(store, choice: Choice) -> bool:
     return any(choice.look_for(d) == "picture" for _p, d in _chosen_models(store, choice))
 
 
-def _drop(layer, built: dict, dataset_id: str) -> None:
+def _drop(layer, built: dict, dataset_id: str, update: bool = True) -> bool:
     entry = built.pop(dataset_id, None)
     if entry is not None:
-        _edit(layer, entry[1], [])
+        _edit(layer, entry[1], [], update)
+    return entry is not None
 
 
 #: the answers of the refill under way (``one_refill``), else None
@@ -798,9 +812,13 @@ def _sync_models(store, project, chosen, create: bool, gaps: dict):
         return None
     _upgrade_models(layer)
     built = _fresh(layer)
+    ready = dict(_cells_ready)                  # taken now, or out of date after this fill
+    _cells_ready.clear()
+    names = layer.fields().names()
+    changed = False                             # the 3D view rebuilds the layer once
     for profile, d, section_layer in chosen:
         if not _shown(section_layer):
-            _drop(layer, built, d.id)
+            changed |= _drop(layer, built, d.id, update=False)
             if section_layer is not None and section_layer.error:
                 _log(f"3D view: '{d.name or d.id}' left out: {section_layer.error}")
             continue
@@ -808,18 +826,78 @@ def _sync_models(store, project, chosen, create: bool, gaps: dict):
         signature = (_signature(section_layer, profile), profile.name, d.name, gap)
         if d.id in built and built[d.id][0] == signature:
             continue
+        made = ready.get((d.id, signature))     # made in the Prepare 3D task
         try:
-            features = _model_features(layer, profile, d, section_layer, gap)
+            if made is not None and made[0] == names:
+                features = made[1]
+            else:
+                features = _model_features(layer, profile, d, section_layer, gap)
         except Exception as exc:
             _log(f"3D view: '{d.name or d.id}' could not be shown: {exc}")
-            _drop(layer, built, d.id)
+            changed |= _drop(layer, built, d.id, update=False)
             continue
         old = built[d.id][1] if d.id in built else []
-        built[d.id] = (signature, _edit(layer, old, features))
+        built[d.id] = (signature, _edit(layer, old, features, update=False))
+        changed = True
     wanted = {d.id for _p, d, _la in chosen}
     for gone in [i for i in built if i not in wanted]:
-        _drop(layer, built, gone)
+        changed |= _drop(layer, built, gone, update=False)
+    if changed:
+        _updated(layer)
     return layer
+
+
+#: (dataset id, cells signature) -> (field names, features): cells made in the Prepare 3D
+#: task (``cells_pending``, ``keep_cells``), taken by the next fill (``_sync_models``)
+_cells_ready: dict = {}
+
+
+def _cell_plan(provider, gathered, choice: Choice) -> list:
+    """(profile, dataset, section layer, gap, signature) of the models shown as cells, as
+    ``_sync`` and ``_sync_models`` work them out."""
+    from ..core.view3d import curtain_gap
+    look = {d.id: choice.look_for(d) for _p, d, _la in gathered}
+    cells = [(p, d, la) for p, d, la in gathered
+             if look[d.id] == "section" and (not _shown(la) or _as_cells(la))]
+    pictured = [(p, d, la) for p, d, la in gathered if look[d.id] == "picture"]
+    gaps, _picture_gaps = _stack_gaps(provider, [c for c in cells if _shown(c[2])],
+                                      [c for c in pictured if _pictured(c[2])])
+    out = []
+    for profile, d, section_layer in cells:
+        if not _shown(section_layer):
+            continue
+        gap = gaps.get(d.id) or curtain_gap(profile.chainage.length)
+        out.append((profile, d, section_layer, gap,
+                    (_signature(section_layer, profile), profile.name, d.name, gap)))
+    return out
+
+
+def model_fields():
+    """The fields of "Models in 3D" (a copy)."""
+    from qgis.core import QgsFields
+    geometry, fields, _name, _style = _KINDS["models"]
+    return QgsFields(QgsVectorLayer(f"{geometry}?{fields.lstrip('&')}", "", "memory").fields())
+
+
+def cells_pending(project, provider, gathered, choice: Choice) -> list:
+    """(profile, dataset, section layer, gap, signature) of the models whose cells the next
+    fill would make anew and that are not made yet (main thread)."""
+    layer = layers_3d(project).get("models")
+    built = _built.get(layer.id(), {}) if layer is not None and layer.property(_FILLED) \
+        else {}
+    return [plan for plan in _cell_plan(provider, gathered, choice)
+            if not (plan[1].id in built and built[plan[1].id][0] == plan[4])
+            and (plan[1].id, plan[4]) not in _cells_ready]
+
+
+def short_hash(value) -> str:
+    """A short name for ``value`` (within one session: ``hash`` of arrays is not stable)."""
+    return hashlib.sha1(repr(value).encode(), usedforsecurity=False).hexdigest()[:10]
+
+
+def keep_cells(dataset_id: str, signature, fields, features) -> None:
+    """Cells made in the Prepare 3D task, for the next fill (main thread)."""
+    _cells_ready[(dataset_id, signature)] = (fields.names(), features)
 
 
 # -- smooth models as point clouds, contours as lines ---------------------------------------

@@ -193,3 +193,71 @@ def test_painting_in_a_task_leaves_the_3d_views_transforms_valid():
     assert valid == "True"
     assert abs(int(ecef_x) - 490651) <= 2               # earth-centred, not left as it was
     assert abs(int(x) - 703866) <= 8 and abs(int(y) - 3399221) <= 8   # and back (datum shift)
+
+
+def _cells(layer):
+    return sorted((tuple(str(a) for a in f.attributes()), f.geometry().asWkt(4))
+                  for f in layer.getFeatures())
+
+
+def test_cells_are_made_in_the_task_and_taken_by_the_fill(setup, tmp_path,
+                                                         monkeypatch):  # noqa: F811
+    """A model shown as cells is made into features by the preparation (any thread); the
+    fill only adds them, and they are the features the fill would have made itself."""
+    from qgis.core import QgsProject
+
+    from groundwork_geophysics.ui import view3d_layers
+    from groundwork_geophysics.ui.view3d_prepare import keep_results, pending_3d, run_job3d
+    from tests.ui.test_view3d_layers import _model
+    st, p, provider, prj = setup
+    _model(st, p, tmp_path, did="e")
+    provider.notify_changed()
+    _choose(prj, ["d", "e"])
+    other = QgsProject()
+    _choose(other, ["d", "e"])
+    own = view3d_layers.sync(st, provider, other, create=True)["models"]    # main thread
+    want = _cells(own)
+    jobs = pending_3d(st, provider, prj)
+    assert sorted((j.kind, j.dataset.id) for j in jobs) == [("cells", "d"), ("cells", "e")]
+    for job in jobs:
+        run_job3d(job)
+    assert keep_results(jobs) == []
+    assert pending_3d(st, provider, prj) == []              # made: not asked for again
+    monkeypatch.setattr(view3d_layers, "_model_features",
+                        lambda *a: pytest.fail("cells made on the main thread"))
+    updates = []
+    real = view3d_layers._updated
+    monkeypatch.setattr(view3d_layers, "_updated", lambda la: updates.append(la) or real(la))
+    lyr = view3d_layers.sync(st, provider, prj, create=True)["models"]
+    assert _cells(lyr) == want and view3d_layers._cells_ready == {}
+    assert sum(1 for la in updates if la is lyr) == 1      # one 3D rebuild for both models
+    assert pending_3d(st, provider, prj) == []              # built: nothing to make
+
+
+def test_cells_made_for_an_older_look_are_not_used(setup, monkeypatch):  # noqa: F811
+    from dataclasses import replace
+
+    from groundwork_geophysics.ui import view3d_layers
+    from groundwork_geophysics.ui.view3d_prepare import keep_results, pending_3d, run_job3d
+    st, p, provider, prj = setup
+    _choose(prj, ["d"])
+    jobs = pending_3d(st, provider, prj)
+    for job in jobs:
+        run_job3d(job)
+    keep_results(jobs)
+    style = provider.style("d")
+    provider.set_style("d", replace(style, scale=replace(style.scale, cmap="viridis")))
+    made = []
+    real = view3d_layers._model_features
+    monkeypatch.setattr(view3d_layers, "_model_features",
+                        lambda *a: made.append(1) or real(*a))
+    lyr = view3d_layers.sync(st, provider, prj, create=True)["models"]
+    assert made == [1] and lyr.featureCount() > 0 and view3d_layers._cells_ready == {}
+
+
+def test_a_cells_job_that_makes_nothing_is_not_asked_for_again(setup):  # noqa: F811
+    from groundwork_geophysics.ui.view3d_prepare import keep_results, pending_3d
+    st, p, provider, prj = setup
+    _choose(prj, ["d"])
+    jobs = pending_3d(st, provider, prj)                    # never run (failed)
+    assert [j.kind for j in jobs] == ["cells"] and keep_results(jobs) == jobs

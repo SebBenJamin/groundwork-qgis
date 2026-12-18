@@ -558,7 +558,7 @@ class WorkbenchPlugin:
                 self._sync_3d(create, boreholes, then)
         if ids and self.model_reader.request(ids, again):
             return True
-        from .ui.view3d_prepare import Prepare3DTask, pending_3d
+        from .ui.view3d_prepare import Prepare3DTask, keep_results, pending_3d
         try:
             jobs = [j for j in pending_3d(store, provider, project)
                     if j.path not in self._prepared_3d]
@@ -576,8 +576,9 @@ class WorkbenchPlugin:
                 self._prepare_tasks.remove(task)
             # once: an empty cloud is no file, and is not asked for again. A file that was
             # written may be asked for again once it is gone: pictures are written anew
-            # when another number of them is shown, and never on the main thread
-            self._prepared_3d.update(j.path for j in task.ran if not j.path.exists())
+            # when another number of them is shown, and never on the main thread. Cells
+            # made are handed to the fill
+            self._prepared_3d.update(j.path for j in keep_results(task.ran))
             for error in task.errors:
                 QgsMessageLog.logMessage(f"3D view: {error}", MENU_TITLE,
                                          Qgis.MessageLevel.Warning)
