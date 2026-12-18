@@ -1853,3 +1853,64 @@ def test_one_refill_takes_each_pictures_interpretation_once(setup, monkeypatch):
             run_job3d(job)
         out = view3d_layers.sync(st, provider, prj, create=True)
     assert p.id in out["pictures"] and snaps == [p.id]
+
+
+def test_a_style_change_recolours_soundings_coloured_by_the_section(setup, monkeypatch):
+    """Soundings coloured by their section's scale take a new scale at the style refill, as
+    the section does; boreholes and soundings with their own colours are left alone."""
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    from groundwork_geophysics.ui.view3d_layers import sync
+    st, p, provider, prj = setup
+    _with_sounding(provider)
+    _choose(prj, ["d"], [p.id])
+    lyr = sync(st, provider, prj, create=True)["boreholes"]
+
+    def colours():
+        return sorted((f["borehole"], f["top"], f["color"]) for f in lyr.getFeatures())
+    before = colours()
+    ids = sorted(f.id() for f in lyr.getFeatures())
+    from groundwork_geophysics.ui import view3d_layers
+    asked = []
+    real = view3d_layers._borehole_rows
+    monkeypatch.setattr(view3d_layers, "_borehole_rows",
+                        lambda *a, **k: asked.append(k.get("only")) or real(*a, **k))
+    style = provider.style("d")
+    provider.set_style("d", replace(style, scale=replace(style.scale, vmax=style.scale.vmax)))
+    sync(st, provider, prj, boreholes=False)               # the same scale: nothing to do
+    assert asked == [] and colours() == before
+    provider.set_style("d", replace(style, scale=replace(style.scale, cmap="viridis")))
+    assert sync(st, provider, prj, boreholes=False)["boreholes"] is lyr
+    after = colours()
+    assert asked == [p.id]                                  # only that profile, recoloured
+    assert sorted(f.id() for f in lyr.getFeatures()) == ids
+    monkeypatch.setattr(view3d_layers, "_borehole_rows", real)
+    assert [c for c in after if c[0] == "B1"] == [c for c in before if c[0] == "B1"]
+    sounding = [c for c in after if c[0] == "T1"]
+    assert sounding != [c for c in before if c[0] == "T1"]
+    assert sounding == [c for c in _full_refill_colours(st, provider, p) if c[0] == "T1"]
+    # coloured by the layer's style: a section style changes nothing
+    own = SoundingSetting("pts", log_layer_id="tab", value_field="rho", method="tem",
+                          colour="style")
+    provider.context_source = lambda profile: ContextItems(
+        points=[_borehole(), _sounding()], sounding_views={0: own})
+    provider.notify_changed()
+    sync(st, provider, prj)
+    kept = colours()
+    style = provider.style("d")
+    provider.set_style("d", replace(style, scale=replace(style.scale, cmap="turbo")))
+    rows = []
+    monkeypatch.setattr(view3d_layers, "_borehole_rows",
+                        lambda *a, **k: rows.append(1) or real(*a, **k))
+    sync(st, provider, prj, boreholes=False)
+    assert rows == [] and colours() == kept
+
+
+def _full_refill_colours(st, provider, p):
+    """The columns' colours as a full refill into a project of its own makes them."""
+    from qgis.core import QgsProject
+
+    from groundwork_geophysics.ui.view3d_layers import sync
+    other = QgsProject()
+    _choose(other, ["d"], [p.id])
+    lyr = sync(st, provider, other, create=True)["boreholes"]
+    return sorted((f["borehole"], f["top"], f["color"]) for f in lyr.getFeatures())

@@ -1968,20 +1968,25 @@ def _surface_at(line, s: float) -> float | None:
     return float(np.interp(s, line[0], line[1]))
 
 
-def _borehole_rows(store, provider, project, choice: Choice,
-                   notes: dict | None = None) -> list[tuple]:
+def _borehole_rows(store, provider, project, choice: Choice, notes: dict | None = None,
+                   only: str | None = None, seen: set | None = None) -> list[tuple]:
     """(profile id, label, source layer name, ``BoreholeInterval``) of the ticked profiles'
-    boreholes and soundings (a sounding: one interval per layer). A local profile shows
-    neither in 3D: its heights mean nothing there. ``notes`` (when given) is told what the
-    rows came from besides the section data: "layers" (source layer id -> its name) and
-    "failed" (a profile could not be gathered)."""
+    boreholes and soundings (a sounding: one interval per layer; a column near two profiles
+    once, with the first). A local profile shows neither in 3D: its heights mean nothing
+    there. ``notes`` (when given) is told what the rows came from besides the section data:
+    "layers" (source layer id -> its name), "failed" (a profile could not be gathered),
+    "claimed" (profile id -> the columns it holds) and "parts" (profile id -> what its
+    soundings coloured by the section's scale take their colours from, ``_colour_part``).
+    ``only``: the rows of that profile alone, its columns not among ``seen``."""
     from ..core.context import is_column
     notes = {} if notes is None else notes
-    notes.update(layers={}, failed=False)
-    rows, seen = [], set()
+    notes.update(layers={}, failed=False, claimed={}, parts={})
+    rows, seen = [], set() if seen is None else set(seen)
     for profile in store.profiles():
         if profile.id not in choice.boreholes or _is_local(provider, profile.id):
             continue                                # a local section has no place in 3D
+        if only is not None and profile.id != only:
+            continue
         try:
             # the columns only: the ties would read the models of every crossing profile
             items = provider.drawn_context(profile.id, ties=False)
@@ -1989,6 +1994,11 @@ def _borehole_rows(store, provider, project, choice: Choice,
             _log(f"3D view: boreholes of '{profile.name}' could not be gathered: {exc}")
             notes["failed"] = True
             continue
+        claimed = notes["claimed"][profile.id] = []
+        if items is not None:
+            part = _colour_part(provider, profile.id, items)
+            if part is not None:
+                notes["parts"][profile.id] = part
         line, colours = None, None
         for point in [] if items is None else items.points:
             if not is_column(point):
@@ -1997,6 +2007,7 @@ def _borehole_rows(store, provider, project, choice: Choice,
             if key in seen:
                 continue
             seen.add(key)
+            claimed.append(key)
             surface = None
             if point.z_top is None:                 # only then is the drawn surface needed
                 line = _surface_line(provider, profile.id) if line is None else line
@@ -2015,6 +2026,25 @@ def _borehole_rows(store, provider, project, choice: Choice,
             for iv in intervals:
                 rows.append((profile.id, point.label, name, iv))
     return rows
+
+
+def _colour_part(provider, profile_id: str, items):
+    """What the colours of the profile's soundings coloured by its section's scale depend
+    on that a redraw may change: the sounding entries' settings and the scales they take
+    (``section_scale``); None when none is coloured so."""
+    from ..core.context_settings import SoundingSetting
+    from ..section.sounding_draw import section_scale
+    entries = sorted({p.entry for p in items.points if p.kind == "sounding"})
+    settings = {e: items.sounding_views.get(e) or SoundingSetting("") for e in entries}
+    by_section = [e for e in entries if settings[e].colour not in ("own", "style")]
+    if not by_section:
+        return None
+    try:
+        layers = provider.layers(profile_id)
+    except Exception:                       # as ``_sounding_colours``: no scale to lend
+        layers = []
+    return (repr(sorted(settings.items())),
+            tuple(repr(section_scale(settings[e], layers)) for e in by_section))
 
 
 def _column_key(point) -> tuple:
@@ -2125,6 +2155,7 @@ def _sync_boreholes(store, provider, project, choice: Choice, create: bool, may_
     _sync_borehole_names(store, project, collars, may_create)
     signature = [(pid, label, lid, iv) for pid, label, lid, iv in rows] + [radius]
     built["hidden"] = hidden
+    built["parts"], built["claimed"] = notes["parts"], notes["claimed"]
     # remembered only when every profile could be gathered (a passing error is tried again)
     # and no change was told meanwhile
     after = _rows_key(store, provider, choice, radius, hidden)
@@ -2142,9 +2173,57 @@ def _sync_boreholes(store, provider, project, choice: Choice, create: bool, may_
                          float(iv.z_top - iv.z_bottom)])
         features.append(f)
     layer.dataProvider().truncate()
-    _edit(layer, [], features)
+    fids = _edit(layer, [], features)
     built["rows"] = signature
+    built["fids"] = fids if len(fids) == len(rows) else None
     return layer
+
+
+def _recolour_boreholes(store, provider, project, choice: Choice, layer) -> bool:
+    """A redraw: the soundings coloured by their section's scale take the scale it has now
+    (only the profiles whose scale changed are gathered again, and only the colours of
+    their columns change). False when that is not enough (hidden boreholes, other sounding
+    settings, columns that differ in more than colour): the boreholes are refilled then."""
+    built = _built.get(layer.id(), {})
+    if built.get("hidden") != _hidden(store, choice):
+        return False
+    parts = built.get("parts") or {}
+    changed = {}
+    for pid, part in parts.items():
+        try:
+            items = provider.drawn_context(pid, ties=False)
+        except Exception:
+            return False
+        now = None if items is None else _colour_part(provider, pid, items)
+        if now != part:
+            if now is None or now[0] != part[0]:    # other settings: more than colours
+                return False
+            changed[pid] = now
+    if not changed:
+        return True
+    rows, fids, claimed = built.get("rows"), built.get("fids"), built.get("claimed") or {}
+    if rows is None or fids is None:
+        return False
+    field = layer.fields().indexOf("color")
+    values: dict = {}
+    for pid in changed:
+        others = {k for p, keys in claimed.items() if p != pid for k in keys}
+        notes: dict = {}
+        new = _borehole_rows(store, provider, project, choice, notes, only=pid, seen=others)
+        span = [i for i, row in enumerate(rows[:-1]) if row[0] == pid]
+        if notes["failed"] or len(new) != len(span) or any(
+                rows[i][:3] != row[:3]
+                or replace(rows[i][3], rgb=row[3].rgb) != row[3] for i, row in zip(span, new)):
+            return False
+        for i, row in zip(span, new):
+            if rows[i][3].rgb != row[3].rgb:
+                values[fids[i]] = {field: QColor(*row[3].rgb).name()}
+            rows[i] = row
+        parts[pid] = changed[pid]
+    if values:
+        layer.dataProvider().changeAttributeValues(values)
+        _updated(layer)
+    return True
 
 
 def _rows_key(store, provider, choice: Choice, radius: float, hidden: tuple):
@@ -2305,7 +2384,8 @@ def sync(store, provider, project: QgsProject, create: bool = False,
     ``create`` (the user asked) or when a model's mode newly needs it, never just because the
     project was opened; it is removed when nothing needs it any more. Ids that no longer
     exist are ignored; a model that cannot be read is left out (and logged). Without
-    ``boreholes`` (only a section style changed) the borehole layer is left as it is."""
+    ``boreholes`` (only a section style changed) the borehole layer is left as it is, but
+    for soundings coloured by their section's scale (``sounding_colours``)."""
     with one_refill(), store.reading():         # one open store for all its questions
         return _sync(store, provider, project, create, boreholes)
 
@@ -2379,8 +2459,9 @@ def _sync(store, provider, project: QgsProject, create: bool, boreholes: bool) -
     _sweep_pictures(cloud_folder(store), in_use | planned)
     layer = layers_3d(project).get("boreholes")
     if not boreholes and layer is not None:
-        # a redraw: of the boreholes, only hiding or showing one in a section can change
-        boreholes = _built.get(layer.id(), {}).get("hidden") != _hidden(store, choice)
+        # a redraw: of the boreholes, only hiding or showing one in a section can change,
+        # and the colours of soundings coloured by their section's scale
+        boreholes = not _recolour_boreholes(store, provider, project, choice, layer)
     if boreholes or layer is None:
         layer = _sync_boreholes(store, provider, project, choice, create, may_create)
     elif before is not None:    # a redraw: the borehole names stay as the last sync left them
