@@ -1314,3 +1314,41 @@ def test_cancel_in_the_progress_box_stops_the_import(project_store, tmp_path, mo
     result = import_with_progress(_plan([workbench_xyz(tmp_path / "a.xyz")]), st, prj,
                                   _settings())
     assert result.imported == 3
+
+
+# -- large surveys ----------------------------------------------------------------------------
+def test_the_default_style_from_the_values_written_is_the_one_read_back(project_store, tmp_path):
+    # the import's style is worked out from the soundings it wrote, not read back from the
+    # table: the same classes and colours as reading the table gives
+    from groundwork_geophysics.section.borehole_style import STYLE_SCOPE, style_key
+    from groundwork_geophysics.ui.soundings_import import default_sounding_style, run_import
+    st, prj = project_store
+    path = workbench_xyz(tmp_path / "s.xyz", n_soundings=7, n_layers=5, dummy_rows=(2,))
+    result = run_import(_plan([path]), st, prj, _settings())
+    table = prj.mapLayer(result.setting.log_layer_id)
+    import re
+
+    def style():                    # ids of ranges and symbol layers are new each time
+        text = prj.readEntry(STYLE_SCOPE, style_key(table.id()), "")[0]
+        return re.sub(r'(uu)?id="\{[^}]*\}"', "", text)
+    made = style()
+    assert "range" in made
+    default_sounding_style(table)               # read from the table
+    assert style() == made
+
+
+def test_profile_reach_within_a_distance_is_the_reach_up_to_it(project_store):
+    from groundwork_geophysics.core.model import profile_from_polyline
+    from groundwork_geophysics.ui.soundings_import import profile_reach
+    st, _prj = project_store
+    for k in range(5):
+        st.save_profile(profile_from_polyline(
+            f"L{k}", "EPSG:25832", np.array([[500000.0, 6200000.0 + 50 * k],
+                                             [500300.0, 6200000.0 + 50 * k + 20 * k]])))
+    rng = np.random.default_rng(1)
+    pts = np.column_stack([rng.uniform(499900, 500400, 300), rng.uniform(6199900, 6200400, 300)])
+    full = profile_reach(st, pts)
+    for within in (0.0, 7.5, 25.0, 1000.0):
+        got = profile_reach(st, pts, within=within)
+        want = np.where(full <= within, full, np.inf)
+        assert np.array_equal(got, want)
