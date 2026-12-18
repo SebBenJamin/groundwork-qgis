@@ -90,6 +90,54 @@ def _text(feat, name) -> str:
     return "" if feat.IsFieldNull(name) else feat.GetFieldAsString(name)
 
 
+# -- answers kept across passes --------------------------------------------------------------
+# What the store reads (a profile, its station sets, its datasets, ...) is kept per file and
+# handed out again only while the file is provably the same: the key holds a write count that
+# every writer in the plugin raises (``note_written``) and the file's own state - size, time,
+# file id and the SQLite header of the file and of its -wal and -shm files, which SQLite
+# changes with every committed write, also one made by QGIS editing a layer of the file or by
+# another program. When the state cannot be read, nothing is kept.
+_SHARED: dict[str, list] = {}               # file -> [signature, {key: answer}]
+_WRITES: dict[str, int] = {}                # file -> writes noted in this session
+_SHARED_LOCK = threading.Lock()
+_SHARED_MAX = 512                           # answers per file; more: the file starts afresh
+#: (suffix, bytes of its header): the database header with its change counter, the WAL
+#: header with its salts, the WAL index header with its frame count and checksums
+_SIGNED = (("", 100), ("-wal", 32), ("-shm", 48))
+
+
+def _file_key(path) -> str:
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def note_written(path) -> None:
+    """Called by everything that writes the Groundwork file ``path``: answers kept from it are
+    read afresh."""
+    key = _file_key(path)
+    with _SHARED_LOCK:
+        _WRITES[key] = _WRITES.get(key, 0) + 1
+        _SHARED.pop(key, None)
+
+
+def _file_state(path) -> tuple | None:
+    """The state of ``path`` and its SQLite side files (``_SIGNED``); None when it cannot be
+    read."""
+    out = []
+    for suffix, size in _SIGNED:
+        name = str(path) + suffix
+        try:
+            st = os.stat(name)
+            with open(name, "rb") as fh:
+                head = fh.read(size)
+        except OSError:
+            if not suffix:
+                return None
+            out.append(None)                # no side file (not in WAL mode, or all closed)
+            continue
+        out.append((st.st_mtime_ns, st.st_size, st.st_ino, head))
+    return tuple(out)
+
+
 def _make_layer(ds, name, fields, geom=ogr.wkbNone, srs=None):
     lyr = ds.CreateLayer(name, srs, geom)
     for fname, ftype in fields:
@@ -469,6 +517,7 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
                     meta.CreateFeature(f)
             finally:
                 meta = ds = None
+        note_written(path)
         return cls(path, crs_authid)
 
     @classmethod
@@ -501,6 +550,7 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
         if version == "3":
             _migrate_3_to_4(path)
             version = "4"
+        note_written(path)                      # migrated, or another file at this path
         if version != str(SCHEMA_VERSION):
             raise ValueError(f"unsupported schema_version {version} in {path} "
                              f"(this plugin reads version {SCHEMA_VERSION})")
@@ -541,18 +591,56 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
 
     def _kept(self, key: tuple, read):
         """``read()``'s answer. Inside a ``reading`` pass it is asked for once per ``key``
-        and kept until the pass ends or something is written; every caller gets a copy of
-        its own (it may change it, as it may what the store reads afresh)."""
+        and kept until the pass ends or something is written; across passes it is kept while
+        the file is provably unchanged (``_shared``). Every caller gets a copy of its own (it
+        may change it, as it may what the store reads afresh)."""
         local = self._pass()
         if not getattr(local, "depth", 0):
-            return read()
+            return copy.deepcopy(self._shared(key, read))
         memo = local.memo
         if key not in memo:
-            memo[key] = read()
+            memo[key] = self._shared(key, read)
         return copy.deepcopy(memo[key])
+
+    def _shared(self, key: tuple, read):
+        """``read()``'s answer kept across passes for this file (never changed: callers get
+        copies). The file's state is taken before reading, so an answer is never filed under
+        a state older than the data it was read from."""
+        fkey = _file_key(self.path)
+        with _SHARED_LOCK:
+            writes = _WRITES.get(fkey, 0)
+        state = _file_state(self.path)
+        if state is None:
+            return read()
+        sig = (writes, state)
+        with _SHARED_LOCK:
+            kept = _SHARED.get(fkey)
+            if kept is not None and kept[0] == sig and key in kept[1]:
+                return kept[1][key]
+        answer = read()
+        with _SHARED_LOCK:
+            if _WRITES.get(fkey, 0) == writes:  # nothing written here meanwhile
+                kept = _SHARED.get(fkey)
+                if kept is None or kept[0] != sig or len(kept[1]) >= _SHARED_MAX:
+                    kept = _SHARED[fkey] = [sig, {}]
+                kept[1][key] = answer
+        return answer
 
     @contextmanager
     def _ds(self, write: bool = False):
+        if not write:
+            with self._open() as ds:
+                yield ds
+            return
+        note_written(self.path)                 # before (a read meanwhile is not kept) ...
+        try:
+            with self._open(write=True) as ds:
+                yield ds
+        finally:
+            note_written(self.path)             # ... and after the file is closed
+
+    @contextmanager
+    def _open(self, write: bool = False):
         local = self._pass()
         if getattr(local, "depth", 0):
             if write:

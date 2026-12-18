@@ -186,6 +186,8 @@ def write_soundings(gpkg: Path, soundings: list, xy: list[tuple[float, float]],
         raise
     finally:
         ds = None
+        from .gpkg_store import note_written            # what the store kept is read afresh
+        note_written(gpkg)
 
 
 def _write(ds, gpkg, soundings, xy, elevations, method, crs_authid, srs, append_to,

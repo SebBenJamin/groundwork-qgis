@@ -346,7 +346,11 @@ class SectionDock(QDockWidget):
         self.canvas.scaleChanged.connect(self._update_guide)
         self.canvas.plotAreaChanged.connect(self.section_view_changed)
         self.canvas.scaleChanged.connect(self.section_view_changed)
-        self.section_view_changed.connect(self._show_info)
+        # a fit or restore changes the view several times: the line is worked out once after
+        self._info_timer = QTimer(self)
+        self._info_timer.setSingleShot(True)
+        self._info_timer.timeout.connect(self._show_info)
+        self.section_view_changed.connect(self._queue_info)
         self.canvas.installEventFilter(self)
         self.canvas.viewport().installEventFilter(self)
         # over the section while the channel on screen has no file to be drawn from
@@ -1226,10 +1230,16 @@ class SectionDock(QDockWidget):
         self._show_info()
         self.info.reset_lines()                 # another profile or other data: wrapped anew
 
+    def _queue_info(self, *_args) -> None:
+        """``_show_info`` once the event loop turns: a burst of view changes asks once."""
+        self._info_timer.start(0)
+
     @one_pass
     def _show_info(self, *_args) -> None:
         """The line under the section: ``_update_info``'s parts and, at the current zoom,
         how many soundings have no pixel of their own (said again as the view changes)."""
+        if "_info_timer" in self.__dict__:
+            self._info_timer.stop()             # worked out now: a queued one would repeat it
         if not hasattr(self, "info"):
             return                              # still being built
         parts = list(getattr(self, "_info_parts", []))

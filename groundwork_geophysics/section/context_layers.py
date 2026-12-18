@@ -678,8 +678,7 @@ class ContextGatherer:
             log_layer = self._vector(b.log_layer_id, None, ())
         except Exception:                           # reported by _log for each borehole
             return contextlib.nullcontext(None)
-        return borehole_style.IntervalStyler(
-            borehole_style.load_renderer(self._project, b.log_layer_id), log_layer.fields())
+        return borehole_style.interval_styler(self._project, b.log_layer_id, log_layer.fields())
 
     def _borehole_points(self, b, xy, found, buffer, dem_layer, entry, tolerance, layer,
                          styler) -> list[ProjectedPoint]:

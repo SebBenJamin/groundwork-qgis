@@ -96,8 +96,12 @@ class ViewFitter:
         need = self._headroom()
         canvas = self.canvas
         canvas.setLockAxisScales(False)
+        last = None
         for _ in range(2):                      # the plot area depends on the axis labels
             area = canvas.plotArea()
+            if last is not None and area == last:
+                break                           # labels kept their size: the same range again
+            last = area
             w, h = area.width(), area.height()
             if w < 20 or h < 20:
                 w, h = max(canvas.width() - 80.0, 200.0), max(canvas.height() - 40.0, 100.0)

@@ -12,12 +12,7 @@ STRIP_MM = 3.0          # tie strip width, beside the tie line (see context_read
 def context_lines(dock, s: float, z: float) -> list[str]:
     """What third-party context lies under (s, z) of the dock's open profile; the canvas
     distance is forward chainage, as is the provider's context."""
-    dock._current_layers()                  # fills the cached drawn topography
-    if dock._ctx is None:                   # cached like _layers: no store reads per mouse move
-        pid = dock._profile.id
-        dock._ctx = (dock.provider.drawn_context(pid),
-                     station_line(dock.provider.store.station_sets(pid)))
-    ctx, stations = dock._ctx
+    ctx, stations = _context(dock)
     if ctx is None:
         return []
     rng, area = dock.canvas.visibleDistanceRange(), dock.canvas.plotArea()
@@ -28,6 +23,21 @@ def context_lines(dock, s: float, z: float) -> list[str]:
     return context_hits(ctx, s, z, TOLERANCE_PX * per_px, half_widths(ctx, per_px, per_mm),
                         STRIP_MM * per_mm, surface=dock._topo, stations=stations,
                         right_extent_s=right_extents(ctx, per_px))
+
+
+def _context(dock) -> tuple:
+    """(context items, station line) of the dock's open profile, cached on the dock like
+    ``_layers``: no store reads per mouse move or view change."""
+    dock._current_layers()                  # fills the cached drawn topography
+    if dock._ctx is None:
+        pid = dock._profile.id
+        dock._ctx = (dock.provider.drawn_context(pid),
+                     station_line(dock.provider.store.station_sets(pid)))
+    return dock._ctx
+
+
+def _has_soundings(ctx) -> bool:
+    return ctx is not None and any(p.kind == "sounding" for p in ctx.points)
 
 
 #: (the context, its sounding spacing, each point's right extent in px) of the last context
@@ -102,11 +112,16 @@ def undrawn_note(dock) -> str:
 
     from .context_render_points import column_px
     from .sounding_draw import stacked, undrawn
-    rng, area = dock.canvas.visibleDistanceRange(), dock.canvas.plotArea()
-    if dock._profile is None or area.width() <= 0 or rng.upper() <= rng.lower():
+    if dock._profile is None:
         return ""
-    context_lines(dock, rng.lower(), 0.0)            # fills the cached context
-    ctx = dock._ctx[0] if dock._ctx is not None else None
+    if dock._ctx is not None and not _has_soundings(dock._ctx[0]):
+        return ""                                    # nothing to count: no canvas questions
+    rng, area = dock.canvas.visibleDistanceRange(), dock.canvas.plotArea()
+    if area.width() <= 0 or rng.upper() <= rng.lower():
+        return ""
+    ctx = _context(dock)[0]                          # fills the cached context
+    if not _has_soundings(ctx):
+        return ""
     lo, hi, dpi = rng.lower(), rng.upper(), dock.logicalDpiX()
     view = (lo, hi, area.width(), dpi)
     if _NOTE and _NOTE[0][0] is ctx and _NOTE[0][1] == view:

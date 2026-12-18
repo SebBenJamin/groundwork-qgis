@@ -13,7 +13,6 @@ from qgis.PyQt.QtWidgets import (QAbstractItemView, QDockWidget, QHeaderView, QL
 
 from ..core.ties import TieColumn, TieMismatch, mismatch_text, shown_column, tie_mismatch
 from ..section.data import NO_HEIGHTS, SectionDataProvider
-from .ties_plot import TiesPlot
 
 NOTE = ("2D profiles in different directions are not expected to match exactly; "
         "the figure is an indication.")
@@ -156,8 +155,9 @@ class TiesPanel(QDockWidget):
         self.show_button.setObjectName("ties_show")
         self.show_button.setEnabled(False)
         self.show_button.clicked.connect(self.show_in_section)
-        self.plot = TiesPlot()
-        self.plot.setObjectName("ties_plot")
+        # the plot (matplotlib's Qt canvas, slow to load the first time) is made once the
+        # panel is on screen or a tie is plotted: the table comes first
+        self._plot = None
 
         top = QWidget()
         lay = QVBoxLayout(top)
@@ -166,8 +166,9 @@ class TiesPanel(QDockWidget):
             lay.addWidget(w)
         split = QSplitter(Qt.Orientation.Vertical)
         split.addWidget(top)
-        split.addWidget(self.plot)
+        split.addWidget(QWidget())              # the plot's place until it is made
         split.setSizes([220, 380])
+        self._split = split
         self.setWidget(split)
 
         self._timer = QTimer(self)
@@ -176,6 +177,31 @@ class TiesPanel(QDockWidget):
         self._timer.timeout.connect(self.refresh)
         provider.on_change.append(self._schedule)
         self.refresh()
+
+    @property
+    def plot(self):
+        """The tie plot, made on first use in the place kept for it."""
+        if self._plot is None:
+            from .ties_plot import TiesPlot
+            plot = TiesPlot()
+            plot.setObjectName("ties_plot")
+            old = self._split.replaceWidget(1, plot)
+            if old is not None:
+                old.deleteLater()
+            self._plot = plot
+            plot.show_row(self.selected_row())
+        return self._plot
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._plot is None:                  # after the panel is painted
+            QTimer.singleShot(0, self._make_plot)
+
+    def _make_plot(self) -> None:
+        try:
+            self.plot
+        except RuntimeError:                    # the panel was deleted meanwhile  # nosec B110
+            pass
 
     def detach(self) -> None:
         """Stop following the provider (called before the panel is deleted)."""
@@ -242,7 +268,8 @@ class TiesPanel(QDockWidget):
     def _selection_changed(self) -> None:
         row = self.selected_row()
         self.show_button.setEnabled(row is not None)
-        self.plot.show_row(row)
+        if row is not None or self._plot is not None:  # a plot not made yet says that already
+            self.plot.show_row(row)
 
     def show_in_section(self) -> None:
         row = self.selected_row()
