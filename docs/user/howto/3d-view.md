@@ -105,6 +105,11 @@ The colour scale, the [interpolation](section-panel.md#interpolation) and the co
 follow too: a faded cell stands see-through, a blanked one is left out, and the faded part of a
 point cloud is left out.
 
+Switching a model back to a point cloud or section picture it had before is quick: the files
+of a look you switched away from are kept while the model and its style stay the same, and
+taken up again. **Groundwork → Cache…** lists them as **3D looks not shown**, where you can
+delete them.
+
 To see a whole survey alike in 3D, style one model, right-click it in the section's layer list
 → **Apply Style to All Sections**, then tick the profiles in **Show in 3D…** with **As in the
 Section**.
@@ -170,7 +175,8 @@ A drag turns the view as usual, and QGIS's current 3D tool (identify, measure) s
   format or a callout line to the ground.
 - A style or size you set yourself stays when the plugin rebuilds a layer.
 - A very large model (hundreds of thousands of cells) makes **Cells** slow: show it **Smooth**,
-  or fewer models at once.
+  or fewer models at once. A survey of hundreds of profiles shown as **Cells** needs more
+  memory than most computers have: show it as **Point Cloud** or **Section Picture**.
 
 ### Your own 3D map view
 
@@ -193,9 +199,9 @@ an extent).
   only marks the 3D layers as out of date; they catch up when a 3D view opens or on **OK**.
   Deleting a model or profile takes it out at once. For **Qgis2threejs** or a print layout's 3D
   map, which don't count as open 3D views, press **OK** in **Show in 3D…** first.
-- **In the background.** Models not read yet, and point clouds and contour lines not made
-  yet, are done in QGIS tasks ("Reading models", "Preparing 3D", with progress and a cancel
-  button in the status bar) before the layers are filled; QGIS stays usable meanwhile.
+- **In the background.** Models not read yet, and the cells, point clouds and contour lines
+  not made yet, are done in QGIS tasks ("Reading models", "Preparing 3D", with progress and a
+  cancel button in the status bar) before the layers are filled; QGIS stays usable meanwhile.
 - **Files.** Point clouds and section pictures (3D Tiles: a `.json` and a `.glb` per profile)
   are written to a folder next to the Groundwork file, named after it with `_3d` (for
   `site_groundwork.gpkg`: `site_groundwork_3d`). The plugin only deletes files it wrote there.

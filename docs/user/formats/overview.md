@@ -297,7 +297,7 @@ names them and says where to import them. How the soundings are used is in [Soun
 
 | Format | Typical file | Method | Positions |
 |---|---|---|---|
-| [Aarhus Workbench / SPIA model](#aarhus-workbench-spia-model) | `*_inv.xyz`, or its `.csv` twin | TEM (from the file) | in the file, with its coordinate system |
+| [Aarhus Workbench / SPIA model](#aarhus-workbench-spia-model) | `*_inv.xyz` or `*.inv`, or its `.csv` twin | TEM (from the file) | in the file, with its coordinate system |
 | [IPI2Win result](#ipi2win-result) | `*.res`, one per sounding | VES | none: from a point layer |
 | [IX1D model](#ix1d-model) | `*.MDL`, one per sounding | VES or TEM (you choose) | in the file, when not 0; coordinate system you choose |
 | [Table of sounding layers](#table-of-sounding-layers) | `*.csv`, `*.txt` | you choose | columns you assign, or a point layer |
@@ -309,9 +309,10 @@ A file whose layout does not fit is refused with a message naming it.
 
 ### Aarhus Workbench / SPIA model
 
-- The `.xyz` export: a header of lines starting with `/`, then one row per sounding. Read from
-  the header: the missing-value number (`DUMMY`, 9999 by default), the number of layers, the
-  coordinate system (`COORDINATE SYSTEM` or `EPSG`) and the data type (TEM).
+- The `.xyz` export (also saved as `.inv`): a header of lines starting with `/`, then one row
+  per sounding. Read from the header: the missing-value number (`DUMMY`, 9999 by default), the
+  number of layers, the coordinate system (`COORDINATE SYSTEM` or `EPSG`) and the data type
+  (TEM). A record or line numbered 9999 keeps its number.
 - Columns are found by their names, in any case: the line number, the coordinates, the
   elevation, the data residual, and per layer the resistivity (`RHO_I_3`, `RHO_3`, `RHO[2]`)
   and the depths (`DEP_TOP_…`, else the thicknesses `THK_…`, else `DEP_BOT_…`). Layers may be

@@ -303,7 +303,7 @@ A time slice is a map of how strong the reflections are in one time window, made
 radargrams at once. Walls, pits, pipes and fills that are hard to follow from one radargram to
 the next show as shapes on the map. **Groundwork → Time Slices…**:
 
-![The Time Slices dialog: 133 profiles with 931 radargrams ticked, a window from 4 to 10 ns with 6 slices, cell size 0.05 m, gaps filled up to 3 cells, and the three picture steps ticked](../../images/howto/array-time-slices.png)
+![The Time Slices dialog: 133 profiles with 931 radargrams ticked, From 4 to 16 ns cut into 3 slices of 4 ns, cell size 0.05 m with the cell value weighted within an automatic radius, the mean absolute amplitude per trace, dewow, background and levelling ticked, levelling along each line off](../../images/howto/array-time-slices.png)
 
 *Data: Santoro et al. 2026, Archaeological Prospection, <https://doi.org/10.1002/arp.70066>;
 Zenodo record 20817026, CC BY 4.0.*

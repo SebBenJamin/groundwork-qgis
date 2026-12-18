@@ -70,11 +70,16 @@ all the files of a survey at once; **Add…** in the dialog adds files from anot
 7. Soundings that are already in the project, or come twice in the files you chose (the same
    position within 1 cm and the same layers), get a tick box each: **Leave out N soundings
    that are already in the project** and **Leave out N soundings that come twice in these
-   files**. Ticked (the default), they are left out and counted; untick to import them as
-   well. Soundings are left out as repeats only while these boxes are ticked.
+   files**. Ticked, they are left out and counted; untick to import them as well. A box
+   starts ticked only when every repeat it counts is exactly the same as the other sounding.
+   When some are only nearly the same (layers within 1 %, as when a program rounds the
+   values), the box reads **Leave out N soundings nearly the same as…** and starts unticked:
+   every record is imported unless you tick it. Soundings are left out as repeats only while
+   these boxes are ticked.
 8. The box under it lists the files and soundings that will be left out, and why; the
    repeats are named in the tooltip of their tick box. The line at the bottom counts the
-   soundings that will come in and the profiles that will be made. Press **Import**.
+   soundings that will come in and the profiles that will be made. Press **Import**. A large
+   survey shows the import's progress; **Cancel** stops it before anything is written.
 
 The result shows in QGIS's message bar, e.g. *23 soundings on 3 lines imported. 1 file not
 read: L2-40-3_Project59_SMOOTH_inv.xyz. 3 profiles made.* It also names the soundings left out
@@ -463,7 +468,7 @@ file and says why; it never guesses a layout. The details are in
 
 | Format | Covered |
 |---|---|
-| Aarhus Workbench / SPIA model, `.xyz` | The whole survey in one file, or one sounding per file; the comma-separated twin of the export too |
+| Aarhus Workbench / SPIA model, `.xyz` or `.inv` | The whole survey in one file, or one sounding per file; the comma-separated twin of the export too |
 | IPI2Win result, `.res` | One VES per file. Written and checked against one real set of files |
 | IX1D model, `.MDL` | One sounding per file. Written from the program's manual; no real file was at hand to check it |
 | A table | Your columns assigned: one row per sounding, or one row per layer |
