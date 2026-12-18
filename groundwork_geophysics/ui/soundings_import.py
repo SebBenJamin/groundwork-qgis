@@ -351,20 +351,41 @@ def profile_offsets(store, xy) -> np.ndarray | None:
     return np.min([np.abs(p.chainage.project(pts)[1]) for p in profiles], axis=0)
 
 
-def profile_reach(store, xy) -> np.ndarray | None:
+def _near_box(pts: np.ndarray, line_xy, reach: float) -> np.ndarray:
+    """The indices of ``pts`` inside the line's bounding box grown by ``reach`` and a metre
+    more: no other point can lie within ``reach`` of the line."""
+    xy = np.asarray(line_xy, dtype=float)
+    grow = reach + 1.0
+    with np.errstate(invalid="ignore"):
+        inside = ((pts[:, 0] >= np.nanmin(xy[:, 0]) - grow)
+                  & (pts[:, 0] <= np.nanmax(xy[:, 0]) + grow)
+                  & (pts[:, 1] >= np.nanmin(xy[:, 1]) - grow)
+                  & (pts[:, 1] <= np.nanmax(xy[:, 1]) + grow))
+    return np.flatnonzero(inside)
+
+
+def profile_reach(store, xy, within: float | None = None) -> np.ndarray | None:
     """Each position's distance (in the store's CRS, as ``xy``) to the nearest profile it
     lies beside, counted as the section counts (``core.context.project_points``: one beyond
     a profile's end is not beside it), inf beside none; None when the project has no
-    profile."""
+    profile. With ``within``, only distances up to it are worked out: a position farther
+    from every profile it lies beside is inf (fast on thousands of profiles)."""
     from ..core.context import project_points
     profiles = [p for p in store.profiles() if len(p.xy) >= 2]
     pts = np.asarray(xy, dtype=float).reshape(-1, 2)
     if not profiles or not len(pts):
         return None
     out = np.full(len(pts), np.inf)
+    bounded = within is not None and math.isfinite(within)
     for p in profiles:
-        for i, _s, off in project_points(p.chainage.xy, pts, np.inf):
-            out[i] = min(out[i], abs(off))
+        line = p.chainage.xy
+        rows = _near_box(pts, line, within) if bounded else np.arange(len(pts))
+        if not len(rows):
+            continue
+        for i, _s, off in project_points(line, pts[rows], np.inf):
+            out[rows[i]] = min(out[rows[i]], abs(off))
+    if bounded:
+        out[out > within] = np.inf
     return out
 
 
@@ -384,12 +405,16 @@ def gives_ground(store, xy, heights, distance: float, settings, project) -> bool
                      dtype=float).reshape(-1, 2)
     if not len(pts):
         return False
-    for p in store.profiles():
-        if len(p.xy) < 2 or has_own_heights(store, p.id):
-            continue
-        if project_points(p.chainage.xy, pts, distance) and \
-                not _dem_covers(settings, project, p, store.crs_authid):
-            return True
+    with store.reading():                       # one open file for every profile's questions
+        for p in store.profiles():
+            if len(p.xy) < 2 or has_own_heights(store, p.id):
+                continue
+            line = p.chainage.xy
+            rows = _near_box(pts, line, distance) if math.isfinite(distance) else \
+                np.arange(len(pts))
+            if len(rows) and project_points(line, pts[rows], distance) and \
+                    not _dem_covers(settings, project, p, store.crs_authid):
+                return True
     return False
 
 
@@ -447,6 +472,13 @@ def _same_layers(a: tuple, b: tuple) -> bool:
             and bool(np.all(np.abs(va - vb) <= SAME_SHARE * np.abs(vb))))
 
 
+def _equal_layers(a: tuple, b: tuple) -> bool:
+    """Exactly the same tops and resistivities."""
+    (ta, va), (tb, vb) = a, b
+    return (np.array_equal(ta, tb, equal_nan=True)
+            and np.array_equal(va, vb, equal_nan=True))
+
+
 def _cell(x: float, y: float) -> tuple[int, int]:
     return int(math.floor(x / 0.01)), int(math.floor(y / 0.01))
 
@@ -461,13 +493,21 @@ class _Places:
         self._by_cell.setdefault(_cell(x, y), []).append((x, y, key))
 
     def has(self, x: float, y: float, key: tuple) -> bool:
+        return self.match(x, y, key) > 0
+
+    def match(self, x: float, y: float, key: tuple) -> int:
+        """2 when a sounding at the place has exactly these layers, 1 when only within
+        ``SAME_SHARE``, 0 when none has."""
         cx, cy = _cell(x, y)
+        best = 0
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
                 for px, py, pkey in self._by_cell.get((cx + dx, cy + dy), ()):
                     if math.hypot(px - x, py - y) <= 0.01 + 1e-9 and _same_layers(pkey, key):
-                        return True
-        return False
+                        if _equal_layers(pkey, key):
+                            return 2
+                        best = 1
+        return best
 
 
 def _stored_places(setting: SoundingSetting, project) -> tuple[_Places, object] | None:
@@ -504,22 +544,37 @@ def _stored_places(setting: SoundingSetting, project) -> tuple[_Places, object] 
 SAME_WORDS = "the same position within 1 cm and the same layers"
 
 
+#: ... and how one that is only nearly the same is
+NEAR_WORDS = "the same position within 1 cm and layers within 1 %"
+
+
 def repeats(kept, xy, entries, source, project) -> list[frozenset]:
     """Per sounding the kinds of repeat it is: ``STORED`` when it equals one stored in an
     entry of the project, ``TWICE`` when it equals an earlier one of the same import
-    (``SAME_WORDS``); both, one or none. ``xy`` in ``source``."""
+    (``SAME_WORDS``, the layers within ``SAME_SHARE``); both, one or none. ``xy`` in
+    ``source``."""
+    return [kinds for kinds, _exact in repeat_kinds(kept, xy, entries, source, project)]
+
+
+def repeat_kinds(kept, xy, entries, source, project) -> list[tuple[frozenset, frozenset]]:
+    """Per sounding (``repeats``' kinds, those of them where the other sounding has exactly
+    the same tops and resistivities): a record that only nearly equals another is the
+    user's to leave out, not left out by default."""
     stored = [s for s in (_stored_places(e, project) for e in entries) if s is not None]
     moved = [_moved(xy, source, crs, project) if crs.isValid() else None for _p, crs in stored]
     seen = _Places()
-    out: list[frozenset] = []
+    out: list[tuple[frozenset, frozenset]] = []
     for i, (s, (x, y)) in enumerate(zip(kept, xy)):
         key = _layers_key(s)
-        kinds = set()
-        if any(m is not None and places.has(*m[i], key) for (places, _c), m in zip(stored, moved)):
-            kinds.add(STORED)
-        if seen.has(x, y, key):
-            kinds.add(TWICE)
-        out.append(frozenset(kinds))
+        kinds, exact = set(), set()
+        found = max((places.match(*m[i], key) for (places, _c), m in zip(stored, moved)
+                     if m is not None), default=0)
+        for kind, level in ((STORED, found), (TWICE, seen.match(x, y, key))):
+            if level:
+                kinds.add(kind)
+            if level == 2:
+                exact.add(kind)
+        out.append((frozenset(kinds), frozenset(exact)))
         seen.add(x, y, key)
     return out
 
@@ -625,11 +680,25 @@ def _class_label(a: float, b: float) -> str:
     return f"{fmt_digits(a, 2)} – {fmt_digits(b, 2)} {UNIT}"
 
 
-def default_sounding_style(layer) -> None:
+def table_values(soundings) -> list[float]:
+    """The resistivities ``store.soundings_table`` writes for ``soundings`` (one per layer
+    row) as ``default_sounding_style`` reads them back: finite ones only."""
+    out = []
+    for s in soundings:
+        for _top, _bottom, value in zip(s.tops, s.bottoms, s.values):
+            v = float(value)
+            if math.isfinite(v):
+                out.append(v)
+    return out
+
+
+def default_sounding_style(layer, values=None) -> None:
     """A graduated style on the resistivity of a sounding layer table, kept for the table as
     Soundings Style… keeps it: logarithmic classes (``default_class_breaks``) in the colours
     of the section's default resistivity ramp. Remembered as the import's default, so that
-    an import added to the table makes it again only while nobody changed it."""
+    an import added to the table makes it again only while nobody changed it. ``values``:
+    the table's resistivities when the caller has them (``table_values`` of what a new
+    table was written from); else they are read from the table."""
     from ..core.colors import ColorScale
     from ..section.borehole_style import STYLE_SCOPE, save_renderer
     from ..section.ramps import ramp_for_cmap
@@ -637,10 +706,11 @@ def default_sounding_style(layer) -> None:
     name = FIELDS["value_field"]
     if layer.fields().indexOf(name) < 0:
         return
-    request = QgsFeatureRequest().setFlags(QgsFeatureRequest.Flag.NoGeometry)
-    request.setSubsetOfAttributes([name], layer.fields())
-    values = [v for v in (_number(f[name]) for f in layer.getFeatures(request))
-              if v is not None and v > 0]
+    if values is None:
+        request = QgsFeatureRequest().setFlags(QgsFeatureRequest.Flag.NoGeometry)
+        request.setSubsetOfAttributes([name], layer.fields())
+        values = (_number(f[name]) for f in layer.getFeatures(request))
+    values = [v for v in values if v is not None and v > 0]
     if not values:
         return
     breaks = default_class_breaks(values)
@@ -937,7 +1007,7 @@ def _after_write(plan, store, project, settings, got, kept, moved, heights, targ
         settings.soundings.append(entry)
         index = len(settings.soundings) - 1
         try:
-            default_sounding_style(table)
+            default_sounding_style(table, table_values(kept))   # what was just written
         except Exception as exc:                    # noqa: BLE001 - the entry is kept
             problems.append(f"No style was made for the layers ({exc}).")
     else:
@@ -964,7 +1034,7 @@ def _after_write(plan, store, project, settings, got, kept, moved, heights, targ
     step(95, False)
     lines = len({(s.line or "").strip() for s in kept} - {""})
     message = import_message(len(ids), lines, left_out, refused, len(made), got.notes)
-    offsets = profile_reach(store, on_store)
+    offsets = profile_reach(store, on_store, within=entry.distance + 1e-9)  # as reach_words
     reach = reach_words(offsets, entry.distance)
     if offsets is None and len(on_store):           # no profile in the project yet
         reach = NO_PROFILE_WORDS.format(distance=f"{fmt_trim(entry.distance, 2)} m")

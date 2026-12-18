@@ -1314,3 +1314,117 @@ def test_cancel_in_the_progress_box_stops_the_import(project_store, tmp_path, mo
     result = import_with_progress(_plan([workbench_xyz(tmp_path / "a.xyz")]), st, prj,
                                   _settings())
     assert result.imported == 3
+
+
+# -- large surveys ----------------------------------------------------------------------------
+def test_the_default_style_from_the_values_written_is_the_one_read_back(project_store, tmp_path):
+    # the import's style is worked out from the soundings it wrote, not read back from the
+    # table: the same classes and colours as reading the table gives
+    from groundwork_geophysics.section.borehole_style import STYLE_SCOPE, style_key
+    from groundwork_geophysics.ui.soundings_import import default_sounding_style, run_import
+    st, prj = project_store
+    path = workbench_xyz(tmp_path / "s.xyz", n_soundings=7, n_layers=5, dummy_rows=(2,))
+    result = run_import(_plan([path]), st, prj, _settings())
+    table = prj.mapLayer(result.setting.log_layer_id)
+    import re
+
+    def style():                    # ids of ranges and symbol layers are new each time
+        text = prj.readEntry(STYLE_SCOPE, style_key(table.id()), "")[0]
+        return re.sub(r'(uu)?id="\{[^}]*\}"', "", text)
+    made = style()
+    assert "range" in made
+    default_sounding_style(table)               # read from the table
+    assert style() == made
+
+
+def test_profile_reach_within_a_distance_is_the_reach_up_to_it(project_store):
+    from groundwork_geophysics.core.model import profile_from_polyline
+    from groundwork_geophysics.ui.soundings_import import profile_reach
+    st, _prj = project_store
+    for k in range(5):
+        st.save_profile(profile_from_polyline(
+            f"L{k}", "EPSG:25832", np.array([[500000.0, 6200000.0 + 50 * k],
+                                             [500300.0, 6200000.0 + 50 * k + 20 * k]])))
+    rng = np.random.default_rng(1)
+    pts = np.column_stack([rng.uniform(499900, 500400, 300), rng.uniform(6199900, 6200400, 300)])
+    full = profile_reach(st, pts)
+    for within in (0.0, 7.5, 25.0, 1000.0):
+        got = profile_reach(st, pts, within=within)
+        want = np.where(full <= within, full, np.inf)
+        assert np.array_equal(got, want)
+
+
+def test_the_match_table_is_filled_once_positions_come_from_a_layer(project_store, tmp_path,
+                                                                    make_dialog):
+    # positions from the files: the hidden match table is not filled (tens of thousands of
+    # rows took seconds); chosen "From a layer" it is, with the points proposed as before
+    st, prj = project_store
+    names = ["P1", "P2", "P3"]
+    layer = _points(prj, [(n, 1000.0 + i, 2000.0, 50.0) for i, n in enumerate(names)])
+    dlg = make_dialog(prj, st, [workbench_xyz(tmp_path / "s.xyz", header="spia", names=names)])
+    assert dlg.from_files.isChecked() and dlg.match_table.rowCount() == 0
+    assert dlg.ok_button.isEnabled()
+    dlg.layer_combo.setLayer(layer)
+    dlg.name_combo.setField("site")
+    assert dlg.match_table.rowCount() == 0
+    dlg.from_layer.setChecked(True)
+    assert dlg.match_table.rowCount() == 3
+    assert [dlg.match_status(r) for r in range(3)] == ["Matched"] * 3
+    assert dlg.plan().matches == {n: f.id() for n, f in zip(
+        names, sorted(layer.getFeatures(), key=lambda f: f["site"]))}
+    dlg.set_match(1, None)                      # the user's choice stays over a switch back
+    dlg.from_files.setChecked(True)
+    dlg.from_layer.setChecked(True)
+    assert dlg.match_status(1) != "Matched" and dlg.match_status(0) == "Matched"
+
+
+def _model_file(path, rows):
+    """A small Workbench model file: rows of (record, x, y, rho1, rho2)."""
+    head = ("/DATA TYPE\n/DTTTEM\n/COORDINATE SYSTEM\n/WGS 84 UTM zone 32N (epsg:32632)\n"
+            "/NUMBER OF LAYERS\n/2\n"
+            "/RECORD  LINE_NO  UTMX  UTMY  RHO_I_1  RHO_I_2  DEP_TOP_1  DEP_TOP_2\n")
+    body = "".join(f"  {r}  10  {x}  {y}  {a}  {b}  0.0  5.0\n" for r, x, y, a, b in rows)
+    path.write_text(head + body, encoding="utf-8")
+    return path
+
+
+def test_only_exact_repeats_are_left_out_by_default(project_store, tmp_path, make_dialog):
+    # records at one place whose layers differ by under 1 % are proposed, not left out by
+    # default: every record is imported unless the user ticks the box
+    from groundwork_geophysics.ui.soundings_import import NEAR_WORDS, run_import
+    st, prj = project_store
+    near = _model_file(tmp_path / "near.inv", [(1, 500000.0, 6200000.0, 100.0, 20.0),
+                                                (2, 500000.0, 6200000.0, 100.5, 20.0),
+                                                (3, 500050.0, 6200000.0, 50.0, 20.0)])
+    dlg = make_dialog(prj, st, [near])
+    assert dlg.twice_check.isVisibleTo(dlg) and not dlg.twice_check.isChecked()
+    assert dlg.twice_check.text() == \
+        "Leave out 1 sounding nearly the same as another in these files"
+    assert NEAR_WORDS in dlg.twice_check.toolTip() and "Tick to leave it out" in \
+        dlg.twice_check.toolTip()
+    assert dlg.summary.text().startswith("3 of 3 soundings have a position and will be imported")
+    settings = _settings()
+    first = run_import(dlg.plan(), st, prj, settings)
+    assert first.imported == 3 and first.left_out == []
+    # the same file again: exact repeats of what is stored, ticked as before
+    again = make_dialog(prj, st, [near], settings.soundings)
+    assert again.stored_check.isVisibleTo(again) and again.stored_check.isChecked()
+    assert again.stored_check.text() == "Leave out 3 soundings that are already in the project"
+    # an exact repeat beside a near one in these files: unticked (not every one is exact)
+    mixed = _model_file(tmp_path / "mixed.inv", [(1, 1.0, 2.0, 100.0, 20.0),
+                                                  (2, 1.0, 2.0, 100.0, 20.0),
+                                                  (3, 9.0, 2.0, 100.0, 20.0),
+                                                  (4, 9.0, 2.0, 100.4, 20.0)])
+    mixed_dlg = make_dialog(prj, st, [mixed])
+    assert not mixed_dlg.twice_check.isChecked()
+    mixed_dlg.twice_check.setChecked(True)                 # the user's choice counts
+    assert "2 left out as repeats" in mixed_dlg.summary.text()
+
+
+def test_exact_repeats_inside_the_files_stay_ticked(project_store, tmp_path, make_dialog):
+    st, prj = project_store
+    same = _model_file(tmp_path / "same.inv", [(1, 500000.0, 6200000.0, 100.0, 20.0),
+                                                (2, 500000.0, 6200000.0, 100.0, 20.0)])
+    dlg = make_dialog(prj, st, [same])
+    assert dlg.twice_check.isVisibleTo(dlg) and dlg.twice_check.isChecked()
+    assert dlg.twice_check.text() == "Leave out 1 sounding that comes twice in these files"

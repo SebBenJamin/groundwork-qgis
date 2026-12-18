@@ -17,6 +17,7 @@ import threading
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 from osgeo import gdal, ogr, osr
@@ -248,6 +249,67 @@ def _migrate_3_to_4(path: Path) -> None:
                 lyr = ds = None
     except RuntimeError as exc:
         raise ValueError(f"{message} ({exc})") from None
+
+
+#: (index, table, column) of the attribute indexes the store's lookups by id use: without
+#: them each lookup (a profile's station sets, its stations, its datasets) read the whole
+#: table, so a survey of thousands of profiles took minutes to open and import. An index
+#: changes no table and no row: a file with them stays readable by every earlier version.
+INDEXES = (("gw_stations_set_id", "stations", "set_id"),
+           ("gw_station_sets_profile_id", "station_sets", "profile_id"),
+           ("gw_station_sets_id", "station_sets", "id"),
+           ("gw_datasets_profile_id", "datasets", "profile_id"),
+           ("gw_datasets_id", "datasets", "id"),
+           ("gw_profiles_id", "profiles", "id"))
+
+
+class ProfileLine(NamedTuple):
+    """A profile's id, name and line (``ProjectStore.profile_lines``)."""
+    id: str
+    name: str
+    xy: np.ndarray
+
+
+def _frozen(a) -> np.ndarray:
+    a = np.array(a, dtype=float)
+    a.setflags(write=False)
+    return a
+
+
+def _missing_indexes(ds) -> list[tuple[str, str, str]]:
+    """The ``INDEXES`` the open file lacks (of tables it has)."""
+    have = set()
+    res = ds.ExecuteSQL("SELECT name FROM sqlite_master WHERE type = 'index'")
+    if res is not None:
+        try:
+            have = {f.GetField(0) for f in res}
+        finally:
+            ds.ReleaseResultSet(res)
+    return [i for i in INDEXES if i[0] not in have and ds.GetLayerByName(i[1]) is not None]
+
+
+def _add_indexes(path: Path) -> bool:
+    """Add the ``INDEXES`` a file lacks. Best effort: a file that cannot be written now (read
+    only, locked) stays as it is and is only slower; True when anything was added."""
+    try:
+        with _exceptions():
+            ds = ogr.Open(str(path), 0)
+            try:
+                missing = _missing_indexes(ds)
+            finally:
+                ds = None
+            if not missing or not os.access(path, os.W_OK):
+                return False
+            ds = ogr.Open(str(path), 1)
+            try:
+                for name, table, column in _missing_indexes(ds):
+                    ds.ExecuteSQL(f'CREATE INDEX IF NOT EXISTS "{name}" '  # nosec B608
+                                  f'ON "{table}" ("{column}")')
+            finally:
+                ds = None
+    except RuntimeError:
+        return False
+    return True
 
 
 #: metres: where the old line is sampled to find what lands on an end of the new line (the
@@ -517,6 +579,7 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
                     meta.CreateFeature(f)
             finally:
                 meta = ds = None
+        _add_indexes(path)
         note_written(path)
         return cls(path, crs_authid)
 
@@ -550,7 +613,9 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
         if version == "3":
             _migrate_3_to_4(path)
             version = "4"
-        note_written(path)                      # migrated, or another file at this path
+        if version == str(SCHEMA_VERSION):
+            _add_indexes(path)                  # a file made before they were: added once
+        note_written(path)                     # migrated, or another file at this path
         if version != str(SCHEMA_VERSION):
             raise ValueError(f"unsupported schema_version {version} in {path} "
                              f"(this plugin reads version {SCHEMA_VERSION})")
@@ -589,18 +654,20 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
                 local.ds = None
                 local.memo = {}
 
-    def _kept(self, key: tuple, read):
+    def _kept(self, key: tuple, read, copied: bool = True):
         """``read()``'s answer. Inside a ``reading`` pass it is asked for once per ``key``
         and kept until the pass ends or something is written; across passes it is kept while
         the file is provably unchanged (``_shared``). Every caller gets a copy of its own (it
-        may change it, as it may what the store reads afresh)."""
+        may change it, as it may what the store reads afresh); not ``copied``: the answer
+        itself, for answers nothing can change (tuples of text and read-only arrays)."""
+        own = copy.deepcopy if copied else (lambda answer: answer)
         local = self._pass()
         if not getattr(local, "depth", 0):
-            return copy.deepcopy(self._shared(key, read))
+            return own(self._shared(key, read))
         memo = local.memo
         if key not in memo:
             memo[key] = self._shared(key, read)
-        return copy.deepcopy(memo[key])
+        return own(memo[key])
 
     def _shared(self, key: tuple, read):
         """``read()``'s answer kept across passes for this file (never changed: callers get
@@ -721,6 +788,14 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
             out = [self._profile_from(f) for f in ds.GetLayerByName("profiles")]
         return sorted(out, key=lambda p: (p.name, p.id))
 
+    def profile_lines(self) -> list[ProfileLine]:
+        """(id, name, xy) of every profile in ``profiles``' order, the line read-only: for
+        who only looks at the lines (the ties of one profile with every other), without
+        copying every profile on each question."""
+        return list(self._kept(("profile_lines",), lambda: [
+            ProfileLine(p.id, p.name, _frozen(p.xy)) for p in self._read_profiles()],
+            copied=False))
+
     def profile(self, profile_id: str) -> Profile:
         return self._kept(("profile", profile_id), lambda: self._read_profile(profile_id))
 
@@ -829,9 +904,15 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
         old = self._select(lyr, f"id = {_q(d.id)}")
         if old:
             seq = old[0].GetFieldAsInteger64("seq")
-        else:
-            seq = 1 + max((f.GetFieldAsInteger64("seq") for f in self._select(lyr)),
-                          default=0)
+        else:                                   # a NULL seq counts as 0, as it reads
+            res = ds.ExecuteSQL('SELECT MAX(COALESCE("seq", 0)) FROM "datasets"')
+            try:
+                top = res.GetNextFeature() if res is not None else None
+                seq = 1 + (top.GetFieldAsInteger64(0) if top is not None
+                           and not top.IsFieldNull(0) else 0)
+            finally:
+                if res is not None:
+                    ds.ReleaseResultSet(res)
         self._delete_where(lyr, f"id = {_q(d.id)}")
         f = ogr.Feature(lyr.GetLayerDefn())
         for key in ("id", "profile_id", "station_set_id", "kind", "source_path", "source_sha1",

@@ -189,10 +189,19 @@ def test_plugin_menu_action_and_lifecycle(qgis_app, fake_iface, store_with_model
         assert not action.isEnabled()
         plugin.set_store(store_with_model[0])
         assert action.isEnabled()
-        action.trigger()
-        panel = plugin.ties_panel
-        assert panel is not None and panel.objectName() == "GeophysicsWorkbenchTiesPanel"
-        action.trigger()
+        from groundwork_geophysics.ui import ties_panel
+        built = []
+        real = ties_panel.build_rows
+        ties_panel.build_rows = lambda prov: built.append(1) or real(prov)
+        try:
+            action.trigger()
+            panel = plugin.ties_panel
+            assert panel is not None and panel.objectName() == "GeophysicsWorkbenchTiesPanel"
+            assert len(built) == 1              # opening fills the table once
+            action.trigger()
+            assert len(built) == 2              # asked again: filled afresh
+        finally:
+            ties_panel.build_rows = real
         assert plugin.ties_panel is panel
         plugin.set_store(None)
         assert plugin.ties_panel is None and not action.isEnabled()

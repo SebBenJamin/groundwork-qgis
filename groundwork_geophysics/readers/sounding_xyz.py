@@ -33,6 +33,8 @@ _LAYER = re.compile(r"^(RHO|SIGMA|DEP_TOP|DEP_BOT|THK)(?:_I)?(?:_(\d+)|\[(\d+)\]
 _LAYER_KEYS = ("NUMBER OF LAYERS", "NUMLAYER")
 _POSITIONS = (("UTMX", "UTMY"), ("X", "Y"), ("EASTING", "NORTHING"), ("E_UTM*", "N_UTM*"))
 _TOP_TOLERANCE = 0.005          # metres: a first top this close to 0 is the top
+#: identifiers (line and record numbers) are never the dummy value: 9999 is a record
+_NO_DUMMY = float("nan")
 
 
 def _layer_column(name: str) -> tuple[str, int] | None:
@@ -247,13 +249,13 @@ class WorkbenchXyzReader(SoundingReader):
                 continue
             if len(tokens) > width and not comma and i_name is not None:
                 tokens = _name_with_blanks(raw, tokens, width, i_name, i_line)
-            line = _text(_field(tokens, i_line), dummy)
+            line = _text(_field(tokens, i_line), _NO_DUMMY)    # an identifier, never a dummy
             name = (_field(tokens, i_name) or "").strip()
             if _number(name) is not None and _is_dummy(_number(name), dummy):
                 name = ""
             in_file = name
             if not name:
-                record = _text(_field(tokens, i_record), dummy) or str(row_no)
+                record = _text(_field(tokens, i_record), _NO_DUMMY) or str(row_no)
                 name = f"{line}/{record}" if line else record
             if len(tokens) < width:
                 skipped.append((name, "the row is cut short"))

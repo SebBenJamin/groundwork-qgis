@@ -375,3 +375,21 @@ def test_a_read_racing_a_write_is_not_kept(qgis_app, tmp_path, monkeypatch):
     assert st.profile(p.id).name == "P1"
     kept = gpkg_store._SHARED.get(gpkg_store._file_key(st.path))
     assert kept is None or ("profile", p.id) not in kept[1]
+
+
+def test_profile_lines_are_the_profiles_lines_and_cannot_be_changed(tmp_path):
+    import numpy as np
+    import pytest
+
+    from groundwork_geophysics.core.model import Profile
+    from groundwork_geophysics.store.gpkg_store import ProjectStore
+    st = ProjectStore.create(tmp_path / "wb.gpkg", "EPSG:25832")
+    for k, name in enumerate(("B", "A")):
+        st.save_profile(Profile(f"p{k}", name, np.array([[0.0, k], [10.0, k]]), "EPSG:25832"))
+    lines = st.profile_lines()
+    assert [(q.id, q.name, q.xy.tolist()) for q in lines] == \
+        [(p.id, p.name, p.xy.tolist()) for p in st.profiles()]
+    with pytest.raises(ValueError):
+        lines[0].xy[0, 0] = 5.0
+    st.save_profile(Profile("p0", "B", np.array([[1.0, 0.0], [10.0, 0.0]]), "EPSG:25832"))
+    assert st.profile_lines()[1].xy[0].tolist() == [1.0, 0.0]     # read afresh after a write

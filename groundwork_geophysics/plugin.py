@@ -354,6 +354,7 @@ class WorkbenchPlugin:
             self.provider.context_source = self.gatherer.items_for
             self.provider.borehole_source = self.gatherer.borehole_keys
             self.provider.sounding_source = self.gatherer.sounding_keys
+            self.provider.shown_soundings_source = self.gatherer.shown_sounding_ids
             gatherer = self.gatherer
             self.provider.skipped_layers = lambda: gatherer.skipped
             self.provider.height_layers = gatherer.height_layer_ids
@@ -423,6 +424,7 @@ class WorkbenchPlugin:
             self.provider.context_source = None
             self.provider.borehole_source = None
             self.provider.sounding_source = None
+            self.provider.shown_soundings_source = None
             self.provider.skipped_layers = None
             self.provider.height_layers = None
         if self.gatherer is not None:
@@ -1308,10 +1310,11 @@ class WorkbenchPlugin:
         from .ui.ties_panel import TiesPanel
         if self.provider is None or self.dock is None:
             return
-        if self.ties_panel is None:
+        if self.ties_panel is None:                 # filled once as it is made
             self.ties_panel = TiesPanel(self.provider, self.dock, self.iface.mainWindow())
             self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.ties_panel)
-        self.ties_panel.refresh()
+        else:
+            self.ties_panel.refresh()
         self.ties_panel.show()
         self.ties_panel.raise_()
 

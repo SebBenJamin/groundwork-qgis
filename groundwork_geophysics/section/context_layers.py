@@ -414,6 +414,75 @@ class ContextGatherer:
                               for (f, _xy), _so in _project(p.chainage.xy, found, sd.distance)]
         return out
 
+    def shown_sounding_ids(self, profiles: list[Profile], layer_id: str) -> dict[str, list]:
+        """Per profile id: the ids of the soundings of point layer ``layer_id`` its section
+        shows (before those hidden in it are left out), once per entry of that layer: those
+        ``items_for`` gathers - within the entry's search distance of the line, with an id
+        and usable layers in the layer table - without gathering anything else (no DEM,
+        strips, boreholes or crossing lines); the point layer is asked once for all
+        ``profiles``. Fill on all asks this of every profile: gathering each profile's whole
+        context took half a minute on 2 000 profiles."""
+        out: dict[str, list] = {p.id: [] for p in profiles}
+        if not profiles:
+            return out
+        for sd in read_settings(self._project).soundings:
+            if sd.layer_id != layer_id:
+                continue
+            got = self._try(sd.layer_id, "sounding layer",
+                            lambda sd=sd: self._shown_ids(sd, profiles)) or {}
+            for pid, ids in got.items():
+                out[pid] += ids
+        return out
+
+    def _shown_ids(self, setting: SoundingSetting, profiles: list[Profile]) -> dict:
+        """``shown_sounding_ids`` for one entry, found as ``_soundings`` finds them."""
+        if not setting.id_field:
+            raise _Skip("no id field is chosen")
+        names = (setting.id_field, setting.name_field, setting.elevation_field,
+                 setting.doi_field, setting.residual_field)
+        layer = self._vector(setting.layer_id, "point", names)
+        if not (setting.log_layer_id and setting.log_id_field and setting.top_field
+                and setting.value_field):
+            raise _Skip(f"no layer table is chosen for '{layer.name()}'")
+        try:
+            table = self._vector(setting.log_layer_id, None, (
+                setting.log_id_field, setting.top_field, setting.value_field))
+        except _Skip as exc:
+            raise _Skip(f"the layer table of '{layer.name()}': {exc}") from None
+        distance = setting.distance
+        found: dict[str, list] = {}
+        if self._to_store(layer) is None and math.isfinite(distance):
+            # one request on the box around every line; each line takes those in its box
+            xy_all = np.vstack([p.chainage.xy for p in profiles])
+            values, where = self._sounding_places(layer, xy_all, distance, names)
+            pts = np.array(where, dtype=float).reshape(-1, 2)
+            ids = [_id_text(v[0]) for v in values]
+            grow = distance + 1.0
+            for p in profiles:
+                xy = p.chainage.xy
+                rows = np.flatnonzero(
+                    (pts[:, 0] >= xy[:, 0].min() - grow) & (pts[:, 0] <= xy[:, 0].max() + grow)
+                    & (pts[:, 1] >= xy[:, 1].min() - grow) & (pts[:, 1] <= xy[:, 1].max() + grow))
+                near = project_points(xy, pts[rows], distance) if len(rows) else []
+                found[p.id] = [ids[rows[i]] for i, _s, _o in near]
+        else:                                   # another CRS: each line's own request
+            for p in profiles:
+                found[p.id] = [f[0] for f in self._sounding_points(
+                    layer, p.chainage.xy, distance, names)]
+        count = layer.featureCount()
+        usable: dict[str, bool] = {}
+        for p in profiles:                      # the layer rows asked as the gather asks
+            ids = {sid for sid in found[p.id] if sid and sid not in usable}
+            if not ids:
+                continue
+            many = len(found[p.id])
+            whole = many > MAX_FILTER_IDS or (count > 0 and many > count / 2)
+            rows = self._sounding_rows(table, setting, ids, whole)
+            for sid in ids:
+                usable[sid] = usable_layers(sid, rows.get(sid)) is None
+        return {pid: [sid for sid in sids if sid and usable.get(sid)]
+                for pid, sids in found.items()}
+
     def close(self) -> None:
         self._closed = True
         self._timer.stop()
@@ -843,10 +912,9 @@ class ContextGatherer:
                                              f"{type(exc).__name__}: {exc}")
             return RendererColours()
 
-    def _sounding_points(self, layer, xy, distance: float, names) -> list[tuple]:
-        """(id, name, elevation, DOI, residual, x, y, s, offset) of the points within
-        ``distance`` of the line, from one request on the box around it."""
-        pad = distance
+    def _sounding_places(self, layer, xy, pad: float, names) -> tuple[list, list]:
+        """(the ``names`` fields' values, (x, y) in the store's CRS) of the points in the box
+        around ``xy`` grown by ``pad``, from one request."""
         box = QgsRectangle(xy[:, 0].min() - pad, xy[:, 1].min() - pad,
                            xy[:, 0].max() + pad, xy[:, 1].max() + pad)
         ct = self._to_store(layer)
@@ -869,6 +937,12 @@ class ContextGatherer:
             attrs = feature.attributes()
             values.append([attrs[i] if i >= 0 else None for i in index])
             where.append((p.x(), p.y()))
+        return values, where
+
+    def _sounding_points(self, layer, xy, distance: float, names) -> list[tuple]:
+        """(id, name, elevation, DOI, residual, x, y, s, offset) of the points within
+        ``distance`` of the line, from one request on the box around it."""
+        values, where = self._sounding_places(layer, xy, distance, names)
         if not where:
             return []
         out = []
@@ -942,20 +1016,16 @@ class ContextGatherer:
         reasons: Counter = Counter()
         out = []
         for (sid, name, field_z, doi, residual, x, y, s, off), dem_z in zip(found, dem):
-            layers = rows.get(sid) if sid else None
-            if not layers:
-                reasons[f"no layers in '{table.name()}'" if sid else "no id"] += 1
+            if not sid:
+                reasons["no id"] += 1
                 continue
-            if any(math.isnan(r[0]) for r in layers):
-                reasons["a layer without a top"] += 1
+            why = usable_layers(sid, rows.get(sid))
+            if why is not None:
+                reasons[f"no layers in '{table.name()}'" if why == NO_LAYERS else why] += 1
                 continue
-            layers.sort(key=lambda r: r[0])
+            layers = rows[sid]                  # sorted by their tops
             tops = np.array([r[0] for r in layers], float)
             values = np.array([r[1] for r in layers], float)
-            why = problem(Sounding(sid, tops, values))
-            if why is not None:
-                reasons[why] += 1
-                continue
             dem_z = float(dem_z) if np.isfinite(dem_z) else None
             z_top, source = collar_height(field_z, dem_z, None)
             bottom = draw_bottom(tops, doi, setting.draw_to, setting.draw_depth)
@@ -1121,6 +1191,22 @@ def borehole_views(settings) -> dict:
     return {i: BoreholeView(b.column_px, b.opacity, b.layer_text, tuple(b.section_curves),
                             tuple(b.labels), b.track_px)
             for i, b in enumerate(settings.boreholes)}
+
+
+NO_LAYERS = "no layers"
+
+
+def usable_layers(sid: str, layers: list | None) -> str | None:
+    """Why the sounding ``sid`` with ``layers`` ([(top, value)] from its layer table) is not
+    drawn (``NO_LAYERS``, "a layer without a top" or ``core.soundings.problem``'s reason);
+    None when it is. ``layers`` is sorted by top in place."""
+    if not layers:
+        return NO_LAYERS
+    if any(math.isnan(r[0]) for r in layers):
+        return "a layer without a top"
+    layers.sort(key=lambda r: r[0])
+    return problem(Sounding(sid, np.array([r[0] for r in layers], float),
+                            np.array([r[1] for r in layers], float)))
 
 
 def _project(xy, found, buffer):
