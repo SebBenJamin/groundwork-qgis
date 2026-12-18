@@ -26,6 +26,7 @@ HELP_PAGES = {
     "time_slices": "user/howto/gpr/#time-slices",
     "soundings": "user/howto/soundings/#import-soundings",
     "package": "user/howto/projects-and-profiles/#pass-a-project-on",
+    "cache": "user/howto/projects-and-profiles/#the-cache",
     "export": "user/howto/export/",
 }
 

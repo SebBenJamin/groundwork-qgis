@@ -534,6 +534,8 @@ def _load_levels(path: Path | None):
         return None
     if not grids or any(g.ndim != 2 or 0 in g.shape for g, _e in grids):
         return None
+    from ..core.cache_use import note_use
+    note_use(path)                              # for a cache limit: used just now
     return grids, sample
 
 

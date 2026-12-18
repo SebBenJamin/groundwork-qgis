@@ -40,6 +40,7 @@ from ..core.interpolators import Interpolation
 from ..core.layout import Electrodes, derived_electrodes, model_stations
 from ..core.model import Dataset, Profile, StationSet
 from ..core.placement import DistanceMap, FitReport
+from ..core.cache_use import note_use
 from ..core.read_cache import READ_FORMAT, load_positions, load_result, save_result
 from ..core.section_mesh import SectionMesh
 from ..core.ties import Tie
@@ -1030,6 +1031,47 @@ def _cache_file(store, dataset_id: str, key: tuple) -> Path:
     return cache_folder(store) / f"{dataset_id}-{digest}.npz"
 
 
+def _source_path(store, d: Dataset) -> str:
+    """``SectionDataProvider.source_path`` (any thread: only the store's path is used)."""
+    if os.path.isabs(d.source_path):
+        return d.source_path
+    return os.path.normpath(os.path.join(str(store.path.parent), d.source_path))
+
+
+def _read_key(store, d: Dataset, profile: Profile | None) -> tuple[str, tuple]:
+    """(the file, the key of its remembered read) of ``d`` as ``SectionDataProvider._job``
+    reads it; any thread (only the store's path and CRS are used, and the file is looked
+    at). Raises FileNotFoundError / ValueError / OSError."""
+    if is_fill_kind(d.kind):
+        raise ValueError("a soundings fill has no file to read")
+    path = _source_path(store, d)
+    if not os.path.isfile(path):
+        raise FileNotFoundError(path)
+    on_map = is_map_dataset(d)
+    if on_map and profile is None:
+        raise ValueError("a file with map coordinates needs its profile line")
+    line = (np.asarray(profile.xy, float).tobytes(), store.crs_authid) if on_map else None
+    st = os.stat(path)
+    read_part = {k: v for k, v in d.reader_options.items() if k not in HANG_KEYS}
+    # the file as the dataset names it (a path relative to the project stays relative):
+    # a project folder moved or copied as a whole finds its remembered reads; the size
+    # and modification time tell a changed file, READ_FORMAT a changed reader
+    key = (READ_FORMAT, d.id, st.st_mtime, st.st_size, json.dumps(read_part, sort_keys=True),
+           d.source_path, d.reader, _companion_mtime(path, d.reader_options), line)
+    return path, key
+
+
+def current_read_file(store, d: Dataset, profile: Profile | None) -> Path | None:
+    """The file of ``d``'s remembered read as the current code names it (whether it exists
+    or not); None when ``d`` has no file to read now (a fill, a file not found). Any
+    thread (``core.cache_files`` tells a current read from one left over with it)."""
+    try:
+        _path, key = _read_key(store, d, profile)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    return _cache_file(store, d.id, key)
+
+
 def _forget_others(kept: Path, dataset_id: str) -> None:
     """Delete the dataset's remembered reads other than ``kept`` (an older file or line)."""
     try:
@@ -1125,7 +1167,9 @@ def run_job(job: ReadJob) -> readers.ReaderResult:
         _keep_positions(job, result)
         if save_result(job.cache_file, result):
             _forget_others(job.cache_file, job.dataset_id)
-    elif result.positions is None:
+        return result
+    note_use(job.cache_file)                    # for a cache limit: used just now
+    if result.positions is None:
         _keep_positions(job, result)
     return result
 
@@ -3221,9 +3265,7 @@ class SectionDataProvider:
     def source_path(self, d: Dataset) -> str:
         """Absolute path of ``d``'s model file; a relative ``source_path`` is resolved
         against the store's folder, so a project folder can be moved as a whole."""
-        if os.path.isabs(d.source_path):
-            return d.source_path
-        return os.path.normpath(os.path.join(str(self.store.path.parent), d.source_path))
+        return _source_path(self.store, d)
 
     def _read(self, d: Dataset, profile: Profile | None = None) -> readers.ReaderResult:
         """Reader result in data coordinates (map-coordinate files: in ``profile``'s
@@ -3241,23 +3283,8 @@ class SectionDataProvider:
     def _job(self, d: Dataset, profile: Profile | None) -> "ReadJob":
         """What reading ``d`` needs, worked out on the main thread (the distance function of
         a map file is made here). Raises FileNotFoundError / ValueError / OSError."""
-        if is_fill_kind(d.kind):
-            raise ValueError("a soundings fill has no file to read")
-        path = self.source_path(d)
-        if not os.path.isfile(path):
-            raise FileNotFoundError(path)
+        path, key = _read_key(self.store, d, profile)
         on_map = is_map_dataset(d)
-        if on_map and profile is None:
-            raise ValueError("a file with map coordinates needs its profile line")
-        line = (np.asarray(profile.xy, float).tobytes(), self.store.crs_authid) if on_map \
-            else None
-        st = os.stat(path)
-        read_part = {k: v for k, v in d.reader_options.items() if k not in HANG_KEYS}
-        # the file as the dataset names it (a path relative to the project stays relative):
-        # a project folder moved or copied as a whole finds its remembered reads; the size
-        # and modification time tell a changed file, READ_FORMAT a changed reader
-        key = (READ_FORMAT, d.id, st.st_mtime, st.st_size, json.dumps(read_part, sort_keys=True),
-               d.source_path, d.reader, _companion_mtime(path, d.reader_options), line)
         options = read_options(d.reader_options)
         if on_map:
             options["xy_to_distance"] = xy_to_distance_on(profile, _map_crs(d),
