@@ -546,6 +546,16 @@ def _chosen_models(store, choice: Choice) -> list[tuple]:
             for d in of_profile.get(profile.id, ())]
 
 
+def paints_interpretation(store, choice: Choice) -> bool:
+    """Whether a section picture of the choice paints the interpretation: only then does an
+    edit of the interpretation change anything in 3D."""
+    if not choice.interpretation or not choice.models:
+        return False
+    if any(choice.looks.get(m) == "picture" for m in choice.models):
+        return True
+    return any(choice.look_for(d) == "picture" for _p, d in _chosen_models(store, choice))
+
+
 def _drop(layer, built: dict, dataset_id: str) -> None:
     entry = built.pop(dataset_id, None)
     if entry is not None:
@@ -1316,6 +1326,18 @@ def _interpretation(provider, profile_id: str):
     profile of an array radar with pieces drawn on other channels than the one shown, two
     more: None (no compared version) and the ids of those pieces, drawn paler as in the
     section (``interp_render.draw_interpretation``)."""
+    memo = _refill
+    key = None if memo is None else _answers_key(provider, profile_id)
+    if key is not None and key in memo.setdefault("interp", {}):
+        return memo["interp"][key]
+    answer = _interpretation_now(provider, profile_id)
+    after = None if key is None else _answers_key(provider, profile_id)
+    if after is not None and after[:3] == key[:3]:  # no change told meanwhile (the context
+        memo["interp"][after] = answer          # may have been gathered): the same for the
+    return answer                               # fill as for preparing
+
+
+def _interpretation_now(provider, profile_id: str):
     try:
         snap = provider.snapshot(profile_id)
     except Exception as exc:
@@ -1868,11 +1890,16 @@ def _surface_at(line, s: float) -> float | None:
     return float(np.interp(s, line[0], line[1]))
 
 
-def _borehole_rows(store, provider, project, choice: Choice) -> list[tuple]:
+def _borehole_rows(store, provider, project, choice: Choice,
+                   notes: dict | None = None) -> list[tuple]:
     """(profile id, label, source layer name, ``BoreholeInterval``) of the ticked profiles'
     boreholes and soundings (a sounding: one interval per layer). A local profile shows
-    neither in 3D: its heights mean nothing there."""
+    neither in 3D: its heights mean nothing there. ``notes`` (when given) is told what the
+    rows came from besides the section data: "layers" (source layer id -> its name) and
+    "failed" (a profile could not be gathered)."""
     from ..core.context import is_column
+    notes = {} if notes is None else notes
+    notes.update(layers={}, failed=False)
     rows, seen = [], set()
     for profile in store.profiles():
         if profile.id not in choice.boreholes or _is_local(provider, profile.id):
@@ -1882,6 +1909,7 @@ def _borehole_rows(store, provider, project, choice: Choice) -> list[tuple]:
             items = provider.drawn_context(profile.id, ties=False)
         except Exception as exc:
             _log(f"3D view: boreholes of '{profile.name}' could not be gathered: {exc}")
+            notes["failed"] = True
             continue
         line, colours = None, None
         for point in [] if items is None else items.points:
@@ -1897,6 +1925,8 @@ def _borehole_rows(store, provider, project, choice: Choice) -> list[tuple]:
                 surface = _surface_at(line, point.s)
             source = project.mapLayer(point.layer_id) if point.layer_id else None
             name = source.name() if source is not None else ""
+            if point.layer_id:
+                notes["layers"][point.layer_id] = name
             if point.kind == "sounding":
                 colours = _sounding_colours(provider, profile.id, items) if colours is None \
                     else colours
@@ -1999,12 +2029,31 @@ def _sync_boreholes(store, provider, project, choice: Choice, create: bool, may_
     if layer is None:
         _sync_borehole_names(store, project, [], may_create)
         return None
-    rows = _borehole_rows(store, provider, project, choice)
-    _sync_borehole_names(store, project, _collars(rows), may_create)
     radius = (choice.borehole_width or auto_borehole_width(store)) / 2
-    signature = [(pid, label, lid, iv) for pid, label, lid, iv in rows] + [radius]
     built = _fresh(layer)
-    built["hidden"] = _hidden(store, choice)
+    hidden = _hidden(store, choice)
+    key = _rows_key(store, provider, choice, radius, hidden)
+    if key is not None and built.get("rows_key") == key and "rows" in built \
+            and all(_layer_name(project, lid) == name
+                    for lid, name in built.get("row_layers", {}).items()):
+        # nothing the columns are made of has changed since they were built: the section
+        # data told no change, the same boreholes are ticked and hidden, the same size
+        _sync_borehole_names(store, project, built["collars"], may_create)
+        built["hidden"] = hidden
+        return layer
+    notes: dict = {}
+    rows = _borehole_rows(store, provider, project, choice, notes)
+    collars = _collars(rows)
+    _sync_borehole_names(store, project, collars, may_create)
+    signature = [(pid, label, lid, iv) for pid, label, lid, iv in rows] + [radius]
+    built["hidden"] = hidden
+    # remembered only when every profile could be gathered (a passing error is tried again)
+    # and no change was told meanwhile
+    after = _rows_key(store, provider, choice, radius, hidden)
+    same = key is not None and after is not None and \
+        all(a[2] == b[2] for a, b in zip(key[0], after[0]))
+    built["rows_key"] = after if same and not notes["failed"] else None
+    built["row_layers"], built["collars"] = notes["layers"], collars
     if built.get("rows") == signature:
         return layer
     features = []
@@ -2018,6 +2067,22 @@ def _sync_boreholes(store, provider, project, choice: Choice, create: bool, may_
     _edit(layer, [], features)
     built["rows"] = signature
     return layer
+
+
+def _rows_key(store, provider, choice: Choice, radius: float, hidden: tuple):
+    """What the borehole columns depend on besides the section data: the provider's change
+    count and whether each ticked profile's context is still the one gathered
+    (``answers_key``: a context dropped and gathered anew counts as changed); None when the
+    provider cannot say."""
+    states = tuple(_answers_key(provider, pid) for pid in sorted(choice.boreholes))
+    if any(state is None for state in states):
+        return None
+    return (states, tuple(p.id for p in store.profiles()), radius, hidden)
+
+
+def _layer_name(project, layer_id: str) -> str:
+    layer = project.mapLayer(layer_id)
+    return layer.name() if layer is not None else ""
 
 
 def _hidden(store, choice: Choice) -> tuple:

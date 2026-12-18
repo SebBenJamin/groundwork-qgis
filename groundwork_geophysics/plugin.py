@@ -99,6 +99,7 @@ class WorkbenchPlugin:
         self._view3d_timer = None
         self._view3d_boreholes = False          # the next refill also gathers boreholes
         self._view3d_stale = False              # a refill waits for a 3D view to open
+        self._strips_arriving = False           # only web strips arrived: no 3D refill
         self.view3d_action = None
         self.package_action = None
         self.export_action = None
@@ -346,6 +347,7 @@ class WorkbenchPlugin:
                                             exclude=lambda: own_layer_ids(store, project),
                                             cache_dir=cache_folder(store))
             self.gatherer.background = True             # a web strip never freezes QGIS
+            self.gatherer.on_strips = self._strips_arrived
             self.provider.refresh_web_layers = self.gatherer.refresh_web_layers
             self.provider.has_web_layers = self.gatherer.uses_web_layers
             self.provider.finish_context_fetches = self.gatherer.finish_fetches
@@ -474,6 +476,8 @@ class WorkbenchPlugin:
     def _schedule_3d(self, boreholes: bool = False) -> None:
         """A section style changed (or, with ``boreholes``, the data or context): refill
         the 3D layers once things settle."""
+        if self._strips_arriving:               # drawn in the section only
+            return
         self._view3d_boreholes = self._view3d_boreholes or boreholes
         if self._view3d_timer is None:
             self._view3d_timer = QTimer()
@@ -482,11 +486,30 @@ class WorkbenchPlugin:
                 lambda: self._sync_3d(boreholes=self._view3d_boreholes))
         self._view3d_timer.start(300)
 
+    def _strips_arrived(self) -> None:
+        """Strips from web layers arrived: the section draws them; nothing in 3D shows them,
+        so the 3D layers are not refilled."""
+        if self.provider is None:
+            return
+        self._strips_arriving = True
+        try:
+            self.provider.notify_strips()
+        finally:
+            self._strips_arriving = False
+
     def _interp_changed_3d(self) -> None:
         """The interpretation was edited: the 3D view's section pictures draw it, so they
         are refilled when a 3D map view is open; otherwise they are only noted as out of date
         (as ``_fill_3d`` does), since an edit takes no model or profile out of the 3D
-        layers."""
+        layers. Nothing is done when no section picture paints the interpretation: then
+        nothing in 3D shows it."""
+        try:
+            painted = view3d_layers.paints_interpretation(
+                self.provider.store, view3d_layers.read_choice(QgsProject.instance()))
+        except Exception:                       # cannot tell: refilled as before
+            painted = True
+        if not painted:
+            return
         if view3d_view.views_open(self.iface):
             self._schedule_3d()
         else:

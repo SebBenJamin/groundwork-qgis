@@ -1795,3 +1795,61 @@ def test_a_local_profiles_soundings_stay_out_of_3d_as_its_boreholes(setup, monke
     _choose(prj, boreholes=[p.id])
     monkeypatch.setattr(provider, "is_local", lambda pid: True)
     assert _borehole_rows(st, provider, prj, read_choice(prj)) == []
+
+
+def test_a_refill_with_nothing_changed_does_not_gather_the_boreholes_again(setup, monkeypatch):
+    """OK again (a model ticked, the same boreholes) keeps the columns as they are without
+    gathering them; a change told by the section data, a hidden borehole, a renamed source
+    layer or another width gathers them again, as the first time."""
+    from qgis.core import QgsVectorLayer
+
+    from groundwork_geophysics.ui import view3d_layers
+    st, p, provider, prj = setup
+    source = QgsVectorLayer("Point?crs=EPSG:25832", "Drillings", "memory")
+    prj.addMapLayer(source)
+    provider.context_source = lambda profile: ContextItems(
+        points=[replace(_borehole(), layer_id=source.id())])
+    provider.notify_changed()
+    _choose(prj, ["d"], [p.id])
+    gathered = []
+    real = view3d_layers._borehole_rows
+    monkeypatch.setattr(view3d_layers, "_borehole_rows",
+                        lambda *a, **k: gathered.append(1) or real(*a, **k))
+
+    def columns(**kw):
+        lyr = view3d_layers.sync(st, provider, prj, create=True, **kw)["boreholes"]
+        return lyr, sorted((f["borehole"], f["layer"], f["text"], f.geometry().asWkt(3))
+                           for f in lyr.getFeatures())
+    lyr, first = columns()
+    assert len(gathered) == 1 and len(first) == 2
+    assert columns() == (lyr, first) and len(gathered) == 1
+    provider.notify_redraw()                            # e.g. a style: asked again
+    assert columns() == (lyr, first) and len(gathered) == 2
+    source.setName("Logs")
+    assert columns()[1] == [(b, "Logs", t, g) for b, _l, t, g in first]
+    assert len(gathered) == 3
+    provider.set_boreholes_hidden(p.id, [(source.id(), "B1")], True)
+    assert columns()[1] == [] and len(gathered) == 4
+    provider.set_boreholes_hidden(p.id, [(source.id(), "B1")], False)
+    _choose(prj, ["d"], [p.id], borehole_width=3.0)
+    assert len(columns()[1]) == 2 and len(gathered) == 5
+    provider.context_source = lambda profile: ContextItems(points=[])   # no notice told
+    assert columns()[1] == [] and len(gathered) == 6
+
+
+def test_one_refill_takes_each_pictures_interpretation_once(setup, monkeypatch):
+    """Preparing and filling a section picture that paints the interpretation snapshot the
+    profile once in one refill."""
+    from groundwork_geophysics.ui import view3d_layers
+    from groundwork_geophysics.ui.view3d_prepare import pending_3d, run_job3d
+    st, p, provider, prj = setup
+    _choose(prj, ["d"], looks={"d": "picture"}, interpretation=True)
+    snaps = []
+    real = type(provider).snapshot
+    monkeypatch.setattr(type(provider), "snapshot",
+                        lambda self, pid, *a, **k: snaps.append(pid) or real(self, pid, *a, **k))
+    with view3d_layers.one_refill():
+        for job in pending_3d(st, provider, prj):
+            run_job3d(job)
+        out = view3d_layers.sync(st, provider, prj, create=True)
+    assert p.id in out["pictures"] and snaps == [p.id]

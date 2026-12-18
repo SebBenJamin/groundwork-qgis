@@ -259,6 +259,10 @@ class ContextGatherer:
         self._exclude = exclude
         self._crs_authid = crs_authid
         self._on_change = on_change
+        #: told instead of ``on_change`` when only strips from web layers arrived (None:
+        #: ``on_change``); a change of the layers meanwhile tells ``on_change``
+        self.on_strips: Callable[[], None] | None = None
+        self._strips_only = False
         self._logged: set[tuple[str, str]] = set()
         #: ids of the layers the last gather skipped (warned in the message log)
         self.skipped: set[str] = set()
@@ -532,10 +536,20 @@ class ContextGatherer:
             self._kick()
 
     def _kick(self, *_args) -> None:
+        self._strips_only = False
+        self._timer.start()
+
+    def _kick_strips(self) -> None:
+        if not self._timer.isActive():
+            self._strips_only = True
         self._timer.start()
 
     def _fire(self) -> None:
+        strips_only, self._strips_only = self._strips_only, False
         try:
+            if strips_only and self.on_strips is not None:
+                self.on_strips()
+                return
             self._on_change()
         except Exception as exc:                        # a callback must not break the timer
             self._warn("on_change", f"refresh failed: {type(exc).__name__}: {exc}")
@@ -1003,7 +1017,7 @@ class ContextGatherer:
         self._fetching.pop(path, None)
         self._fetched_strips[path] = task.segments
         _save_strip(path, task.segments)
-        self._kick()
+        self._kick_strips()
 
     def _fetch_failed(self, path: Path, task) -> None:
         self._fetching.pop(path, None)

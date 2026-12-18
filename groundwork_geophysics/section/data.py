@@ -1223,6 +1223,7 @@ class SectionDataProvider:
 
     @context_source.setter
     def context_source(self, source: Callable[[Profile], ContextItems] | None) -> None:
+        self._epoch += 1                        # a change: what was answered may differ
         self._gathered.source = source
         self._gathered.clear()
         self._gathered.errors.clear()
@@ -1269,6 +1270,12 @@ class SectionDataProvider:
             callback()
         for callback in list(self.on_data_change):
             callback()
+
+    def notify_strips(self) -> None:
+        """Strips from web layers arrived: they are part of the gathered context, which is
+        dropped and drawn again (``notify_redraw``); nothing else depends on them."""
+        self._gathered.clear()
+        self.notify_redraw()
 
     def notify_interp(self) -> None:
         """Only the interpretation changed (pieces or their features): the next snapshot
