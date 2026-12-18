@@ -218,3 +218,22 @@ def test_a_conductivity_only_csv_twin_is_recognised(tmp_path):
     f = read_soundings(path)
     assert f.notes == ["Conductivity (mS/m) was converted to resistivity."]
     assert np.allclose(f.soundings[0].values, model(0, 4)[1], rtol=1e-4)
+
+
+@pytest.mark.parametrize("dummy", ["", "/DUMMY\n/9999\n"])
+def test_a_record_or_line_number_of_9999_is_kept(tmp_path, dummy):
+    # 9999 is the reader's dummy value for measured values, never for an identifier: a
+    # record or line numbered 9999 keeps its number (the name is not the row number)
+    p = tmp_path / "model.inv"
+    p.write_text(f"/NUMBER OF LAYERS\n/2\n{dummy}"
+                 "/RECORD  LINE_NO  UTMX  UTMY  RHO_I_1  RHO_I_2  DEP_TOP_1  DEP_TOP_2\n"
+                 "  5  9999  100.0  200.0  10.0  20.0  0.0  5.0\n"
+                 "  9999  7  110.0  200.0  10.0  30.0  0.0  5.0\n", encoding="utf-8")
+    f = read_soundings(p)
+    assert [s.name for s in f.soundings] == ["9999/5", "7/9999"]
+    assert [s.line for s in f.soundings] == ["9999", "7"]
+
+
+def test_the_file_dialog_offers_inv_files():
+    from groundwork_geophysics.ui.soundings_tab import FILE_FILTER
+    assert "*.inv" in FILE_FILTER.split(";;")[0]

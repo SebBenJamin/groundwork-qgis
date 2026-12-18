@@ -34,7 +34,8 @@ DEPTH_OFF_TIP = "Choose “A depth” to type one"
 DISTANCE_LABEL = "Search distance for these soundings"
 DISTANCE_TIP = ("Used for these soundings instead of the search distance below, which applies "
                 "to points and boreholes.")
-FILE_FILTER = ("Sounding results (*.xyz *.XYZ *.res *.RES *.mdl *.MDL *.csv *.txt *.dat);;"
+FILE_FILTER = ("Sounding results (*.xyz *.XYZ *.inv *.INV *.res *.RES *.mdl *.MDL *.csv *.txt "
+               "*.dat);;"
                "All files (*)")
 IMPORTING = "Importing the soundings."
 #: the Cancel button's tooltip once the soundings are written (the import then finishes)
