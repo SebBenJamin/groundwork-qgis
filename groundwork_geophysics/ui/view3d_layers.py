@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import time
 import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -1131,13 +1132,152 @@ def _drop_cloud(project, layer) -> None:
     project.removeMapLayer(layer.id())
 
 
-def _sync_clouds(store, provider, project, chosen, may_create, retry, topo_of) -> dict:
-    """A point cloud for each of ``chosen`` (shown models standing as a cloud)."""
+# -- looks not shown: their files stay for a switch back -------------------------------------
+def _layer_signature(section_layer, profile, topo) -> str:
+    """What a section picture shows of one of its layers (for a model: its cloud's
+    signature, ``_cloud_signature``)."""
+    if section_layer.mesh is not None:
+        return _cloud_signature(section_layer, profile, topo)
+    return _trace_signature(section_layer, profile, topo)
+
+
+def _name_signature(path: Path, owner: str) -> str:
+    """The signature in the name of a file ``<owner>-<signature>.las`` or ``.json``."""
+    stem = path.name.rsplit(".", 1)[0]
+    return stem[len(owner) + 1:] if stem.startswith(f"{owner}-") else ""
+
+
+class _Looks:
+    """The record of the clouds and pictures in the 3D folder (``cache_files.KEPT_LOOKS``),
+    for one fill: what each file shown is made of (its parts: dataset id -> the signature of
+    what it shows of that model), and which files of a look the user switched away from are
+    kept, so that switching back takes them up instead of making them again. A kept file
+    stays while every model it shows is still in the project and, where the fill has read
+    it (``gathered``), shows the same as when it was made; then a switch back finds it under
+    the name the fill works out (the name is the signature). Otherwise it is deleted as
+    before; deleting one by hand only means it is made again."""
+
+    def __init__(self, store, gathered=(), topo_of=None):
+        from ..section.cache_files import read_looks
+        self.folder = cloud_folder(store)
+        self.files = read_looks(self.folder)
+        self._before = json.dumps(self.files, sort_keys=True)
+        self.by_id = {d.id: (profile, la) for profile, d, la in gathered}
+        self.topo_of = topo_of
+
+    def judge(self, record: dict) -> bool | None:
+        """True: every model of ``record`` is read in this fill and shows the same as when
+        its file was made; False: one shows otherwise now; None: not every one can be told
+        (not ticked, or not readable now)."""
+        parts = record.get("parts") or {}
+        if not parts:
+            return False
+        told = True
+        for did, signature in parts.items():
+            hit = self.by_id.get(did)
+            if hit is None or not _pictured(hit[1]) or self.topo_of is None:
+                told = False
+                continue
+            profile, la = hit
+            if record.get("look") == "picture" and profile.id != record.get("owner"):
+                return False
+            if record.get("look") == "cloud" and la.mesh is None:
+                told = False
+                continue
+            if _layer_signature(la, profile, self.topo_of(profile.id)) != signature:
+                return False
+        return True if told else None
+
+    def shown(self, path: Path, look: str, owner: str, parts: dict) -> None:
+        """``path`` is shown as ``owner``'s ``look``: a file of the same look kept for the
+        same model or profile no longer fits it and goes."""
+        entry = {"look": look, "owner": owner, "parts": dict(parts), "kept": 0}
+        if self.files.get(path.name) == entry:
+            return
+        self.files[path.name] = entry
+        for name, other in list(self.files.items()):
+            if name != path.name and other.get("kept") and other.get("look") == look \
+                    and other.get("owner") == owner:
+                self._delete(name)
+
+    def keep(self, path: Path | None, look: str, owner: str) -> bool:
+        """Keep ``path``, shown as ``owner``'s ``look`` until now, for a switch back; False
+        (let it go as before) when it is not the plugin's file, is not all there, or cannot
+        be told to fit its model now."""
+        from ..section.cache_files import same_path
+        if path is None or same_path(path.parent) != same_path(self.folder) \
+                or not _OWN_NAME.match(path.name) \
+                or not all(f.exists() for f in _companions(path) if f.suffix != ".laz"):
+            return False
+        record = self.files.get(path.name)
+        if record is None and look == "cloud":        # shown before the record was kept
+            record = {"look": look, "owner": owner,
+                      "parts": {owner: _name_signature(path, owner)}, "kept": 0}
+        if record is None or record.get("look") != look or record.get("owner") != owner \
+                or self.judge(record) is not True:
+            return False
+        record = dict(record, kept=time.time())
+        self.shown(path, look, owner, record["parts"])  # an older one kept for it goes
+        self.files[path.name] = record
+        _stale.difference_update(_companions(path))
+        return True
+
+    def kept_paths(self) -> set:
+        return {self.folder / name for name, r in self.files.items() if r.get("kept")}
+
+    def check(self, store, in_use: set) -> None:
+        """After a fill: forget the files neither shown nor kept, and delete the kept ones
+        that no longer fit: their model or profile is gone, or shows otherwise now."""
+        from ..section.cache_files import kept_look, same_path
+        shown = {same_path(p) for p in in_use}
+        ids = None
+        for name, record in list(self.files.items()):
+            path = self.folder / name
+            if not path.exists():
+                if record.get("kept"):
+                    self._delete(name)              # what is left of it goes too
+                else:
+                    self.files.pop(name, None)
+                continue
+            if same_path(path) in shown:
+                if record.get("kept"):              # taken up again
+                    self.files[name] = dict(record, kept=0)
+                continue
+            if not record.get("kept"):
+                self.files.pop(name, None)          # let go of, as before
+                continue
+            if ids is None:
+                ids = ({d.id for d in store.datasets()}, {p.id for p in store.profiles()})
+            if not kept_look(record, *ids) or self.judge(record) is False:
+                self._delete(name)
+
+    def _delete(self, name: str) -> None:
+        self.files.pop(name, None)
+        for path in _companions(self.folder / name):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:                         # held open: deleted by a later fill
+                _stale.add(path)
+
+    def save(self) -> None:
+        from ..section.cache_files import write_looks
+        if json.dumps(self.files, sort_keys=True) != self._before:
+            write_looks(self.folder, self.files)
+            self._before = json.dumps(self.files, sort_keys=True)
+
+
+def _sync_clouds(store, provider, project, chosen, may_create, retry, topo_of,
+                 looks: _Looks | None = None) -> dict:
+    """A point cloud for each of ``chosen`` (shown models standing as a cloud). The file of
+    one no longer wanted is kept by ``looks`` when it still fits its model."""
     wanted = {d.id: (p, d, la) for p, d, la in chosen}
     existing = clouds_3d(project)
     for did, layer in existing.items():
         if did not in wanted:
-            _drop_cloud(project, layer)
+            if looks is not None and looks.keep(Path(layer.source()), "cloud", did):
+                project.removeMapLayer(layer.id())
+            else:
+                _drop_cloud(project, layer)
     out = {}
     for did, (profile, d, section_layer) in wanted.items():
         layer = existing.get(did)
@@ -1153,6 +1293,8 @@ def _sync_clouds(store, provider, project, chosen, may_create, retry, topo_of) -
             if layer is not None and layer.isValid() and Path(layer.source()) == path \
                     and path.exists():
                 out[did] = layer
+                if looks is not None:
+                    looks.shown(path, "cloud", did, {did: _name_signature(path, did)})
                 continue
             # the same signature always gives the same file: one already there is reused
             count = 1 if path.exists() else _write_cloud(path, store.crs_authid, profile,
@@ -1175,6 +1317,8 @@ def _sync_clouds(store, provider, project, chosen, may_create, retry, topo_of) -
             layer.setDataSource(str(path), layer.name(), "pdal")    # the user's style stays
             layer.trigger3DUpdate()     # a new source alone leaves the 3D view's old content
         out[did] = layer
+        if looks is not None:
+            looks.shown(path, "cloud", did, {did: _name_signature(path, did)})
     _drop_empty_group(project, SMOOTH_GROUP)
     return out
 
@@ -1237,18 +1381,19 @@ def _interp_signature(interpretation) -> str:
 
 
 def _picture_signature(layers, profile, topo, interpretation=None, gap: float = 0.0,
-                       place=None, level: int = 0) -> str:
+                       place=None, level: int = 0, signatures=None) -> str:
     """A short stable fingerprint of what a profile's picture shows: everything the section
     draws of its models (in their order) and, when painted in, the interpretation; where it
     hangs when that is not the profile's line (``place``, a ``PlaceLine``); and its
     ``level`` (``picture.budget_level``) when that makes it coarser: a picture the level
-    leaves as it is keeps its file, at level 0 the one it always had."""
+    leaves as it is keeps its file, at level 0 the one it always had. ``signatures``: the
+    layers' ``_layer_signature`` when worked out already."""
     from ..section import picture
     h = hashlib.sha1(usedforsecurity=False)
-    for section_layer in layers:
+    for i, section_layer in enumerate(layers):
         style = section_layer.style
-        h.update((_cloud_signature(section_layer, profile, topo) if section_layer.mesh is not None
-                  else _trace_signature(section_layer, profile, topo)).encode())
+        h.update((signatures[i] if signatures is not None
+                  else _layer_signature(section_layer, profile, topo)).encode())
         h.update(repr((section_layer.dataset.id, style.mode, style.contour_step,
                        tuple(style.contour_major), tuple(style.contour_minor),
                        style.opacity) + _contour_look(style)).encode())
@@ -1448,14 +1593,24 @@ def picture_plan(store, provider, profile, layers, topo, interpretation: bool, g
     line: ``picture_place``). The same plan gives the same file, so a picture painted
     beforehand (``view3d_prepare``) is picked up by the fill. ``level``: ``picture_level``
     of all the pictures shown."""
+    return _picture_plan(store, provider, profile, layers, topo, interpretation, gap,
+                         level)[:5]
+
+
+def _picture_plan(store, provider, profile, layers, topo, interpretation: bool, gap,
+                  level: int = 0):
+    """``picture_plan`` and the picture's parts: dataset id -> ``_layer_signature``."""
     from ..core.view3d import curtain_gap
     layers = _section_order(provider, profile.id, layers)
     interp = _interpretation(provider, profile.id) if interpretation else None
     gap = gap or curtain_gap(profile.chainage.length)
     place = picture_place(provider, profile, layers)
-    signature = _picture_signature(layers, profile, topo, interp, gap, place, level)
+    signatures = [_layer_signature(la, profile, topo) for la in layers]
+    signature = _picture_signature(layers, profile, topo, interp, gap, place, level,
+                                   signatures)
     path = cloud_folder(store) / f"{profile.id}-{signature}.json"
-    return layers, interp, gap, path, place
+    parts = {la.dataset.id: s for la, s in zip(layers, signatures)}
+    return layers, interp, gap, path, place, parts
 
 
 def picture_level(count: int) -> int:
@@ -1479,11 +1634,12 @@ def pictured_by_profile(provider, gathered, choice) -> dict:
 
 
 def _sync_pictures(store, provider, project, chosen, interpretation: bool, may_create, retry,
-                   topo_of, gaps: dict, planned: set) -> dict:
+                   topo_of, gaps: dict, planned: set, looks: _Looks | None = None) -> dict:
     """One section picture per profile of the ``chosen`` models (shown ones), all of them in
     it as the section stacks them; with ``interpretation``, the profile's interpretation
     painted over them; ``gaps[profile id]`` back from the plane. By profile id. ``planned``
-    is filled with the file of every picture wanted, also of one that is not shown."""
+    is filled with the file of every picture wanted, also of one that is not shown. The
+    picture of a profile no longer pictured is kept by ``looks`` when it still fits."""
     wanted: dict = {}
     for profile, _d, section_layer in chosen:
         if _pictured(section_layer):
@@ -1491,7 +1647,10 @@ def _sync_pictures(store, provider, project, chosen, interpretation: bool, may_c
     existing = pictures_3d(project)
     for layer in _picture_layers(project):
         pid = layer.customProperty(_PROFILE)
-        if pid not in wanted or existing.get(pid) is not layer:
+        if pid not in wanted and existing.get(pid) is layer and looks is not None \
+                and looks.keep(_picture_file(layer), "picture", pid):
+            project.removeMapLayer(layer.id())
+        elif pid not in wanted or existing.get(pid) is not layer:
             _drop_picture(project, layer)           # also one saved per model, before 0.14
     level = picture_level(len(wanted))          # many pictures: each coarser, not more memory
     out = {}
@@ -1507,13 +1666,15 @@ def _sync_pictures(store, provider, project, chosen, interpretation: bool, may_c
         topo = topo_of(pid)
         failed = False
         try:
-            layers, interp, gap, path, place = picture_plan(
+            layers, interp, gap, path, place, parts = _picture_plan(
                 store, provider, profile, layers, topo, interpretation, gaps.get(pid), level)
             planned.add(path)
             ready = path.exists() and path.with_suffix(".glb").exists()
             if layer is not None and layer.isValid() and _picture_file(layer) == path \
                     and ready:
                 out[pid] = layer
+                if looks is not None:
+                    looks.shown(path, "picture", pid, parts)
                 continue
             # the same signature always gives the same files: ones already there are reused
             painted = ready or _busy(lambda: _write_picture(
@@ -1539,6 +1700,8 @@ def _sync_pictures(store, provider, project, chosen, interpretation: bool, may_c
             layer.setDataSource(_picture_source(path), layer.name(), "cesiumtiles")
             layer.trigger3DUpdate()     # a new source alone leaves the 3D view's old content
         out[pid] = layer
+        if looks is not None:
+            looks.shown(path, "picture", pid, parts)
     _drop_empty_group(project, PICTURES_GROUP)
     return out
 
@@ -2358,6 +2521,10 @@ def prune(store, project: QgsProject) -> None:
         _drop_empty_group(project, group)
     in_use = {Path(la.source()) for la in clouds_3d(project).values()}
     in_use |= {f for f in map(_picture_file, pictures_3d(project).values()) if f is not None}
+    looks = _Looks(store)                       # nothing read: only what is gone is told
+    with store.reading():
+        looks.check(store, in_use)
+    looks.save()
     _delete_stale(set().union(*(_companions(f) for f in in_use)) if in_use else set())
 
 
@@ -2424,6 +2591,7 @@ def _sync(store, provider, project: QgsProject, create: bool, boreholes: bool) -
         return topos[profile_id]
 
     out = {}
+    looks = _Looks(store, gathered, topo_of)
     look = {d.id: choice.look_for(d) for _p, d, _la in gathered}
     cells = [(p, d, la) for p, d, la in gathered
              if look[d.id] == "section" and (not _shown(la) or _as_cells(la))]
@@ -2439,7 +2607,7 @@ def _sync(store, provider, project: QgsProject, create: bool, boreholes: bool) -
     if models is not None:
         out["models"] = models
     clouds = _sync_clouds(store, provider, project, smooth, may_create, needs.discard,
-                          topo_of)
+                          topo_of, looks)
     if clouds:
         out["clouds"] = clouds
     contours = _sync_contours(store, project, lines, may_create, topo_of)
@@ -2447,7 +2615,8 @@ def _sync(store, provider, project: QgsProject, create: bool, boreholes: bool) -
         out["contours"] = contours
     planned: set = set()
     pictures = _sync_pictures(store, provider, project, pictured, choice.interpretation,
-                              may_create, needs.discard, topo_of, picture_gaps, planned)
+                              may_create, needs.discard, topo_of, picture_gaps, planned,
+                              looks)
     if pictures:
         out["pictures"] = pictures
     ticked = {p.id for p, _d, _la in gathered} | set(choice.boreholes)
@@ -2460,8 +2629,10 @@ def _sync(store, provider, project: QgsProject, create: bool, boreholes: bool) -
         out["names"] = names
     in_use = {Path(la.source()) for la in clouds_3d(project).values()}
     in_use |= {f for f in map(_picture_file, pictures_3d(project).values()) if f is not None}
+    looks.check(store, in_use)
+    looks.save()
     _delete_stale(set().union(*(_companions(f) for f in in_use)) if in_use else set())
-    _sweep_pictures(cloud_folder(store), in_use | planned)
+    _sweep_pictures(cloud_folder(store), in_use | planned | looks.kept_paths())
     layer = layers_3d(project).get("boreholes")
     if not boreholes and layer is not None:
         # a redraw: of the boreholes, only hiding or showing one in a section can change,

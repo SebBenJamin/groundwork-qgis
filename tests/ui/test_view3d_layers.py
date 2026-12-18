@@ -648,7 +648,7 @@ def test_contours_come_from_the_cache_after_a_restart(setup, monkeypatch):
     assert calls == []
 
 
-def test_switching_back_to_cells_removes_the_cloud(setup):
+def test_switching_back_to_cells_removes_the_cloud_and_keeps_its_file(setup):
     from qgis.core import QgsPointCloudLayer
 
     from groundwork_geophysics.ui.view3d_layers import sync
@@ -658,11 +658,11 @@ def test_switching_back_to_cells_removes_the_cloud(setup):
     path = Path(sync(st, provider, prj, create=True)["clouds"]["d"].source())
     _mode(provider, p, "cells")
     out = sync(st, provider, prj)                 # a redraw, not the dialog
-    sync(st, provider, prj)                       # a file still held is removed next time
+    sync(st, provider, prj)
     assert not out.get("clouds")
     assert not [la for la in prj.mapLayers().values() if isinstance(la, QgsPointCloudLayer)]
     assert out["models"].featureCount() > 0      # the cells come back by themselves
-    assert not path.exists()
+    assert path.exists()                          # kept for a switch back
 
 
 def test_a_scale_change_rewrites_the_file_and_keeps_the_users_style(setup):
@@ -888,8 +888,9 @@ def test_pictures_are_one_tiled_scene_per_profile_and_nothing_else(setup):
     assert isinstance(picture, QgsTiledSceneLayer) and picture.isValid()
     assert picture.name() == "P1"
     assert {"models", "clouds", "contours"}.isdisjoint(out)
-    files = sorted(f.suffix for f in cloud_folder(st).iterdir())
-    assert files == [".glb", ".json"]
+    from groundwork_geophysics.section.cache_files import KEPT_LOOKS
+    files = sorted(f.suffix for f in cloud_folder(st).iterdir() if f.name != KEPT_LOOKS)
+    assert files == [".glb", ".json"]                   # (and the record of what they show)
     assert prj.layerTreeRoot().findLayer(picture.id()).parent().name() == PICTURES_GROUP
     assert "1 section picture" in shown_summary(out)
 
@@ -1011,7 +1012,7 @@ def test_the_picture_follows_the_interpretations_2d_style(setup):
     assert sync(st, provider, prj)["pictures"][p.id].source() != red
 
 
-def test_back_to_the_section_look_removes_the_pictures(setup):
+def test_back_to_the_section_look_removes_the_picture_layers(setup):
     from groundwork_geophysics.ui.view3d_layers import (PICTURES_GROUP, cloud_folder,
                                                         pictures_3d, sync)
     st, p, provider, prj = setup
@@ -1021,7 +1022,7 @@ def test_back_to_the_section_look_removes_the_pictures(setup):
     out = sync(st, provider, prj, create=True)
     sync(st, provider, prj)
     assert not pictures_3d(prj) and out["models"].featureCount() > 0
-    assert not list(cloud_folder(st).glob("*.json"))
+    assert [f.name for f in cloud_folder(st).glob(f"{p.id}-*.json")]   # kept for a switch back
     assert prj.layerTreeRoot().findGroup(PICTURES_GROUP) is None
 
 

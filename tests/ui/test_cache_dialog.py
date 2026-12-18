@@ -103,7 +103,7 @@ def test_files_in_use_are_deleted_only_after_delete_in_the_question(cached, monk
     dialog = _dialog(st)
     try:
         assert not dialog.delete_kinds(("reads", "pictures", "leftovers", "strips", "helpers",
-                                        "contours"))
+                                        "contours", "looks"))
         box = asked[0]
         assert box.defaultButton().text() == "Keep" and box.escapeButton().text() == "Keep"
         assert "Delete" in [b.text() for b in box.buttons()]

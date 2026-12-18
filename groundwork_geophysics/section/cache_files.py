@@ -12,8 +12,11 @@ Where they are, for ``<project>_groundwork.gpkg``:
 - ``<project>_groundwork_3d``: the 3D view's contour lines (``<id>-<10 hex>.contours.npz``,
   made again when needed) and the point clouds and section pictures the 3D layers show
   (``.las`` with QGIS's ``.copc.laz``, ``.json`` with its ``.glb``). Those a layer of the
-  project shows are part of the project and never offered; those no layer shows are left
-  over (the 3D fill deletes such pictures by itself, ``view3d_layers._sweep_pictures``).
+  project shows are part of the project and never offered. Those of a look the user switched
+  away from are kept for a switch back while they still fit their model (``KEPT_LOOKS``
+  records them, ``view3d_layers`` keeps it); made again when deleted. Any other that no
+  layer shows is left over (the 3D fill deletes such pictures by itself,
+  ``view3d_layers._sweep_pictures``).
 - ``<project>_groundwork_slices``: the time slices, layers of the project: never offered.
 
 Left over (nothing the current code reads): a read whose dataset is gone or whose key is
@@ -36,8 +39,9 @@ from pathlib import Path
 
 import numpy as np
 
-READS, PICTURES, HELPERS, STRIPS, CONTOURS, LEFTOVERS, VIEW3D, SLICES = (
-    "reads", "pictures", "helpers", "strips", "contours", "leftovers", "view3d", "slices")
+READS, PICTURES, HELPERS, STRIPS, CONTOURS, LOOKS, LEFTOVERS, VIEW3D, SLICES = (
+    "reads", "pictures", "helpers", "strips", "contours", "looks", "leftovers", "view3d",
+    "slices")
 
 
 @dataclass(frozen=True)
@@ -62,9 +66,12 @@ KINDS = (
          "when needed."),
     Kind(CONTOURS, "3D contour lines",
          "Worked out again from the models when the 3D view next shows them."),
+    Kind(LOOKS, "3D looks not shown",
+         "Point clouds and section pictures of a look shown before. Made again when that "
+         "look is next chosen in the 3D view."),
     Kind(LEFTOVERS, "Left over from earlier versions",
-         "Reads of changed or removed data, files of earlier plugin versions, 3D files no "
-         "layer shows and unfinished writes. Nothing uses them."),
+         "Reads of changed or removed data, files of earlier plugin versions, 3D files of "
+         "changed or removed models and unfinished writes. Nothing uses them."),
     Kind(VIEW3D, "3D view layers",
          "Point clouds and section pictures that layers of the project show. Kept.",
          deletable=False),
@@ -84,6 +91,63 @@ _STRIP = re.compile(r"strip-[0-9a-f]{12}\.json")
 _CONTOURS = re.compile(r"(.+)-[0-9a-f]{10}\.contours\.npz")
 #: a 3D point cloud (with QGIS's index) or section picture (with its glTF) the plugin wrote
 _CURTAIN = re.compile(r".+-[0-9a-f]{10}\.(las|copc\.laz|json|glb)")
+
+#: in the 3D folder: what each point cloud and section picture there was made of, and which
+#: are kept for a look not shown now. File name (``.las``, ``.json``) -> {"look": "cloud" or
+#: "picture", "owner": the cloud's dataset id or the picture's profile id, "parts": {dataset
+#: id: the signature of what it shows of that dataset}, "kept": when the look was left
+#: (seconds since the epoch; 0: shown, not kept)}
+KEPT_LOOKS = "kept_looks.dat"
+_LOOKS_FORMAT = 1
+
+
+def read_looks(folder) -> dict:
+    """The record ``KEPT_LOOKS`` in the 3D folder ``folder`` ({} when there is none or it
+    cannot be read; any thread)."""
+    try:
+        with open(Path(folder) / KEPT_LOOKS, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("format") != _LOOKS_FORMAT:
+        return {}
+    files = data.get("files")
+    if not isinstance(files, dict):
+        return {}
+    return {str(k): v for k, v in files.items() if isinstance(v, dict)
+            and v.get("look") in ("cloud", "picture") and isinstance(v.get("parts"), dict)}
+
+
+def write_looks(folder, files: dict) -> None:
+    """Write the record ``KEPT_LOOKS`` (main thread; never raises: without it a kept file
+    counts as left over, and a look is made again)."""
+    folder = Path(folder)
+    path = folder / KEPT_LOOKS
+    try:
+        if not files:
+            path.unlink(missing_ok=True)
+            return
+        folder.mkdir(parents=True, exist_ok=True)
+        part = path.with_name(path.name + ".part")
+        part.write_text(json.dumps({"format": _LOOKS_FORMAT, "files": files}, indent=0,
+                                   sort_keys=True), encoding="utf-8")
+        part.replace(path)
+    except OSError:
+        pass
+
+
+def kept_look(record: dict | None, dataset_ids, profile_ids) -> bool:
+    """Whether ``record`` (an entry of ``read_looks``) is a kept look whose model and profile
+    are still in the project (``profile_ids`` None: not known, taken as there)."""
+    if not record or not record.get("kept"):
+        return False
+    parts = record.get("parts") or {}
+    if not parts or any(did not in dataset_ids for did in parts):
+        return False
+    owner = record.get("owner")
+    if record.get("look") == "cloud":
+        return owner in dataset_ids
+    return profile_ids is None or owner in profile_ids
 
 
 @dataclass(frozen=True)
@@ -117,6 +181,8 @@ class Facts:
     layer_files: frozenset = frozenset()
     #: datasets of the profile open in the section: their files are never taken by the limit
     open_ids: frozenset = frozenset()
+    #: the project's profiles (None: not known)
+    profile_ids: frozenset | None = None
 
 
 @dataclass
@@ -190,17 +256,22 @@ def gather_facts(store, project=None, provider=None) -> Facts:
         for d in store.datasets():
             ids.add(d.id)
             datasets.append((d, profiles.get(d.profile_id)))
-    layer_files = set()
-    if project is not None:
-        for layer in project.mapLayers().values():
-            for path in _layer_paths(layer):
-                layer_files.add(same_path(path))
     open_ids = set()
     pid = getattr(provider, "active_profile_id", None)
     if pid:
         open_ids = {d.id for d, _p in datasets if d.profile_id == pid}
-    return Facts(folders, store, datasets, frozenset(ids), frozenset(layer_files),
-                 frozenset(open_ids))
+    return Facts(folders, store, datasets, frozenset(ids), layer_files(project),
+                 frozenset(open_ids), frozenset(profiles))
+
+
+def layer_files(project) -> frozenset:
+    """The local files the layers of ``project`` show (``same_path`` form; main thread)."""
+    out = set()
+    if project is not None:
+        for layer in project.mapLayers().values():
+            for path in _layer_paths(layer):
+                out.add(same_path(path))
+    return frozenset(out)
 
 
 def _layer_paths(layer) -> list:
@@ -281,9 +352,10 @@ def survey(facts: Facts, into: Survey | None = None, cancelled=None) -> Survey:
     now = time.time()
     ids = facts.dataset_ids
 
-    def add(entry, st, kind, dataset="", curtain=False):
+    def add(entry, st, kind, dataset="", curtain=False, used=0.0):
         out.entries.append(Entry(entry.path, kind, int(st.st_size),
-                                 max(float(st.st_mtime), float(st.st_atime)), dataset, curtain))
+                                 max(float(st.st_mtime), float(st.st_atime), used), dataset,
+                                 curtain))
 
     def part(entry, st) -> bool:
         if not entry.name.endswith(".part"):
@@ -322,6 +394,8 @@ def survey(facts: Facts, into: Survey | None = None, cancelled=None) -> Survey:
                 else LEFTOVERS)
         else:
             add(entry, st, LEFTOVERS)
+    looks = read_looks(facts.folders.view3d)
+    profile_ids = facts.profile_ids if facts.store is not None else None
     for entry, st in _files(facts.folders.view3d, out.notes):
         if cancelled is not None and cancelled():
             return out
@@ -332,8 +406,15 @@ def survey(facts: Facts, into: Survey | None = None, cancelled=None) -> Survey:
         if m:
             add(entry, st, CONTOURS if m.group(1) in ids else LEFTOVERS, m.group(1))
         elif _CURTAIN.fullmatch(name):
-            shown = any(same_path(p) in facts.layer_files for p in _companions(entry.path))
-            add(entry, st, VIEW3D if shown else LEFTOVERS, curtain=not shown)
+            pair = _companions(entry.path)
+            if any(same_path(p) in facts.layer_files for p in pair):
+                add(entry, st, VIEW3D)
+                continue
+            record = looks.get(os.path.basename(pair[-1]))     # the .las or .json
+            if kept_look(record, ids, profile_ids):
+                add(entry, st, LOOKS, curtain=True, used=float(record.get("kept") or 0))
+            else:
+                add(entry, st, LEFTOVERS, curtain=True)
         else:
             add(entry, st, VIEW3D)              # not the plugin's name: kept
     for entry, st in _files(facts.folders.slices, out.notes, recursive=True):
@@ -376,15 +457,19 @@ class Deleted:
     failed: int = 0
 
 
-def delete(entries, folders: Folders, cancelled=None) -> Deleted:
+def delete(entries, folders: Folders, cancelled=None, shown=None) -> Deleted:
     """Delete ``entries`` (deletable kinds only, plain files right inside the cache
     folders); one that is held open or is not such a file is left. Any thread, but 3D files
-    (``Entry.curtain``) only on the main thread."""
+    (``Entry.curtain``) only on the main thread, with ``shown`` (``layer_files`` now): a 3D
+    file a layer took up since it was counted stays."""
     out = Deleted()
     roots = folders.roots()
     for e in entries:
         if cancelled is not None and cancelled():
             break
+        if e.curtain and shown is not None and any(same_path(p) in shown
+                                                   for p in _companions(e.path)):
+            continue                            # shown again meanwhile: part of the project
         if e.kind not in DELETABLE or not inside(e.path, roots):
             out.failed += 1
             continue
@@ -403,14 +488,16 @@ def delete(entries, folders: Folders, cancelled=None) -> Deleted:
 def limit_plan(entries, limit: int | None, open_ids=frozenset()) -> list:
     """What to delete to bring the cache under ``limit`` bytes (None: no limit, nothing):
     left-overs first, then the files used longest ago; never a file of a dataset open in
-    the section (``open_ids``) and never a 3D file (a 3D fill may take one up meanwhile)."""
+    the section (``open_ids``) and of the 3D files only those of looks not shown
+    (``LOOKS``; deleted on the main thread, ``Entry.curtain``)."""
     if limit is None:
         return []
     cache = [e for e in entries if e.kind in DELETABLE]
     total = sum(e.size for e in cache)
     if total <= limit:
         return []
-    takeable = [e for e in cache if not e.curtain and not (e.dataset and e.dataset in open_ids)]
+    takeable = [e for e in cache if (not e.curtain or e.kind == LOOKS)
+                and not (e.dataset and e.dataset in open_ids)]
     takeable.sort(key=lambda e: (e.kind != LEFTOVERS, e.used))
     out = []
     for e in takeable:

@@ -44,9 +44,12 @@ more room than the data files themselves. **Groundwork → Cache…** shows how 
 - **Radargram pictures**: drawn again when a radargram is next shown.
 - **Web layer strips**, **Radar tracks and frequencies**, **3D contour lines**: made or
   fetched again when needed.
+- **3D looks not shown**: the point clouds and section pictures of a look you switched away
+  from in **Show in 3D…**, kept so that switching back is quick; made again when that look is
+  next chosen.
 - **Left over from earlier versions**: reads of data files that have changed or were
-  removed, files of earlier versions of Groundwork, 3D files no layer shows any more and
-  unfinished writes. Nothing uses them.
+  removed, files of earlier versions of Groundwork, 3D files of models that changed or were
+  removed and unfinished writes. Nothing uses them.
 - **3D view layers** and **Time slices** are listed for their size only. Layers of the
   project show them, so they are kept.
 

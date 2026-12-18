@@ -377,7 +377,7 @@ class CacheDialog(QDialog):
                 return False
         # 3D files here (a 3D fill on this thread may take one up), the rest in a thread
         curtains = [e for e in chosen if e.curtain]
-        first = cf.delete(curtains, self.folders)
+        first = cf.delete(curtains, self.folders, shown=cf.layer_files(self.project))
         rest = [e for e in chosen if not e.curtain]
         holder: dict = {"first": first}
         self._deleting = holder
@@ -447,28 +447,66 @@ def _join(words: list) -> str:
     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
-def apply_limit(store, project=None, provider=None, log=None) -> threading.Thread | None:
-    """Bring the project's cache under the limit set on this computer, in a thread of its
-    own (the facts are gathered here, on the main thread); None when no limit is set.
-    ``log(text)`` is told what was deleted (from that thread)."""
+class LimitRun:
+    """One bringing of the cache under its limit (``apply_limit``): counted and deleted in a
+    thread of its own; the 3D files of looks not shown that it takes are deleted on the main
+    thread by ``finish``, once the thread is done (a 3D fill may take one up meanwhile)."""
+
+    def __init__(self, facts, limit: int, project=None, log=None):
+        self.facts, self.limit, self.project, self.log = facts, limit, project, log
+        self.curtains: list = []
+        self.gone = cf.Deleted()
+        self.finished = False
+        self.thread = threading.Thread(target=self._work, name="Groundwork cache limit",
+                                       daemon=True)
+
+    def _work(self) -> None:
+        try:
+            survey = cf.survey(self.facts)
+            plan = cf.limit_plan(survey.entries, self.limit, self.facts.open_ids)
+            self.curtains = [e for e in plan if e.curtain]
+            self.gone = cf.delete([e for e in plan if not e.curtain], self.facts.folders)
+        except Exception as exc:                # noqa: BLE001 - never raised out of a thread
+            self._say(f"Cache: the limit could not be applied: {exc}")
+
+    def is_alive(self) -> bool:
+        return not self.finished
+
+    def finish(self) -> bool:
+        """Delete the 3D files taken (main thread) and say what went; False while the
+        thread still counts."""
+        if self.finished:
+            return True
+        if self.thread.is_alive():
+            return False
+        self.finished = True
+        gone = self.gone
+        if self.curtains:
+            try:
+                more = cf.delete(self.curtains, self.facts.folders,
+                                 shown=cf.layer_files(self.project))
+                gone = cf.Deleted(gone.files + more.files, gone.size + more.size,
+                                  gone.failed + more.failed)
+            except Exception as exc:            # noqa: BLE001 - said, never raised
+                self._say(f"Cache: the limit could not be applied: {exc}")
+        if gone.files:
+            self._say(f"Cache: {files_text(gone.files)} used longest ago deleted "
+                      f"({fmt_size(gone.size)}) to keep it under {fmt_size(self.limit)}.")
+        return True
+
+    def _say(self, text: str) -> None:
+        if self.log is not None:
+            self.log(text)
+
+
+def apply_limit(store, project=None, provider=None, log=None) -> LimitRun | None:
+    """Bring the project's cache under the limit set on this computer (the facts are
+    gathered here, on the main thread; counted and deleted in a thread of its own, the 3D
+    files taken by ``LimitRun.finish`` on the main thread); None when no limit is set.
+    ``log(text)`` is told what was deleted."""
     limit = cf.limit_bytes()
     if limit is None or store is None:
         return None
-    facts = cf.gather_facts(store, project, provider)
-
-    def work() -> None:
-        try:
-            survey = cf.survey(facts)
-            plan = cf.limit_plan(survey.entries, limit, facts.open_ids)
-            if plan:
-                gone = cf.delete(plan, facts.folders)
-                if log is not None and gone.files:
-                    log(f"Cache: {files_text(gone.files)} used longest ago deleted "
-                        f"({fmt_size(gone.size)}) to keep it under {fmt_size(limit)}.")
-        except Exception as exc:                # noqa: BLE001 - never raised out of a thread
-            if log is not None:
-                log(f"Cache: the limit could not be applied: {exc}")
-
-    worker = threading.Thread(target=work, name="Groundwork cache limit", daemon=True)
-    worker.start()
-    return worker
+    run = LimitRun(cf.gather_facts(store, project, provider), limit, project, log)
+    run.thread.start()
+    return run

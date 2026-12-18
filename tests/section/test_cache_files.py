@@ -273,3 +273,34 @@ def test_the_current_read_file_is_the_one_the_section_writes(qgis_app, store_wit
     d = st.datasets(p.id)[0]
     assert current_read_file(st, d, p) == provider._job(d, p).cache_file
     assert current_read_file(st, d, p).exists()
+
+
+def test_kept_looks_are_told_from_leftovers_by_the_record(project):
+    """A 3D file of a look switched away from (in the record, kept, its model and profile
+    still there) is a kind of its own; one whose model is gone, or that is not kept, is left
+    over."""
+    from groundwork_geophysics.section import cache_files as cf
+
+    st, p, folders, facts, made = project
+    d3 = folders.view3d
+    kept = _write(d3 / "d1-aaaaaaaaaa.las", 300)
+    index = _write(d3 / "d1-aaaaaaaaaa.copc.laz", 30)
+    picture = _write(d3 / f"{p.id}-bbbbbbbbbb.json", 40)
+    glb = _write(d3 / f"{p.id}-bbbbbbbbbb.glb", 400)
+    gone = _write(d3 / "gone-cccccccccc.las", 50)
+    cf.write_looks(d3, {
+        kept.name: {"look": "cloud", "owner": "d1", "parts": {"d1": "aaaaaaaaaa"},
+                    "kept": 5.0},
+        picture.name: {"look": "picture", "owner": p.id, "parts": {"d1": "x"}, "kept": 6.0},
+        gone.name: {"look": "cloud", "owner": "gone", "parts": {"gone": "c"}, "kept": 7.0},
+        made["loose_cloud"].name: {"look": "cloud", "owner": "x", "parts": {"x": "0123456789"},
+                                   "kept": 0}})
+    kinds = _by_path(cf.survey(facts))
+    for f in (kept, index, picture, glb):
+        assert kinds[f.name] == cf.LOOKS, f.name
+    assert kinds[gone.name] == kinds[made["loose_cloud"].name] == cf.LEFTOVERS
+    assert kinds[cf.KEPT_LOOKS] == cf.VIEW3D                    # the record itself: kept
+    looks = [e for e in cf.survey(facts).entries if e.kind == cf.LOOKS]
+    assert all(e.curtain for e in looks)
+    assert {e.used >= 5.0 for e in looks} == {True}
+    assert cf.read_looks(d3)[kept.name]["kept"] == 5.0
