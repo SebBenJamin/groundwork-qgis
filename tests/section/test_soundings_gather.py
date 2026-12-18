@@ -305,9 +305,7 @@ def test_numeric_ids_and_a_few_of_many_ids(project, line_profile):
         g.close()
     assert [p.label for p in pts] == [str(i) for i in range(7)]
     assert [p.values[0] for p in pts] == [10.0 + i for i in range(7)]
-    from qgis.core import QgsFeatureRequest
-    assert len(requests) == 1                              # one request, filtered on the ids
-    assert requests[0][0].filterType() == QgsFeatureRequest.FilterType.Expression
+    assert len(requests) == 1                     # one request: the table read once, whole
 
 
 def test_look_and_hidden_columns(store_with_model):
@@ -551,3 +549,40 @@ def test_the_light_path_also_finds_the_soundings_with_an_elevation(gatherer_with
     assert asked == []
     g2, _p, _t = gatherer_with(distance=45.0, elevation_field="")
     assert g2.sounding_keys([line_profile], elevated=True) == {"p1": []}
+
+
+def test_the_layer_table_is_read_once_for_many_profiles_and_follows_changes(gatherer_with):
+    """A survey's layer table is read once and looked up per profile (it was scanned again
+    for every profile); a change to it, in QGIS or written by the plugin, is read again."""
+    from qgis.core import QgsFeature
+
+    from groundwork_geophysics.core.model import Profile
+    g, _points, table = gatherer_with()
+    requests = []
+    real = table.getFeatures
+    table.getFeatures = lambda *a: requests.append(a) or real(*a)
+    lines = [Profile(f"p{i}", f"P{i}", np.array([[0.0, 0.0], [100.0 + i, 0.0]]), AUTH)
+             for i in range(4)]
+    for line in lines:
+        assert [p.label for p in _soundings(g.items_for(line))] == ["S1", "S2"]
+    assert len(requests) == 1
+    # a row written behind QGIS's back, then the layer reloaded (what an import does)
+    row = QgsFeature(table.fields())
+    row.setAttributes(["a", 8.0, None, 70.0])
+    assert table.dataProvider().addFeatures([row])[0]
+    table.dataProvider().reloadData()
+    [s1, _s2] = _soundings(g.items_for(Profile("p9", "P9", np.array([[0.0, 0.0], [99.0, 0.0]]),
+                                               AUTH)))
+    assert list(s1.tops) == [0, 2, 5, 8] and list(s1.values) == [20, 30, 40, 70]
+    assert len(requests) == 2
+    # an edit in QGIS, then undone: the table's rows follow both
+    table.startEditing()
+    try:
+        [fid] = [f.id() for f in real() if f["id"] == "a" and f["top"] == 8.0]
+        assert table.deleteFeature(fid)
+        [s1, _s2] = _soundings(g.items_for(lines[0]))
+        assert list(s1.tops) == [0, 2, 5]
+    finally:
+        table.rollBack()
+    [s1, _s2] = _soundings(g.items_for(lines[1]))
+    assert list(s1.tops) == [0, 2, 5, 8]

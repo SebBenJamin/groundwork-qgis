@@ -44,8 +44,10 @@ _SIGNALS = ("featureAdded", "featureDeleted", "geometryChanged", "attributeValue
             "dataChanged")
 _STYLE_SIGNALS = ["rendererChanged", "styleChanged"]
 _ALL_SIGNALS = _SIGNALS + ("selectionChanged",) + tuple(_STYLE_SIGNALS)
-#: a sounding layer's soundings are gathered again on these (fields and filter as well)
-_SOUNDING_SIGNALS = _SIGNALS + ("updatedFields", "subsetStringChanged")
+#: a sounding layer's soundings are gathered again on these (fields, filter and the end of
+#: an editing session as well)
+_SOUNDING_SIGNALS = _SIGNALS + ("updatedFields", "subsetStringChanged", "afterCommitChanges",
+                                "afterRollBack")
 #: more ids than this near a line: the whole layer table is read (a long IN list is
 #: evaluated row by row)
 MAX_FILTER_IDS = 300
@@ -268,6 +270,9 @@ class ContextGatherer:
         self._watch_key: tuple = ()
         #: sounding entries already gathered: key -> points; a layer's change drops its own
         self._soundings_kept: dict[tuple, list[ProjectedPoint]] = {}
+        #: a sounding layer table read whole, once: its id -> (the layer, the fields read,
+        #: id -> [(top, resistivity)]); dropped with the table's soundings on any change
+        self._table_rows: dict[str, tuple] = {}
         self._bump_slots: dict[str, Callable[[], None]] = {}
         self._last_settings = None
         self._last_active: frozenset[str] | None = None
@@ -409,6 +414,7 @@ class ContextGatherer:
         self._closed = True
         self._timer.stop()
         self._soundings_kept.clear()
+        self._table_rows.clear()
         for task in list(self._fetching.values()):
             try:
                 task.cancel()
@@ -471,6 +477,8 @@ class ContextGatherer:
         for k in [k for k in self._soundings_kept     # changes there were not followed
                   if k[0] not in self._bump_slots or k[1] not in self._bump_slots]:
             del self._soundings_kept[k]
+        for k in [k for k in self._table_rows if k not in self._bump_slots]:
+            del self._table_rows[k]
         self._watched = wanted
         self._watch_key = key
 
@@ -512,6 +520,7 @@ class ContextGatherer:
     def _forget_soundings(self, layer_id: str) -> None:
         for key in [k for k in self._soundings_kept if layer_id in k[:2]]:
             del self._soundings_kept[key]
+        self._table_rows.pop(layer_id, None)
 
     def _active_set_maybe_changed(self, *_args) -> None:
         """A layer was added or a visibility toggled: redraw only if that changes which
@@ -864,6 +873,13 @@ class ContextGatherer:
         if not ids:
             return out
         wanted = (setting.log_id_field, setting.top_field, setting.value_field)
+        if table.id() in self._bump_slots and not is_remote(table):
+            # a local table followed for changes: read whole once, looked up per profile
+            kept = self._table_rows.get(table.id())
+            if kept is None or kept[0] is not table or kept[1] != wanted:
+                kept = (table, wanted, self._all_sounding_rows(table, wanted))
+                self._table_rows[table.id()] = kept
+            return {sid: list(kept[2][sid]) for sid in ids if sid in kept[2]}
         i_id, i_top, i_value = (table.fields().indexOf(f) for f in wanted)
         request = QgsFeatureRequest().setFlags(QgsFeatureRequest.Flag.NoGeometry)
         request.setSubsetOfAttributes([i_id, i_top, i_value])
@@ -874,6 +890,25 @@ class ContextGatherer:
             sid = attrs[i_id]
             sid = sid if type(sid) is str and sid in ids else _id_text(sid)
             if sid not in ids:
+                continue
+            top, value = _height(attrs[i_top]), _height(attrs[i_value])
+            out.setdefault(sid, []).append((math.nan if top is None else top,
+                                            math.nan if value is None else value))
+        return out
+
+    @staticmethod
+    def _all_sounding_rows(table, wanted: tuple) -> dict:
+        """id -> [(top, resistivity)] of every row of the layer table (``_sounding_rows``
+        for all ids at once), in the table's order."""
+        i_id, i_top, i_value = (table.fields().indexOf(f) for f in wanted)
+        request = QgsFeatureRequest().setFlags(QgsFeatureRequest.Flag.NoGeometry)
+        request.setSubsetOfAttributes([i_id, i_top, i_value])
+        out: dict[str, list] = {}
+        for feature in table.getFeatures(request):
+            attrs = feature.attributes()
+            sid = attrs[i_id]
+            sid = sid if type(sid) is str and sid == sid.strip() else _id_text(sid)
+            if not sid:
                 continue
             top, value = _height(attrs[i_top]), _height(attrs[i_value])
             out.setdefault(sid, []).append((math.nan if top is None else top,
