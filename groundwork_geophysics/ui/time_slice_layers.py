@@ -68,6 +68,20 @@ def crs_wkt(crs_authid: str) -> str:
     return QgsCoordinateReferenceSystem(crs_authid).toWkt(Qgis.CrsWktVariant.PreferredGdal)
 
 
+#: a slice's overviews go down to about this many cells along its longer side
+OVERVIEW_SMALLEST = 256
+
+
+def _overview_factors(rows: int, cols: int) -> list[int]:
+    """2, 4, 8, … while the overview keeps at least ``OVERVIEW_SMALLEST`` cells along the
+    grid's longer side."""
+    factors, f = [], 2
+    while max(rows, cols) / f >= OVERVIEW_SMALLEST:
+        factors.append(f)
+        f *= 2
+    return factors
+
+
 def write_geotiff(path: Path, grid: SliceGrid, wkt: str) -> None:
     """Write ``grid`` as a GeoTIFF of one float32 band, NaN where no trace fell (any
     thread). Raises OSError when the file cannot be written."""
@@ -88,6 +102,12 @@ def write_geotiff(path: Path, grid: SliceGrid, wkt: str) -> None:
         band = ds.GetRasterBand(1)
         band.SetNoDataValue(float("nan"))
         band.WriteArray(values)
+        # coarser copies inside the file for the map zoomed out (picture only, the cells'
+        # values stay as they are): the map does not read every cell to draw the whole
+        # slice. Nearest, as the map samples the cells without them
+        factors = _overview_factors(rows, cols)
+        if factors:
+            ds.BuildOverviews("NEAREST", factors)
         ds.FlushCache()
     finally:
         ds = None                               # closes the file

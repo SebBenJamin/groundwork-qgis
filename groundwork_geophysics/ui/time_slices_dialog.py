@@ -12,13 +12,17 @@ from dataclasses import asdict, dataclass, field
 
 from qgis.core import QgsProject
 from qgis.gui import QgsCollapsibleGroupBox, QgsDoubleSpinBox, QgsSpinBox
+from qgis.PyQt import sip
+from qgis.PyQt.QtCore import Qt, QTimer
+from qgis.PyQt.QtGui import QGuiApplication
 from qgis.PyQt.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QGridLayout, QGroupBox,
                                  QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from ..core.numbers import fmt_trim
 from ..section.scale_dialog import DEWOW_TEXT
-from ..section.time_slices import (DEWOW_PERIODS, RadarProfile, SliceOptions, radar_profiles,
-                                   shared_velocity, shortest_record, suggested_dewow)
+from ..section.time_slices import (DEWOW_PERIODS, RadarProfile, SliceOptions, dewow_is_measured,
+                                   radar_profiles, shared_velocity, shortest_record,
+                                   suggested_dewow)
 from .focus_order import set_reading_order
 from .help import add_help_button
 from .profile_checklist import (DESELECT_ALL_TIP, NO_PROFILE, SELECT_ALL_TIP,  # noqa: F401
@@ -144,9 +148,13 @@ class TimeSlicesDialog(QDialog):
         self.project = project if project is not None else QgsProject.instance()
         self.profiles = radar_profiles(store)
         saved = read_settings(self.project)
+        self._saved_dewow = saved.dewow_ns
         self._velocity = shared_velocity(self.profiles)
-        suggested = suggested_dewow(provider, self.profiles)
-        self._suggested_ns = 0.0 if suggested is None else round(suggested / NS, 1)
+        #: the dewow window offered (ns; 0: none); None while it is still to be measured on a
+        #: radargram, which is done once the dialog shows (``suggest``)
+        self._suggested_ns = None
+        if not dewow_is_measured(self.profiles) or provider is None:
+            self._suggested_ns = self._offered(suggested_dewow(provider, self.profiles))
 
         page = QWidget()
         column = QVBoxLayout(page)
@@ -180,6 +188,32 @@ class TimeSlicesDialog(QDialog):
                     min(hint.height() + 80, 580, screen.height() - 80))
         self._sync()
         set_reading_order(self)
+
+    @staticmethod
+    def _offered(suggested: float | None) -> float:
+        return 0.0 if suggested is None else round(suggested / NS, 1)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._suggested_ns is None:          # once the dialog is drawn
+            QTimer.singleShot(50, self.suggest)
+
+    def suggest(self) -> None:
+        """Measure the dewow window offered on a radargram when that is still to be done
+        (the dialog shows first: reading the radargram takes a moment) and offer it: in the
+        field, unless the user's last choice is kept, and as its clear value."""
+        if self._suggested_ns is not None:
+            return
+        QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self._suggested_ns = self._offered(suggested_dewow(self.provider, self.profiles))
+        finally:
+            QGuiApplication.restoreOverrideCursor()
+        if sip.isdeleted(self.dewow_spin):
+            return
+        self.dewow_spin.setClearValue(self._suggested_ns)
+        if self._saved_dewow is None and not self._dewow_typed:     # never over the user's
+            self.dewow_spin.setValue(self._suggested_ns)
 
     # -- building ----------------------------------------------------------------------------
     def _profiles_group(self, saved: SliceSettings) -> QGroupBox:
@@ -270,9 +304,11 @@ class TimeSlicesDialog(QDialog):
         self.dewow_check.setToolTip(DEWOW_TIP)
         self.dewow_spin = _spin("slice_dewow_window", 0.0, 10000.0, 1, " ns", DEWOW_TIP)
         self.dewow_spin.setSpecialValueText(AUTOMATIC)
-        self.dewow_spin.setClearValue(self._suggested_ns)
-        self.dewow_spin.setValue(self._suggested_ns if saved.dewow_ns is None
-                                 else saved.dewow_ns)
+        offered = self._suggested_ns or 0.0
+        self.dewow_spin.setClearValue(offered)
+        self.dewow_spin.setValue(offered if saved.dewow_ns is None else saved.dewow_ns)
+        self._dewow_typed = False               # the user changed the window (``suggest``)
+        self.dewow_spin.valueChanged.connect(lambda *_: setattr(self, "_dewow_typed", True))
         self.background_check = QCheckBox("Remove background (mean trace of each line)")
         self.background_check.setObjectName("slice_background")
         self.background_check.setChecked(saved.background)
@@ -308,6 +344,7 @@ class TimeSlicesDialog(QDialog):
                 for i in range(self.count_spin.value())]
 
     def options(self) -> SliceOptions:
+        self.suggest()
         window = self.dewow_spin.value()
         return SliceOptions(cell=round(self.cell_spin.value(), 2), fill=self.fill_spin.value(),
                             dewow=self.dewow_check.isChecked(),
@@ -316,6 +353,7 @@ class TimeSlicesDialog(QDialog):
                             level=self.level_check.isChecked())
 
     def settings(self) -> SliceSettings:
+        self.suggest()
         ticked = set(self.profile_ids())
         dewow = round(self.dewow_spin.value(), 1)
         return SliceSettings(

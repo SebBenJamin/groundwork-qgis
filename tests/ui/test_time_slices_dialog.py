@@ -221,7 +221,8 @@ def test_the_dialog_starts_with_everything_ticked_and_sensible_numbers(world):
     dialog.deleteLater()
 
 
-def test_the_dewow_window_offered_comes_from_the_antenna_or_is_automatic(world, tmp_path):
+def test_the_dewow_window_offered_comes_from_the_antenna_or_is_automatic(world, tmp_path,
+                                                                       qgis_app):
     from dataclasses import replace
 
     from groundwork_geophysics.ui.time_slices_dialog import TimeSlicesDialog
@@ -231,8 +232,10 @@ def test_the_dewow_window_offered_comes_from_the_antenna_or_is_automatic(world, 
     assert dialog.dewow_check.text() == "Remove drift (dewow)"
     assert dialog.dewow_label.text() == "Window" and dialog.dewow_label.buddy() is dialog.dewow_spin
     # these files state no antenna and their made-up traces have no dominant frequency:
-    # a fifteenth of the recorded 90 ns, measured on one file
-    assert dialog.dewow_spin.value() == 6.0
+    # a fifteenth of the recorded 90 ns, measured on one file once the dialog shows
+    assert dialog.dewow_spin.value() == 0.0             # not measured yet: no file read
+    dialog.show()
+    _wait(qgis_app, lambda: dialog.dewow_spin.value() == 6.0)
     assert dialog.options().dewow_window == pytest.approx(6 * NS)
     dialog.dewow_spin.setValue(0.0)
     assert dialog.dewow_spin.text() == "Automatic" and dialog.options().dewow_window is None
@@ -246,6 +249,32 @@ def test_the_dewow_window_offered_comes_from_the_antenna_or_is_automatic(world, 
     dialog = TimeSlicesDialog(store, provider, project)
     assert dialog.dewow_spin.value() == 5.5             # 1.1 periods of 200 MHz
     dialog.deleteLater()
+
+
+def test_ok_before_the_window_was_measured_takes_the_window_offered(world):
+    from groundwork_geophysics.ui.time_slices_dialog import TimeSlicesDialog
+    store, provider, project, _a, _b = world
+    dialog = TimeSlicesDialog(store, provider, project)
+    assert dialog.options().dewow_window == pytest.approx(6 * NS)
+    assert dialog.settings().dewow_ns is None
+    dialog.deleteLater()
+
+
+def test_a_large_slice_carries_overviews_and_its_cells_as_they_are(world, tmp_path):
+    from osgeo import gdal
+
+    from groundwork_geophysics.ui import time_slice_layers as tl
+    store = world[0]
+    values = np.random.default_rng(3).random((300, 1100)).astype(np.float32)
+    values[:40, :70] = np.nan
+    path = tmp_path / "big.tif"
+    tl.write_geotiff(path, SliceGrid(values, 0.0, 15.0, 0.05), tl.crs_wkt(store.crs_authid))
+    ds = gdal.Open(str(path))
+    band = ds.GetRasterBand(1)
+    assert band.GetOverviewCount() == 2                 # 1/2, 1/4: down to 275 cells across
+    np.testing.assert_array_equal(band.ReadAsArray(), values)
+    ds = None
+    assert tl._overview_factors(4, 6) == []
 
 
 def test_several_slices_follow_each_other_and_the_note_says_which(world):

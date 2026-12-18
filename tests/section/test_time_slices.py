@@ -183,11 +183,11 @@ def test_a_radargram_placed_by_coordinates_has_each_trace_where_it_was_recorded(
     xy = np.c_[np.r_[np.arange(5) + 0.5, np.full(5, 4.5)],
                np.r_[np.full(5, 0.5), np.arange(1, 6) + 0.5]]
     by_name = {line.name.split(": ")[-1]: line for line in lines}
-    by_name["a1"].read.positions = lambda n: xy[:n]
+    by_name["a1"].read.positions = lambda n, kept=None: xy[:n]
     seen = {}
     original = by_name["a1"].read.positions
 
-    def positions(n):
+    def positions(n, kept=None):
         seen["n"] = n
         return original(n)
     by_name["a1"].read.positions = positions
@@ -197,7 +197,7 @@ def test_a_radargram_placed_by_coordinates_has_each_trace_where_it_was_recorded(
     assert np.isnan(cell(grid, 8.5, 0.5))               # not where the line would put it
     assert cell(grid, 8.5, 2.5) == 300.0                # a2 is as before: line and offset
     # positions that cannot be read leave the line and the offset
-    by_name["a1"].read.positions = lambda n: None
+    by_name["a1"].read.positions = lambda n, kept=None: None
     again = sl.compute(lines, WINDOW, PLAIN).grids[0]
     assert cell(again, 8.5, 0.5) == 100.0
 
@@ -215,3 +215,48 @@ def test_the_own_positions_of_a_radargram_come_from_its_coordinate_file(tmp_path
                          "ids_dt", "EPSG:25832")(3) is None
     for other in ({"position": "file"}, {"position": "spacing", "spacing": 1.0}, {}):
         assert own_positions(other, str(tmp_path / "a.dt"), "ids_dt", "EPSG:25832") is None
+
+
+def test_the_dominant_frequency_is_measured_once_per_radargram_and_kept(world, monkeypatch):
+    """Fitted dewow windows: each radargram's frequency is measured once, kept beside its
+    remembered read for later slices and sessions; the slices are the same each time."""
+    from groundwork_geophysics.section.data import cache_folder
+    store, provider, a, b = world
+    measured = []
+    real = sl.dominant_frequency
+    monkeypatch.setattr(sl, "dominant_frequency",
+                        lambda *args: measured.append(1) or real(*args))
+    fitted = sl.SliceOptions(cell=1.0, fill=0, dewow=True, background=False, level=False)
+    first = sl.time_slices(store, provider, [a.id, b.id], WINDOW, fitted).grids[0]
+    assert len(measured) == 3 and (cache_folder(store) / sl.FREQUENCIES_FILE).is_file()
+    again = sl.time_slices(store, provider, [a.id, b.id], WINDOW, fitted).grids[0]
+    sl._frequencies.clear()                             # another session: from the file
+    third = sl.time_slices(store, SectionDataProvider(store), [a.id, b.id], WINDOW,
+                           fitted).grids[0]
+    assert len(measured) == 3
+    for other in (again, third):
+        np.testing.assert_array_equal(first.values, other.values)
+    d = next(d for d in store.datasets(a.id) if d.id == "a1")      # another time zero
+    store.save_dataset(replace(d, reader_options={**d.reader_options, "time_zero": 0.0}))
+    sl.time_slices(store, provider, [a.id], WINDOW, fitted)
+    assert len(measured) == 4
+
+
+def test_a_frequency_that_could_not_be_measured_is_not_kept(world, monkeypatch):
+    """A measurement that fails (memory runs short) gives the window from the recorded time
+    this once, as before, and is tried again next time; it is never kept as no frequency."""
+    from groundwork_geophysics.section.data import cache_folder
+    store, provider, a, b = world
+    fitted = sl.SliceOptions(cell=1.0, fill=0, dewow=True, background=False, level=False)
+    real = sl.dominant_frequency
+
+    def short(*args):
+        raise MemoryError("no memory")
+    monkeypatch.setattr(sl, "dominant_frequency", short)
+    sl.time_slices(store, provider, [b.id], WINDOW, fitted)
+    assert not (cache_folder(store) / sl.FREQUENCIES_FILE).exists()
+    measured = []
+    monkeypatch.setattr(sl, "dominant_frequency",
+                        lambda *args: measured.append(1) or real(*args))
+    sl.time_slices(store, provider, [b.id], WINDOW, fitted)
+    assert measured == [1] and (cache_folder(store) / sl.FREQUENCIES_FILE).is_file()
