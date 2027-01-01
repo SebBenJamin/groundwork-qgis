@@ -5,9 +5,13 @@ from __future__ import annotations
 
 import base64
 import csv
+import errno
 import itertools
+import os
 import re
+import shutil
 import struct
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr  # nosec B406
@@ -61,14 +65,41 @@ def export_scene(scene: Scene, folder, formats=(OMF, DXF, VTK, CSV), author: str
     """Write ``scene`` into ``folder`` (made when missing) in ``formats`` and the README
     beside them; what a format cannot hold is in the result's notes and in the README.
     ``progress(0..100)`` is told how far it is; ``cancelled()`` is asked as it goes: when it
-    says yes, ``Stopped`` is raised and none of the files this export wrote is left."""
+    says yes, ``Stopped`` is raised.
+
+    The files are written into a folder of their own inside ``folder`` and put in their
+    places, where they replace files of the same name, once all of them are written. So an
+    export that is stopped or fails leaves ``folder`` as it was."""
     folder = Path(folder)
-    folder.mkdir(parents=True, exist_ok=True)
+    made = _make_folder(folder)
+    stage = None
+    try:
+        stage = _stage(folder)
+        new, old = stage / "n", stage / "o"
+        new.mkdir()
+        old.mkdir()
+        result = _write_all(scene, new, formats, author, progress, cancelled)
+        _put_in_place(new, old, folder, cancelled)
+        result.folder = folder
+        result.files = [folder / p.relative_to(new) for p in result.files]
+    except BaseException as exc:
+        if stage is not None and not isinstance(exc, _NotPutBack):
+            _remove(stage)
+        _remove_empty(made)
+        raise
+    _remove(stage)
+    if progress is not None:
+        progress(100.0)
+    return result
+
+
+def _write_all(scene: Scene, folder: Path, formats, author: str, progress,
+               cancelled) -> Result:
+    """``export_scene``'s files written into the empty ``folder``."""
     result = Result(folder, notes=list(scene.notes))
     stem = file_name(scene.name)
     steps = [f for f in (OMF, DXF, VTK, CSV) if f in formats]
     listing = []
-    written: list = []                          # every file of this export, as it is made
 
     def part(i: int):
         """``progress`` within the i-th format, told as a fraction of it."""
@@ -76,61 +107,204 @@ def export_scene(scene: Scene, folder, formats=(OMF, DXF, VTK, CSV), author: str
             return None
         return lambda fraction: progress(100.0 * (i + fraction) / max(1, len(steps)))
 
-    def stop_here() -> None:
-        if cancelled is not None and cancelled():
-            raise Stopped()
-
-    try:
-        for i, code in enumerate(steps):
-            stop_here()
-            if progress is not None:
-                progress(100.0 * i / max(1, len(steps)))
-            if code == OMF:
-                from .omf import write_omf
-                path = folder / f"{stem}.omf"
-                written.append(path)
-                write_omf(scene, path, author)
-                made = [path]
-                listing.append((path.name, "Everything in one file, Open Mining Format 0.9: "
-                                "profiles, stations, models with their values and colour "
-                                "scales, soundings, boreholes, interpretation."))
-            elif code == DXF:
-                path = folder / f"{stem}.dxf"
-                written.append(path)
-                write_dxf(scene, path, cancelled, part(i))
-                made = [path]
-                listing.append((path.name, "A 3D drawing: profile lines, stations with their "
-                                "numbers, soundings and boreholes with their texts, the "
-                                "interpretation, and the contour lines of the models whose "
-                                "section shows contours. One drawing layer per thing. Model "
-                                "cells are not in the drawing."))
-            elif code == VTK:
-                made = write_vtk(scene, folder / "vtk", stem, cancelled, written, part(i))
-                listing.append((f"vtk/{stem}.vtm", "Opens everything at once in ParaView or "
-                                "PyVista (pyvista.read); the .vtp files beside it are one per "
-                                "profile, model and so on. Models carry their values per cell "
-                                "and, as \"colour\", the colour Groundwork shows them in."))
-            else:
-                made = write_csv(scene, folder / "csv", cancelled, written, part(i))
-                listing.append(("csv/", "Tables, comma separated, decimal point, UTF-8. One "
-                                "file per kind; models one file each in csv/models, one row "
-                                "per cell at its centre."))
-            result.files += made
-        stop_here()
-        readme = folder / README
-        readme.write_text(readme_text(scene, listing), encoding="utf-8")
-        result.files.append(readme)
-    except Stopped:
-        for path in written:
-            Path(path).unlink(missing_ok=True)
-        raise
-    if progress is not None:
-        progress(100.0)
+    for i, code in enumerate(steps):
+        _ask(cancelled)
+        if progress is not None:
+            progress(100.0 * i / max(1, len(steps)))
+        if code == OMF:
+            from .omf import write_omf
+            path = folder / f"{stem}.omf"
+            write_omf(scene, path, author)
+            made = [path]
+            listing.append((path.name, "Everything in one file, Open Mining Format 0.9: "
+                            "profiles, stations, models with their values and colour "
+                            "scales, soundings, boreholes, interpretation."))
+        elif code == DXF:
+            path = folder / f"{stem}.dxf"
+            write_dxf(scene, path, cancelled, part(i))
+            made = [path]
+            listing.append((path.name, "A 3D drawing: profile lines, stations with their "
+                            "numbers, soundings and boreholes with their texts, the "
+                            "interpretation, and the contour lines of the models whose "
+                            "section shows contours. One drawing layer per thing. Model "
+                            "cells are not in the drawing."))
+        elif code == VTK:
+            made = write_vtk(scene, folder / "vtk", stem, cancelled, part(i))
+            listing.append((f"vtk/{stem}.vtm", "Opens everything at once in ParaView or "
+                            "PyVista (pyvista.read); the .vtp files beside it are one per "
+                            "profile, model and so on. Models carry their values per cell "
+                            "and, as \"colour\", the colour Groundwork shows them in."))
+        else:
+            made = write_csv(scene, folder / "csv", cancelled, part(i))
+            listing.append(("csv/", "Tables, comma separated, decimal point, UTF-8. One "
+                            "file per kind; models one file each in csv/models, one row "
+                            "per cell at its centre."))
+        result.files += made
+    _ask(cancelled)
+    readme = folder / README
+    readme.write_text(readme_text(scene, listing), encoding="utf-8")
+    result.files.append(readme)
     return result
 
 
 class Stopped(Exception):
     """The user stopped the export while its files were written (none of them is left)."""
+
+
+def _ask(cancelled) -> None:
+    if cancelled is not None and cancelled():
+        raise Stopped()
+
+
+# -- the files put in their places ----------------------------------------------------------
+class _NotPutBack(OSError):
+    """An earlier export's files could not all be put back; they are kept where it says."""
+
+
+def _make_folder(folder: Path) -> list:
+    """``folder`` made with the folders above it; the ones that were missing."""
+    missing = []
+    at = folder
+    while not at.exists() and at != at.parent:
+        missing.insert(0, at)
+        at = at.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    return missing
+
+
+def _remove_empty(folders: list) -> None:
+    for folder in reversed(folders):
+        try:
+            folder.rmdir()
+        except OSError:                         # something else was put into it meanwhile
+            pass
+
+
+def _stage(folder: Path) -> Path:
+    """A new folder inside ``folder`` (so that its files only need to be renamed), its name
+    short: paths are limited in length on Windows."""
+    for n in itertools.count(1):
+        stage = folder / f"~gw{n}"
+        try:
+            stage.mkdir()
+            return stage
+        except FileExistsError:                 # another export's
+            continue
+
+
+#: seconds between tries when a file is held for a moment (a virus scanner, an indexer)
+_WAITS = (0.05, 0.1, 0.2, 0.4)
+
+
+def _move(source: Path, target: Path) -> None:
+    """``source`` renamed to ``target``, replacing it."""
+    for wait in (*_WAITS, None):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
+def _remove(stage: Path) -> None:
+    for wait in (*_WAITS, 0.0):
+        shutil.rmtree(stage, ignore_errors=True)
+        if not stage.exists():
+            return
+        time.sleep(wait)
+
+
+def _put_in_place(new: Path, old: Path, folder: Path, cancelled) -> None:
+    """What is in ``new`` moved to the same places in ``folder``; the files it replaces are
+    kept in ``old`` meanwhile. Stopped or failed (a file is open in another program),
+    everything is moved back; ``_NotPutBack`` when that fails too."""
+    _check_replaceable(new, folder)
+    made: list = []                             # folders
+    moved: list = []                            # (from, to), in order
+    try:
+        _place(new, old, folder, cancelled, made, moved)
+    except BaseException as exc:
+        for source, target in reversed(moved):
+            try:
+                _move(target, source)
+            except OSError:                     # the others are still put back
+                pass
+        _remove_empty(made)
+        if any(not p.is_dir() for p in old.rglob("*")):
+            raise _NotPutBack(f"{exc or 'Cancelled'}. Earlier files could not be put back; "
+                              f"they are kept in {old}") from exc
+        raise
+
+
+def _check_replaceable(new: Path, folder: Path) -> None:
+    """``PermissionError`` when a file in ``new`` has the name of a folder or of a
+    read-only file in ``folder``: renaming would move these away, writing never did."""
+    for item in new.iterdir():
+        target = folder / item.name
+        if not target.exists():
+            continue
+        if item.is_dir() and target.is_dir():
+            _check_replaceable(item, target)
+        elif item.is_dir() or target.is_dir() or not os.access(target, os.W_OK):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(target))
+
+
+def _place(new: Path, old: Path, folder: Path, cancelled, made: list, moved: list) -> None:
+    """``_put_in_place`` of one folder. A folder in it is moved as a whole where nothing
+    else is in its place (there may be tens of thousands of files), or else file by file."""
+    for i, item in enumerate(sorted(new.iterdir())):
+        if i % 50 == 0:
+            _ask(cancelled)
+        target, aside = folder / item.name, old / item.name
+        if not item.is_dir():
+            if os.path.lexists(target):
+                _move(target, aside)
+                moved.append((target, aside))
+            _move(item, target)
+            moved.append((item, target))
+        elif not _move_folder(item, target, aside, moved):
+            aside.mkdir()
+            made += _make_folder(target)
+            _place(item, aside, target, cancelled, made, moved)
+
+
+def _move_folder(item: Path, target: Path, aside: Path, moved: list) -> bool:
+    """The folder ``item`` moved to ``target`` as a whole, the one there to ``aside``; False
+    (nothing moved) when that holds anything else than ``item`` does, is a link, or a file
+    in either is open."""
+    there = target.exists()
+    if there and (_is_link(target) or not _holds_all(item, target)):
+        return False
+    try:
+        if there:
+            _move(target, aside)
+            moved.append((target, aside))
+        _move(item, target)
+    except OSError:
+        if there and moved and moved[-1] == (target, aside):
+            _move(aside, target)
+            moved.pop()
+        return False
+    moved.append((item, target))
+    return True
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or getattr(os.path, "isjunction", lambda _p: False)(path)
+
+
+def _holds_all(new: Path, there: Path) -> bool:
+    """Everything in the folder ``there`` is in ``new`` too, by name."""
+    names = {os.path.normcase(p.name): p for p in new.iterdir()}
+    for item in there.iterdir():
+        other = names.get(os.path.normcase(item.name))
+        if other is None:
+            return False
+        if item.is_dir() and (_is_link(item) or not _holds_all(other, item)):
+            return False
+    return True
 
 
 # -- tables ---------------------------------------------------------------------------------
@@ -166,15 +340,14 @@ def _write_table(path: Path, columns: list, rows) -> None:
         writer.writerows(rows)
 
 
-def write_csv(scene: Scene, folder, cancelled=None, written=None, progress=None) -> list:
+def write_csv(scene: Scene, folder, cancelled=None, progress=None) -> list:
     """The elements' tables: one file per group with the element's name first; the models
     one file each (they are long and differ in their columns). ``cancelled()`` is asked
-    between files (``Stopped``); each file is added to ``written`` before it is made."""
+    between files (``Stopped``)."""
     from .gather import MODELS
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     out, taken = [], set()
-    written = [] if written is None else written
     groups = scene.groups()
     for g, group in enumerate(groups):
         if progress is not None:
@@ -189,7 +362,6 @@ def write_csv(scene: Scene, folder, cancelled=None, written=None, progress=None)
                 if cancelled is not None and cancelled():
                     raise Stopped()
                 path = folder / "models" / f"{_unique(file_name(name), taken)}.csv"
-                written.append(path)
                 cols = list(table.columns)
                 _write_table(path, cols, zip(*[_column(c, table.columns[c]) for c in cols]))
                 out.append(path)
@@ -207,7 +379,6 @@ def write_csv(scene: Scene, folder, cancelled=None, written=None, progress=None)
         if cancelled is not None and cancelled():
             raise Stopped()
         path = folder / f"{file_name(group)}.csv"
-        written.append(path)
         _write_table(path, [head, *cols], rows)
         out.append(path)
     return out
@@ -291,15 +462,13 @@ def vtp_text(element) -> str:
             + _connectivity("Polys", polys) + "\n</Piece></PolyData>\n</VTKFile>\n")
 
 
-def write_vtk(scene: Scene, folder, stem: str, cancelled=None, written=None,
-              progress=None) -> list:
+def write_vtk(scene: Scene, folder, stem: str, cancelled=None, progress=None) -> list:
     """One .vtp per element in a folder per group, and ``<stem>.vtm`` that names them all
     (a multi-block file: groups, in them the elements). ``cancelled()`` is asked between
-    files (``Stopped``); each file is added to ``written`` before it is made."""
+    files (``Stopped``)."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     out, blocks = [], []
-    written = [] if written is None else written
     done, total = 0, max(1, len(scene.elements))
     for g, group in enumerate(scene.groups()):
         (folder / file_name(group)).mkdir(exist_ok=True)
@@ -314,7 +483,6 @@ def write_vtk(scene: Scene, folder, stem: str, cancelled=None, written=None,
             element.check()
             name = f"{_unique(file_name(element.name), taken)}.vtp"
             path = folder / file_name(group) / name
-            written.append(path)
             path.write_text(vtp_text(element), encoding="utf-8")
             out.append(path)
             inner.append(f'<DataSet index="{len(inner)}" name={quoteattr(element.name)} '
@@ -322,7 +490,6 @@ def write_vtk(scene: Scene, folder, stem: str, cancelled=None, written=None,
         blocks.append(f'<Block index="{g}" name={quoteattr(group)}>\n'
                       + "\n".join(inner) + "\n</Block>")
     vtm = folder / f"{stem}.vtm"
-    written.append(vtm)
     vtm.write_text('<?xml version="1.0"?>\n<VTKFile type="vtkMultiBlockDataSet" '
                    'version="1.0" byte_order="LittleEndian" header_type="UInt32">\n'
                    f"<!-- {escape(scene.about())} -->\n<vtkMultiBlockDataSet>\n"
@@ -351,7 +518,8 @@ def write_dxf(scene: Scene, path, cancelled=None, progress=None) -> int:
     layer per element; a model gives its contour lines, a layer per level. Returns the
     number of entities written. ``progress(fraction)`` is told how far it is and
     ``cancelled()`` asked as it goes; when that says yes, ``Stopped`` is raised and no file
-    is left.
+    is left, nor one that was at ``path`` before: ``export_scene`` has it written into a
+    folder of its own.
 
     OGR's DXF writer writes every value with a write of its own (and copies its file line by
     line when it is closed), and it looks a new entity's layer up in a plain list of the

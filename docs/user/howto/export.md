@@ -15,8 +15,9 @@ To pass the whole project to someone who works with QGIS and Groundwork, use
 3. **Export**. A progress box follows the work; **Cancel** stops it and leaves no file of this
    export. At the end a box says what was written and what could not be.
 
-Files of the same name in the folder are replaced: choose another folder to keep an earlier
-export.
+Files of the same name in the folder are replaced once the whole export is written; after
+**Cancel** or an error the earlier files are still there, unchanged. Choose another folder to
+keep an earlier export beside the new one.
 
 Everything is written in 3D, in the project's coordinates: a model stands under its profile
 at its real elevation, a borehole at its map position.

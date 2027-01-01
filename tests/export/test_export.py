@@ -411,3 +411,168 @@ def test_the_drawings_layers_and_size_are_planned_as_they_come(site, tmp_path, m
         monkeypatch.setattr(files, "_drawing_plan", lambda s, wrong=wrong: (wrong, total))
         assert files.write_dxf(scene, tmp_path / "again.dxf") == total
         assert (tmp_path / "again.dxf").read_bytes() == (tmp_path / "right.dxf").read_bytes()
+
+
+def _everything(folder):
+    """{path below ``folder``: its bytes, None for a folder} of all there is in it."""
+    return {p.relative_to(folder).as_posix(): None if p.is_dir() else p.read_bytes()
+            for p in folder.rglob("*")}
+
+
+def _earlier_export(scene, folder, formats, own=False):
+    """An export of ``scene`` in ``folder`` whose files hold other content than a new one
+    would, with a file of the user's own beside them (``own``: in every folder of it too):
+    what ``_everything`` says of it."""
+    from groundwork_geophysics.export.files import export_scene
+    for i, path in enumerate(export_scene(scene, folder, formats).files):
+        path.write_bytes(b"earlier %d" % i)
+    folders = [p for p in folder.rglob("*") if p.is_dir()] if own else []
+    for place in [folder, *folders]:
+        (place / "my notes.txt").write_bytes(b"mine")
+    return _everything(folder)
+
+
+FORMAT_SETS = [("omf",), ("dxf",), ("vtk",), ("csv",), ("omf", "dxf", "vtk", "csv")]
+
+
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize("formats", FORMAT_SETS, ids="+".join)
+def test_a_cancelled_export_leaves_an_earlier_one_as_it_was(site, tmp_path, formats, own):
+    """Cancelled wherever it asks, also while the files are put in their place."""
+    from groundwork_geophysics.export.files import Stopped, export_scene
+    scene = _scene(site)
+    out = tmp_path / "out"
+    before = _earlier_export(scene, out, formats, own)
+    asks = []
+    export_scene(scene, tmp_path / "whole", formats, cancelled=lambda: asks.append(1) and False)
+    for stop_at in range(1, len(asks) + 1):
+        asked = []
+        with pytest.raises(Stopped):
+            export_scene(scene, out, formats,
+                         cancelled=lambda: asked.append(1) or len(asked) >= stop_at)
+        assert _everything(out) == before, stop_at
+
+
+@pytest.mark.parametrize("formats", FORMAT_SETS, ids="+".join)
+def test_a_failed_export_leaves_an_earlier_one_as_it_was(site, tmp_path, monkeypatch, formats):
+    """Failed after the files are written, in the middle of one, and in a new folder."""
+    from groundwork_geophysics.export import files, omf
+    scene = _scene(site)
+    out = tmp_path / "out"
+    before = _earlier_export(scene, out, formats)
+
+    def full(*_a, **_k):
+        raise OSError("disk full")
+    inside = {"omf": (omf, "_element"), "dxf": (files, "_from_memory"),
+              "vtk": (files, "vtp_text"), "csv": (files, "_write_table")}
+    for where in [(files, "readme_text"), *(inside[f] for f in formats)]:
+        with monkeypatch.context() as patch:
+            patch.setattr(*where, full)
+            with pytest.raises(OSError, match="disk full"):
+                files.export_scene(scene, out, formats)
+            assert _everything(out) == before, where
+            with pytest.raises(OSError, match="disk full"):
+                files.export_scene(scene, tmp_path / "new" / "deeper", formats)
+            assert not (tmp_path / "new").exists(), where
+
+
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize("formats", FORMAT_SETS, ids="+".join)
+def test_a_finished_export_replaces_an_earlier_one(site, tmp_path, formats, own):
+    from groundwork_geophysics.export.files import export_scene
+    scene = _scene(site)
+    out = tmp_path / "out"
+    before = _earlier_export(scene, out, formats, own)
+    result = export_scene(scene, out, formats)
+    after = _everything(out)
+    assert after.keys() == before.keys()                        # nothing beside them
+    mine = [n for n in after if n.endswith("my notes.txt")]
+    assert all(after.pop(n) == b"mine" for n in mine) and (len(mine) > 1) == (
+        own and formats not in (("omf",), ("dxf",)))
+    assert not [n for n, data in after.items() if data and data.startswith(b"earlier")]
+    assert {p.relative_to(out).as_posix() for p in result.files} == {
+        n for n, data in after.items() if data is not None}
+
+
+@pytest.mark.parametrize("hindrance", ["open", "read-only", "a folder"])
+def test_a_file_that_cannot_be_replaced_stops_the_export_and_keeps_all(site, tmp_path,
+                                                                       hindrance):
+    """A table open in another program, one the user made read-only, or a folder of the
+    file's name: the export says so and every earlier file is there as it was."""
+    import os
+    import stat
+
+    from groundwork_geophysics.ui import export_dialog
+    store, provider, _profile = site
+    out = tmp_path / "out"
+    result, _message = export_dialog.run_export(store, provider, out, ("omf", "csv"))
+    for path in result.files:
+        path.write_bytes(b"earlier")
+    table = out / "csv" / "Stations.csv"
+    handle = None
+    if hindrance == "open":
+        if os.name != "nt":
+            pytest.skip("an open file can be replaced here")
+        handle = open(table, "rb")
+    elif hindrance == "read-only":
+        table.chmod(stat.S_IREAD)
+    else:
+        table.unlink()
+        table.mkdir()
+        (table / "inside.txt").write_bytes(b"mine")
+    try:
+        before = _everything(out)
+        result, message = export_dialog.run_export(store, provider, out, ("omf", "csv"))
+        assert result is None and "Stations.csv" in message
+        assert message.startswith(export_dialog.FAILED.format(error=""))
+        assert _everything(out) == before
+    finally:
+        if handle is not None:
+            handle.close()
+        if table.is_file():
+            table.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+@pytest.mark.parametrize("own, moves", [(False, 3), (True, 4)])
+def test_an_earlier_file_that_cannot_be_put_back_is_kept_and_named(site, tmp_path,
+                                                                   monkeypatch, own, moves):
+    """Nothing can be moved any more after some moves (of a whole folder, of files)."""
+    from groundwork_geophysics.export import files
+    scene = _scene(site)
+    out = tmp_path / "out"
+    before = _earlier_export(scene, out, ("csv",), own)
+    real, moved = files._move, []
+
+    def move(source, target):
+        moved.append(target)
+        if len(moved) > moves:
+            raise PermissionError("held")
+        real(source, target)
+    monkeypatch.setattr(files, "_move", move)
+    with pytest.raises(OSError, match="~gw") as said:
+        files.export_scene(scene, out, ("csv",))
+    assert str(next(out.glob("~gw*"))) in str(said.value)
+    held = {p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    assert {data for data in before.values() if data is not None} <= held
+
+
+def test_a_folder_that_cannot_be_moved_is_filled_file_by_file(site, tmp_path, monkeypatch):
+    """A scanner holds a file of the new folder: the files are moved one by one."""
+    from groundwork_geophysics.export import files
+    scene = _scene(site)
+    for earlier in (False, True):
+        out = tmp_path / f"out{earlier}"
+        before = _earlier_export(scene, out, ("vtk", "csv")) if earlier else None
+        real = files._move
+
+        def move(source, target):
+            if source.is_dir() and source.parent.name == "n":
+                raise PermissionError("held")
+            real(source, target)
+        with monkeypatch.context() as patch:
+            patch.setattr(files, "_move", move)
+            result = files.export_scene(scene, out, ("vtk", "csv"))
+        assert all(p.is_file() for p in result.files) and not list(out.glob("~gw*"))
+        if earlier:
+            assert _everything(out).keys() == before.keys()
+            assert not [p for p in result.files if p.read_bytes().startswith(b"earlier")]
