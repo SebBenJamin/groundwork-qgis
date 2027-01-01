@@ -321,7 +321,7 @@ Zenodo record 20817026, CC BY 4.0.*
 4. Press **OK**. The slices are made in the background; QGIS's task bar shows the progress and
    can cancel.
 
-Each slice is a GeoTIFF in the folder `<project>_slices` beside the Groundwork file, named
+Each slice is a GeoTIFF in the folder `<project>_groundwork_slices` beside the Groundwork file, named
 after its window (`slice_20-32ns.tif`), and a layer in the group **Time slices**, in grey. Style
 it in QGIS like any raster. The same window made again replaces its file and keeps the layer
 and its style.

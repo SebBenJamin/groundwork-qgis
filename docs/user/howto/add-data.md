@@ -1,6 +1,6 @@
 # Add data
 
-**Groundwork → Add Data…** is the one dialog for every file. Formats the plugin knows (R2/ResIPy, ZondRes2D, RES2DINV, VTK, BERT/pyGIMLi data, Refrapy models, SEG-Y, GSSI, pulseEKKO) are recognised; for any other text table you say what the columns are. What each format must contain is in [Methods and formats](../formats/overview.md). A Groundwork project must be open; a profile need not be.
+**Groundwork → Add Data…** is the one dialog for every file. Formats the plugin knows (R2/ResIPy, ZondRes2D, RES2DINV, VTK, BERT/pyGIMLi data, Refrapy models, SEG-Y, GSSI, pulseEKKO, ImpulseRadar, IDS) are recognised; for any other text table you say what the columns are. What each format must contain: [Methods and formats](../formats/overview.md). A Groundwork project must be open; a profile need not be.
 
 ![The Add Data dialog with a text table chosen; its parts are numbered 1 to 5](../../images/howto/add-data.png)
 
@@ -71,7 +71,10 @@ Choose several files in **Browse…** (Ctrl or Shift while clicking). The dialog
   profile twice, add it on its own.
 
 **Add** adds the ready files, each named after its file. When some are not ready, it asks
-first and leaves them out; the message bar says which.
+first and leaves them out; the message bar says which. With five files or more a progress
+window counts them (*Adding file 12 of 40…*). All files are saved together at the end:
+**Cancel** adds none of them. Only with **Method: ERT + IP** the files are saved one by one, and
+the ones added before **Cancel** stay.
 
 ### (d) A seismic reflection section (SEG-Y)
 

@@ -368,14 +368,14 @@ A survey of many lines needs the fill on each of them. Set one up the way you wa
   Fills and Apply** adds the fill on each of them with this look, **Existing Fills Only**
   styles only the fills there are, **Cancel** does nothing.
 - **Ctrl+Z** in the panel takes the look back. An added fill stays; **Remove from
-  profile…** on it takes it away.
+  Profile…** on it takes it away.
 - **Show in 3D…** lists a profile's fill once the profile has one, so after this every line
   can stand in 3D with its interpolated field.
 
 ### The fill alone, without the columns
 
 On a line of many soundings the columns cover the field. In **Display…** of the fill, untick
-**Soundings: Draw as columns over the fill**. The profile then shows the fill alone, without
+**Draw as columns over the fill** beside **Soundings**. The profile then shows the fill alone, without
 the columns, names and curves of these soundings.
 
 - The fill is still made from the soundings; nothing is removed from the project.

@@ -45,7 +45,8 @@ the datum and often the velocity are written there.
 - **Time** (the usual case): the samples are two-way time. The **Sample step** is in ms.
 - **Depth**: a depth-migrated or depth-converted section. The sample step is in metres and no
   velocity is needed. Check the step: many files have no field for metres, so the number may
-  need correcting. Radar exported as SEG-Y is also a case for correcting the step.
+  need correcting. Radar exported as SEG-Y is added with **Method: GPR** instead
+  ([SEG-Y radargrams](gpr.md#seg-y-radargrams)).
 
 ### Where the traces lie
 
@@ -242,9 +243,9 @@ To find your QGIS profile folder: **Settings → User Profiles → Open Active P
 - 2D lines only: 3D volumes are not read.
 - Navigation files in fixed formats (UKOOA P1/90, SPS) are not read. A plain table with trace
   or CDP number, easting and northing works (**A coordinate file**).
-- Ground-penetrating radar in GSSI and pulseEKKO files has its own page:
-  [Ground-penetrating radar](gpr.md). Radar in other formats, exported as SEG-Y, loads here;
-  correct the sample step if needed.
+- Ground-penetrating radar has its own page: [Ground-penetrating radar](gpr.md). Radar
+  exported as SEG-Y loads as a radargram there, with **Method: GPR**
+  ([SEG-Y radargrams](gpr.md#seg-y-radargrams)).
 - A file segyio cannot open is refused with segyio's reason. Re-export it as standard SEG-Y.
 
 ## Try it: the Vaud demo

@@ -9,10 +9,10 @@ Right-click a model or data layer in the section's layer list and choose **Datas
 |---|---|
 | Method | ERT |
 | Array | dipole-dipole |
-| Spacing | 1 m |
-| Date | 2025-06-12 |
-| Software | BERT inversion |
-| Reference | Pohle et al. 2025 |
+| Electrode / geophone spacing | 1 m |
+| Acquisition date | 2025-06-12 |
+| Inversion software and settings | BERT inversion |
+| Reference / citation | Pohle et al. 2025 |
 | Note | free text |
 
 The dialog also shows what the readers found in the files, e.g. the RMS of a misfit. Plates use these fields for each section's **provenance line** and for the [title block](plates.md#the-title-block), e.g.:
@@ -21,7 +21,7 @@ The dialog also shows what the readers found in the files, e.g. the RMS of a mis
 
 Only what is known is shown. An empty field is left out; nothing is guessed.
 
-A model read as [coarser cells](add-data.md) says so in the dialog, e.g. "averaged from
+A model read as [coarser cells](add-data.md#very-fine-models) says so in the dialog, e.g. "averaged from
 623 241 cells of 0.25 × 0.1 m to 1 × 0.5 m", and its provenance line on a plate ends with
 "averaged to 1 × 0.5 m cells".
 

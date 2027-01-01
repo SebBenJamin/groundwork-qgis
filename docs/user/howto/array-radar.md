@@ -86,7 +86,7 @@ What the columns say:
 A pulseEKKO array records every pair of transmitter and receiver, and two pairs can lie at the
 same place across the swath. They are different records: each stays a radargram of its own,
 and the table adds the antennas' separation to the names (*antennas 1.8 m apart*), so you can
-untick the ones you do not want.
+leave out the ones you do not want: set their **Profile** to *Choose a profile…*.
 
 ### With coordinate files
 

@@ -96,10 +96,10 @@ changes when you change it there:
 
 | Section display | In 3D |
 |---|---|
-| **Cells** | one upright cell per model cell, in **Models in 3D** |
-| **Smooth** | a point cloud of the smooth field, in **Smooth models in 3D** |
+| **Cells (as inverted)** | one upright cell per model cell, in **Models in 3D** |
+| **Smooth colour field** | a point cloud of the smooth field, in **Smooth models in 3D** |
 | **Contours** | the contour lines, in **Contours in 3D** |
-| **Smooth + contours** | the point cloud and the contour lines |
+| **Smooth field + contours** | the point cloud and the contour lines |
 
 The colour scale, the [interpolation](section-panel.md#interpolation) and the coverage fade
 follow too: a faded cell stands see-through, a blanked one is left out, and the faded part of a
@@ -174,8 +174,8 @@ A drag turns the view as usual, and QGIS's current 3D tool (identify, measure) s
 - **Profile and borehole names:** each name's layer properties → **3D View** sets its text
   format or a callout line to the ground.
 - A style or size you set yourself stays when the plugin rebuilds a layer.
-- A very large model (hundreds of thousands of cells) makes **Cells** slow: show it **Smooth**,
-  or fewer models at once. A survey of hundreds of profiles shown as **Cells** needs more
+- A very large model (hundreds of thousands of cells) makes cells slow: show it as
+  **Point Cloud**, or fewer models at once. A survey of hundreds of profiles shown as cells needs more
   memory than most computers have: show it as **Point Cloud** or **Section Picture**. When
   the cells about to be built would need much of the memory free at that moment, **Apply**
   and **OK** ask first and say how much: **Choose Another Look** (the default) builds
