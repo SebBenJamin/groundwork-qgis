@@ -85,10 +85,6 @@ with the same boreholes, geology and interpretation. Planned:
 - 🔀 **Several methods on one profile**: ERT, GPR and seismics side by side, interpreted
   together.
 
-Processed seismic reflection sections and ground-penetrating radar, planned here before, are
-now available: see [Reflection sections](docs/user/howto/reflection-sections.md) and
-[Ground-penetrating radar](docs/user/howto/gpr.md) with [Array radar](docs/user/howto/array-radar.md).
-
 Ideas and wishes are welcome as [GitHub issues](https://github.com/SebBenJamin/groundwork-qgis/issues).
 
 ## Documentation
@@ -101,6 +97,7 @@ The same pages, in the repository:
 - How-tos: [Projects and profiles](docs/user/howto/projects-and-profiles.md) ·
   [Add data](docs/user/howto/add-data.md) ·
   [The section panel](docs/user/howto/section-panel.md) ·
+  [Resistivity and IP](docs/user/howto/ert-ip.md) ·
   [Seismic refraction](docs/user/howto/seismic-refraction.md) ·
   [Reflection sections](docs/user/howto/reflection-sections.md) ·
   [Ground-penetrating radar](docs/user/howto/gpr.md) ·
@@ -140,13 +137,21 @@ If Groundwork saves you time, you can buy me a coffee:
   once into `.testlibs`:
   `$env:PYTHONNOUSERSITE=1; & "<QGIS folder>\bin\python-qgis.bat" -m pip install --target .testlibs pytest`.
 - **Release zips** (`dist/`): `& "<QGIS folder>\bin\python-qgis.bat" scripts/package.py`.
-- **README pictures** (`docs/images/`): `scripts/render_readme_images.py`, from the Gülpe demo
-  (needs the internet for the live layers). The reflection-section pictures of the how-to:
-  `scripts/render_reflection_pictures.py`, from the Vaud demo (needs segyio in `.testlibs`).
-  The GPR pictures: `scripts/render_gpr_pictures.py`, from a trial project built from the
-  open radar data below (not in the repository; the script says what it needs). The soundings
-  pictures: `scripts/render_sounding_pictures.py`, from the USGS Edwards TEM files below
-  (likewise downloaded first).
+- **Pictures of the README and the docs** (`docs/images/`), each script run with
+  `python-qgis.bat`; its first lines say what it needs:
+
+  | Script | Pictures | Made from |
+  |---|---|---|
+  | `scripts/render_readme_images.py` | README | Gülpe demo (needs the internet for the live layers) |
+  | `scripts/render_doc_images.py` | the numbered dialogs, such as Add Data and Plates | synthetic demo |
+  | `scripts/render_howto_pictures.py` | section, Display, interpretation, borehole viewer, Import LAS | Gülpe demo (needs the internet) |
+  | `scripts/render_ip_pictures.py` | resistivity and IP, Package Project, Export for Other Programs | a modelled line in `scripts/data/synthetic_ip` |
+  | `scripts/render_cache_picture.py` | the Cache window | a made-up project |
+  | `scripts/render_reflection_pictures.py` | reflection sections | Vaud demo (needs segyio in `.testlibs`) |
+  | `scripts/render_gpr_pictures.py` | radargrams | the open radar data below, downloaded first |
+  | `scripts/render_array_pictures.py` | array radar and time slices | an open survey, downloaded first (source in the script) |
+  | `scripts/render_sounding_pictures.py` | soundings | the USGS Edwards TEM files below, downloaded first |
+  | `scripts/render_demo_section.py` | the demo's sections, to check a release | synthetic demo |
 - **Working copy in QGIS**: `scripts/dev_install.ps1` links `groundwork_geophysics/` into the
   plugin folder of your QGIS 4 default profile.
 - The scripts expect QGIS 4.2.3 in its default install folder (`C:\Program Files\QGIS 4.2.3`).
