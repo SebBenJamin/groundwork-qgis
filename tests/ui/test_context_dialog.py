@@ -195,15 +195,18 @@ def test_read_settings_empty_project(qgis_app):
 
 
 def test_menu_action_enabled_only_with_store(qgis_app, fake_iface, store_with_model):
+    from qgis.core import QgsProject
     from qgis.PyQt.QtCore import QCoreApplication, QEvent
 
     from groundwork_geophysics.plugin import WorkbenchPlugin
+    from groundwork_geophysics.ui.context_dialog import ContextDialog
 
     store = store_with_model[0]
     plugin = WorkbenchPlugin(fake_iface)
     plugin.initGui()
     try:
         assert plugin.context_action.text() == "Context Layers…"
+        assert ContextDialog(fake_iface, QgsProject.instance()).windowTitle() == "Context Layers"
         plugin.set_store(None)
         assert not plugin.context_action.isEnabled()
         plugin.set_store(store)

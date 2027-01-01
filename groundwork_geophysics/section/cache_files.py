@@ -487,7 +487,7 @@ def delete(entries, folders: Folders, cancelled=None, shown=None) -> Deleted:
 
 def limit_plan(entries, limit: int | None, open_ids=frozenset()) -> list:
     """What to delete to bring the cache under ``limit`` bytes (None: no limit, nothing):
-    left-overs first, then the files used longest ago; never a file of a dataset open in
+    leftovers first, then the files used longest ago; never a file of a dataset open in
     the section (``open_ids``) and of the 3D files only those of looks not shown
     (``LOOKS``; deleted on the main thread, ``Entry.curtain``)."""
     if limit is None:

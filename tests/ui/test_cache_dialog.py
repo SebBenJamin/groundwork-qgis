@@ -1,4 +1,4 @@
-"""Cache…: the menu entry, the window counting the files by kind, deleting left-overs at once
+"""Cache…: the menu entry, the window counting the files by kind, deleting leftovers at once
 and files in use only after Delete in the question (Keep is the default and Esc), and no
 deleting while the 3D view is being prepared."""
 import os

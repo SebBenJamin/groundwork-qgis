@@ -80,7 +80,7 @@ The other profile's [interpretation](interpretation.md#where-profiles-cross) sho
 | | Part | What it shows |
 |---|---|---|
 | ① | The table | **Profiles**, where along them (**At**), how far apart they pass (**Distance**), which models are **Compared** and their **Mismatch** |
-| ② | **Show in section** | opens the first profile at the tie |
+| ② | **Show in Section** | opens the first profile at the tie |
 | ③ | The plot | both model columns at the selected tie, against elevation |
 
 The mismatch is a hint for comparing by eye: two 2D models along different directions are not

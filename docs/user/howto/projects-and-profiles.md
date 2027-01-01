@@ -63,7 +63,7 @@ prepared, the window asks you to wait.
 
 **Keep the cache under** sets a limit for this computer, for every project. It is **Off**
 unless you set it: then nothing is ever deleted by itself. With a limit, when the cache grows
-over it (checked after a project opens and after work in the background), left-overs go
+over it (checked after a project opens and after work in the background), leftovers go
 first, then the files used longest ago; the profile open in the section is spared.
 
 ## Pass a project on

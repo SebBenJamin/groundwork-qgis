@@ -1,6 +1,6 @@
-"""The files kept beside a project, counted by kind: left-overs told from what is in use,
+"""The files kept beside a project, counted by kind: leftovers told from what is in use,
 deleting only inside the plugin's own folders (never through a junction), the limit taking
-left-overs and the files used longest ago first and sparing the open profile, no limit by
+leftovers and the files used longest ago first and sparing the open profile, no limit by
 default, and a read deleted is read again to the same values."""
 import json
 import os

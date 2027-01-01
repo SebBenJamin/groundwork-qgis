@@ -158,7 +158,7 @@ class TiesPanel(QDockWidget):
         self.held_back = QLabel()
         self.held_back.setWordWrap(True)
         self.held_back.hide()
-        self.show_button = QPushButton("Show in section")
+        self.show_button = QPushButton("Show in Section")
         self.show_button.setObjectName("ties_show")
         self.show_button.setEnabled(False)
         self.show_button.clicked.connect(self.show_in_section)

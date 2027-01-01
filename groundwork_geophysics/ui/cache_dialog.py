@@ -40,7 +40,7 @@ HEADERS = ("Kind", "Files", "Size", "What deleting costs")
 LIMIT_GROUP = "Limit"
 LIMIT_LABEL = "Keep the cache under"
 LIMIT_TIP = ("When the cache grows over this size, the files used longest ago are deleted, "
-             "left-overs first. Off: nothing is ever deleted by itself.")
+             "leftovers first. Off: nothing is ever deleted by itself.")
 LIMIT_NOTE = ("For every project on this computer. Leftovers go first, then the files used "
               "longest ago; the profile open in the section is spared.")
 OVER = "The cache is over the limit: files are deleted after this window is closed."
@@ -50,7 +50,7 @@ DELETE_ALL = "Delete All…"
 LEFTOVERS_TIP = "Delete the files nothing uses any more"
 SELECTED_TIP = "Delete the kinds ticked in the table"
 ALL_TIP = "Delete every file of the cache; the files of the project's layers are kept"
-NO_LEFTOVERS = "There are no left-overs."
+NO_LEFTOVERS = "There are no leftovers."
 NOTHING_TICKED = "Tick the kinds to delete in the table."
 NOTHING = "There is nothing to delete."
 ASK = "Delete {size} of {what}?"

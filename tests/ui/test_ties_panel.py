@@ -124,13 +124,14 @@ def test_no_model_and_near_miss_rows(make_panel, demo_like):
 def test_show_in_section_opens_profile_and_cursor(make_panel, demo_like):
     panel, _prov, dock = make_panel(demo_like[0])
     panel.table.selectRow(1)
+    assert panel.show_button.text() == "Show in Section"
     panel.show_button.click()
     assert dock.calls == [("show",), ("raise",), ("open", demo_like[1].id),
                           ("cursor", approx(8.0))]
 
 
 def test_show_in_section_brings_a_closed_section_panel_back(qgis_app, fake_iface, demo_like):
-    """R19a: the section panel may have been closed; "Show in section" reopens it."""
+    """R19a: the section panel may have been closed; "Show in Section" reopens it."""
     from groundwork_geophysics.plugin import WorkbenchPlugin
     st, p1, _p2, _p3 = demo_like
     plugin = WorkbenchPlugin(fake_iface)

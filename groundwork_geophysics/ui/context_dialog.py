@@ -96,7 +96,7 @@ class ContextDialog(QDialog):
         """``store_path`` / ``store``: the open Groundwork project's GeoPackage path and
         store, or None (Import LAS… and Import Soundings… keep what they read in it)."""
         super().__init__(parent if parent is not None else iface.mainWindow())
-        self.setWindowTitle("Context layers")
+        self.setWindowTitle("Context Layers")
         self.iface = iface
         self.project = project if project is not None else QgsProject.instance()
         layers = sorted(self.project.mapLayers().values(), key=lambda lyr: lyr.name().lower())
