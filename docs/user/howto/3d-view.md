@@ -91,6 +91,9 @@ every model at once, for a survey of many lines:
 | **Point Cloud** | the model's smooth field as points, with the contour lines when the section shows contours | yes |
 | **Section Picture** | the section exactly as the panel draws it, contour labels included | no: it is the section's look |
 
+[Reflection sections](reflection-sections.md) and [radargrams](gpr.md) have only **Section
+Picture**: they are traces, not cells. **Show All As** leaves them as they are.
+
 **As in the Section** follows the model's [display](section-panel.md#how-a-model-is-drawn), and
 changes when you change it there:
 
@@ -122,7 +125,10 @@ again when you change the model's display or the interpretation.
 
 All section pictures of a 3D view share one amount of memory: up to 8 are drawn in full
 detail, and the more profiles you tick beyond that, the coarser each picture is drawn; a line
-under the list in **Show in 3D…** says when that is so. A radargram's picture is never finer
+under the list in **Show in 3D…** says when that is so. At most 512 profiles can stand as
+section pictures at once. With more ticked, the line says *… section pictures are more than
+the 3D view can hold in memory. Tick fewer profiles: up to 512 can stand as section
+pictures.*, and **Apply** and **OK** stay greyed out until you do. A radargram's picture is never finer
 than its traces and samples, so nothing of it is lost. The swaths of an
 [array radar](array-radar.md) lie side by side, about a swath's width apart: shown all at
 once they are drawn coarser and hide each other, so tick a few to look at.
