@@ -40,6 +40,8 @@ again, and you need not pass it on with the project.
 Radar projects keep a lot in that folder: the radargrams as read and their pictures can take
 more room than the data files themselves. **Groundwork → Cache…** shows how much, by kind:
 
+![The Cache window of a radar project: its folder and size, the kinds of files with their number, size and what deleting them costs, the buttons Delete Leftovers, Delete Selected and Delete All, and the limit, which is off](../../images/howto/cache.png)
+
 - **Radargram and model reads**: read again from the data files when a profile is next opened.
 - **Radargram pictures**: drawn again when a radargram is next shown.
 - **Web layer strips**, **Radar tracks and frequencies**, **3D contour lines**: made or
