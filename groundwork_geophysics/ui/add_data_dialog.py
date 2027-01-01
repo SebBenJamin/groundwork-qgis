@@ -64,8 +64,9 @@ from ..core.dataset_types import METHODS, READINGS_KINDS, station_words
 from .placement_widget import PlacementWidget
 from .positions_source import xy_to_store
 from .project_actions import (NotRefreshed, add_data, add_ip_beside, after_save,
-                              build_profile, create_profile, dataset_options, draft_profile,
-                              no_ip_values, prepared_data, read_for, refresh_layers)
+                              build_profile, dataset_options, draft_profile,
+                              ip_dataset_beside, no_ip_values, prepared_data, read_for,
+                              refresh_layers)
 from .table_widgets import PreviewTable, TableOptionsBox
 
 CHOOSE_OTHER = "Choose another file, or another format above."
@@ -174,7 +175,8 @@ LOOKING = "Looking at file {k} of {n}…"
 
 class _Stopped(Exception):
     """Cancel pressed while the files chosen are looked at."""
-STOPPED = "Stopped: {added} of {n} files added, {left} not added (Add them again to go on)."
+
+
 ALREADY_THERE = "Already on this profile"
 ALREADY_THERE_TIP = ("This file is already a dataset of the profile, so it is left out. To have it "
                      "there a second time, add it on its own.")
@@ -2170,9 +2172,7 @@ class AddDataDialog(QDialog):
                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
         with wait_cursor():
-            added, failed, notes, stopped = self._add_files(rows, ready)
-        if stopped:
-            notes.insert(0, STOPPED.format(added=len(added), n=len(ready), left=stopped))
+            added, failed, notes, stopped = self._add_together(rows, ready)
         if not added:
             if stopped:                             # nothing added: the dialog stays as it was
                 self._refresh()
@@ -2184,12 +2184,12 @@ class AddDataDialog(QDialog):
         self.profile, self.dataset = next(((p, d) for p, d, new in added if new),
                                           self.added[0])
         if left or failed or notes:
-            text = "" if stopped else f"{len(added)} of {len(rows)} files added."
+            text = f"{len(added)} of {len(rows)} files added."
             if left:
                 text += " Left out: " + left_out_sentence(left, reasons) + "."
             if failed:
                 text += " Not added: " + " ".join(failed)
-            self._warn(" ".join(t for t in [text.strip()] + notes if t))
+            self._warn(" ".join([text] + notes))
         if self._is_table():
             QgsSettings().setValue(SETTINGS_KEY, json.dumps(
                 {"names": self._table.names, "table": self.table_options.options().to_dict(),
@@ -2200,22 +2200,18 @@ class AddDataDialog(QDialog):
             _remember_radar(self._reader_options())
         super().accept()
 
-    def _add_files(self, rows: list, ready: list[int]) -> tuple:
-        """Add the ``ready`` rows: (added (profile, dataset, new), failed, notes, files not
-        added after a Cancel). Files of a measured value with its IP beside it are added one
-        by one (``_add_each``), all others together (``_add_together``)."""
-        if self._both():
-            return self._add_each(rows, ready)
-        return self._add_together(rows, ready)
-
     def _add_together(self, rows: list, ready: list[int]) -> tuple:
         """Read the ``ready`` rows one by one, with a progress dialog whose Cancel stops
         before the next file, then save all of them in one write: everything read is added,
-        or nothing (after a Cancel, or when the write fails). The map's layers and the
-        section are refreshed once, at the end. A file that cannot be read is reported and
-        left out; a profile made for a swath none of whose files was read is not saved."""
+        or nothing (after a Cancel, or when the write fails). With ERT + IP a file's IP
+        values are saved right after its resistivity, in the same write. The map's layers
+        and the section are refreshed once, at the end. A file that cannot be read is
+        reported and left out; a profile made for a swath none of whose files was read is
+        not saved. Returns (added (profile, dataset, new), failed, notes, files not added
+        after a Cancel)."""
         box = self.files_box
         added, failed, notes, saves = [], [], [], []
+        ip = None                                   # ERT + IP: the last file's IP values
         made: dict[str, object] = {}                # swath -> the profile made for it here
         saved: set[str] = set()                     # those of them already among the saves
         progress = self._progress(len(ready))
@@ -2247,12 +2243,18 @@ class AddDataDialog(QDialog):
                         placement = self._file_placement(path, target)
                     shown = (self._preview_read() if path == self._path() and not self._on_map()
                              else None)
+                    if self._both():
+                        self._check_ip(path)
                     one = prepared_data(
                         self.store, placement, on_disk(path), self._reader(),
                         self._file_options(path, box.cells_checked(i), place is not None,
                                            offset),
                         readers.default_name(path, self._reader() or None), self._method(),
                         result=shown, profile=own)
+                    if self._both():
+                        ip = ip_dataset_beside(self.store, one.dataset, Path(path),
+                                               f"{one.dataset.name} IP",
+                                               self._ip_response(path), one.profile)
                 except Exception as exc:            # noqa: BLE001 - one file must not stop all
                     failed.append(plain_error(exc, path, CHOOSE_OTHER, MISSING_FILE))
                     continue
@@ -2261,6 +2263,8 @@ class AddDataDialog(QDialog):
                     changed = own
                     saved.add(own.id)
                 saves.append((changed, one.station_set, one.dataset))
+                if self._both():
+                    saves.append((None, None, ip))
                 added.append((one.profile, one.dataset, one.created or new_swath))
                 unplaced = unplaced_rows(one.dataset.provenance)
                 if unplaced:
@@ -2281,6 +2285,7 @@ class AddDataDialog(QDialog):
         except Exception as exc:                    # noqa: BLE001 - said, nothing added
             return [], failed + [plain_error(exc, self.store.path, CHOOSE_OTHER,
                                              MISSING_FILE)], notes, 0
+        self.ip_dataset = ip
         steps = [lambda: refresh_layers(self.store, self.project)]
         if self.provider is not None:
             steps.append(self.provider.notify_changed)
@@ -2289,77 +2294,6 @@ class AddDataDialog(QDialog):
         except NotRefreshed as exc:                 # saved: never reported as a failure
             notes.append(str(exc))
         return added, failed, notes, 0
-
-    def _add_each(self, rows: list, ready: list[int]) -> tuple:
-        """Add the ``ready`` rows one by one, with a progress dialog that can stop before
-        the next file: (added (profile, dataset, new), failed, notes, files not added after
-        a Cancel). A profile made for a swath none of whose files was added is taken away."""
-        box = self.files_box
-        added, failed, notes = [], [], []
-        made: dict[str, str] = {}                   # swath -> the profile made for it here
-        progress = self._progress(len(ready))
-        stopped = 0                                 # files not added after a Cancel
-        for k, i in enumerate(ready):
-            if progress is not None:
-                progress.setValue(k)
-                progress.setLabelText(ADDING.format(k=k + 1, n=len(ready)))
-                QApplication.processEvents()
-                if progress.wasCanceled():          # before the next file: none half-added
-                    stopped = len(ready) - k
-                    break
-            path, target = rows[i]
-            place, offset, new_swath = box.place(i), None, False
-            try:
-                if place is not None:
-                    offset = box.offset(i)
-                if place is not None and target == FilesBox.NEW:    # the swath's profile
-                    if place.group not in made:
-                        made[place.group] = create_profile(
-                            self.store, Placement(line_xy=self._swath_line(place.group)[0]),
-                            place.swath, self._method(), self.project, self.provider).id
-                        new_swath = True
-                    placement = Placement(profile_id=made[place.group], zero="station1")
-                    xy, _why = self._coordinates(path)      # beside the line as measured
-                    offset = self._measured_offset(
-                        self.store.profile(made[place.group]).chainage.xy, xy)
-                else:
-                    placement = self._file_placement(path, target)
-                # the file shown above was read whole for its preview: not read again (a
-                # file placed by map positions is read on its own target's line)
-                shown = (self._preview_read() if path == self._path() and not self._on_map()
-                         else None)
-                if self._both():                    # before anything of the file is saved
-                    self._check_ip(path)
-                try:
-                    profile, dataset = add_data(
-                        self.store, placement, on_disk(path), self._reader(),
-                        self._file_options(path, box.cells_checked(i), place is not None,
-                                           offset),
-                        readers.default_name(path, self._reader() or None),
-                        self._method(), self.project, self.provider,
-                        result=shown)
-                except NotRefreshed as exc:         # saved: never reported as a failure
-                    profile, dataset = exc.saved
-                    notes.append(str(exc))
-                if self._both():
-                    self._add_ip(dataset, path, dataset.name)
-            except Exception as exc:                # noqa: BLE001 - one file must not stop all
-                failed.append(plain_error(exc, path, CHOOSE_OTHER, MISSING_FILE))
-                continue
-            added.append((profile, dataset, placement.profile_id is None or new_swath))
-            unplaced = unplaced_rows(dataset.provenance)
-            if unplaced:
-                notes.append(f"{_rows_word(unplaced)} of {on_disk(path).name} "
-                             f"{'has' if unplaced == 1 else 'have'} no map position (-9999) "
-                             f"and {'was' if unplaced == 1 else 'were'} left out.")
-        if progress is not None:
-            progress.close()
-            progress.deleteLater()
-        for swath, pid in made.items():             # a swath none of whose files was added
-            if not any(p.id == pid for p, _d, _new in added):
-                self.store.delete_profile(pid)
-                refresh_layers(self.store, self.project)
-        return added, failed, notes, stopped
 
     def _progress(self, n: int, text: str = ADDING):
         """A progress dialog with Cancel for adding (``text``: looking at) ``n`` files (None

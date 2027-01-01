@@ -620,12 +620,22 @@ def add_ip_beside(store: ProjectStore, dataset: Dataset, path: Path, name: str,
     the same profile, placed the same way. ``response``: the IP response file ("" for the measured
     values alone); the resistivity's response is never used. Raises ValueError when the
     file holds no IP values."""
+    beside = ip_dataset_beside(store, dataset, path, name, response)
+    store.save_dataset(beside)
+    if provider is not None:
+        after_save(beside, provider.notify_changed)
+    return beside
+
+
+def ip_dataset_beside(store: ProjectStore, dataset: Dataset, path: Path, name: str,
+                      response: str = "", profile: Profile | None = None) -> Dataset:
+    """The dataset ``add_ip_beside`` saves, nothing saved. ``profile``: the profile of
+    ``dataset`` when it is not saved yet."""
     opts = {k: v for k, v in (dataset.reader_options or {}).items() if k != "response"}
     if response:
         opts["response"] = response
-    return add_model(store, dataset.profile_id, dataset.station_set_id,
-                     Path(path), dataset.reader, opts, name, provider,
-                     kind="ip_model")
+    return model_dataset(store, dataset.profile_id, dataset.station_set_id, Path(path),
+                         dataset.reader, opts, name, kind="ip_model", profile=profile)
 
 
 def add_data(store: ProjectStore, placement: Placement, path: Path, reader: str,

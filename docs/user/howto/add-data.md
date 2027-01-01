@@ -73,8 +73,7 @@ Choose several files in **Browse…** (Ctrl or Shift while clicking). The dialog
 **Add** adds the ready files, each named after its file. When some are not ready, it asks
 first and leaves them out; the message bar says which. With five files or more a progress
 window counts them (*Adding file 12 of 40…*). All files are saved together at the end:
-**Cancel** adds none of them. Only with **Method: ERT + IP** the files are saved one by one, and
-the ones added before **Cancel** stay.
+**Cancel** adds none of them.
 
 ### (d) A seismic reflection section (SEG-Y)
 
