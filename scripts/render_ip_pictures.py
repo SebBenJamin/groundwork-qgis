@@ -153,9 +153,14 @@ def main() -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     finally:
+        import gc
+        gc.collect()                            # lets go of the project file's handles
         shutil.rmtree(tmp, ignore_errors=True)
         if made:
             shutil.rmtree(root, ignore_errors=True)
+        left = root if made and root.exists() else tmp if tmp.exists() else None
+        if left is not None:                    # a file in it was still open
+            print(f"warning: {left} could not be removed: delete it by hand", file=sys.stderr)
 
 
 if __name__ == "__main__":
