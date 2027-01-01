@@ -1,6 +1,9 @@
 """Gridded display of section models: smooth fields, contour lines, coverage fade (no QGIS)."""
 from __future__ import annotations
 
+import threading
+import weakref
+from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -224,15 +227,53 @@ def _triangles(mesh) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
 
 
 def _located(mesh, verts, tris, s, z) -> tuple[np.ndarray, np.ndarray]:
-    """``locate_nodes`` for ``mesh``'s grid; the last grid is kept, so the coverage of a
-    fade (same mesh, same grid) and the 3D view's grid reuse it."""
-    memo = getattr(mesh, "_memo", {})
+    """``locate_nodes`` for ``mesh``'s grid; the last grid is kept on the mesh, so the
+    coverage of a fade (same mesh, same grid) and the 3D view's grid reuse it. Only the
+    lookups used last are kept (``_LOCATED_BUDGET``): a survey of hundreds of fills does
+    not hold every fill's lookup for the whole session."""
+    memo = getattr(mesh, "_memo", None)
     key = (len(s), float(s[0]), float(s[-1]), len(z), float(z[0]), float(z[-1]))
-    hit = memo.get("located")
+    hit = None if memo is None else memo.get("located")
     if hit is None or hit[0] != key:
         hit = (key, *locate_nodes(verts, tris, s, z))
-        memo["located"] = hit
+        if memo is not None:
+            memo["located"] = hit
+    if memo is not None:
+        _keep_located(mesh, hit[1].nbytes + hit[2].nbytes)
     return hit[1], hit[2]
+
+
+#: the most bytes of node lookups (``_located``) kept on their meshes; the one used last is
+#: always kept. Far above what a project of a few dozen fills needs
+_LOCATED_BUDGET = 256 * 2**20
+#: id(mesh) -> (weak reference to the mesh, bytes of its lookup), the one used last at the end
+_located_kept: OrderedDict = OrderedDict()
+_located_lock = threading.Lock()
+
+
+def _keep_located(mesh, nbytes: int) -> None:
+    """``mesh``'s lookup was used now; the lookups used longest ago are let go (taken off
+    their meshes) while all kept together are more than ``_LOCATED_BUDGET``."""
+    with _located_lock:
+        entry = _located_kept.pop(id(mesh), None)
+        if entry is None or entry[0]() is not mesh:
+            try:
+                entry = (weakref.ref(mesh), nbytes)
+            except TypeError:                   # cannot be followed: kept as before
+                return
+        _located_kept[id(mesh)] = (entry[0], nbytes)
+        total = 0
+        for k, (ref, size) in list(_located_kept.items()):
+            if ref() is None:               # the mesh is gone, and its lookup with it
+                del _located_kept[k]
+            else:
+                total += size
+        while total > _LOCATED_BUDGET and len(_located_kept) > 1:
+            _k, (ref, size) = _located_kept.popitem(last=False)
+            old = ref()
+            if old is not None:
+                old._memo.pop("located", None)
+            total -= size
 
 
 def _to_log(v: np.ndarray) -> np.ndarray:

@@ -195,3 +195,95 @@ def test_ert_plus_ip_on_a_file_without_ip_adds_nothing(qgis_app, fake_iface, sto
     assert "no IP values" in dlg.summary_label.text()
     dlg.accept()
     assert dlg.result() != 1 and len(st.datasets(p.id)) == before
+
+
+def _several(fake_iface, store_with_model, tmp_path, n=6):
+    """The dialog with ``n`` IP files for the store's profile, Method ERT + IP; every other
+    file has its own IP response beside it."""
+    from groundwork_geophysics.ui.add_data_dialog import AddDataDialog
+    from groundwork_geophysics.ui.add_data_files import READY
+    st, p, _ = store_with_model
+    files = []
+    for k in range(n):
+        folder = tmp_path / f"survey{k}"
+        folder.mkdir()
+        files.append(_bert_ip(folder).rename(folder / f"line{k}.data"))
+        if k % 2:
+            (folder / f"line{k}_response.vector").write_text("110\n121\n108\n143\n140\n")
+            (folder / f"line{k}_ip_response.vector").write_text("6\n1\n-2\n6\n12\n")
+    dlg = AddDataDialog(fake_iface, st, p.id)
+    dlg.set_files([str(f) for f in files])
+    dlg.method_combo.setCurrentIndex(dlg.method_combo.findData("ert+ip"))
+    for i in range(n):
+        dlg.files_box.set_target(i, p.id)
+    dlg._refresh()
+    assert [dlg.files_box.status(i) for i in range(n)] == [READY] * n
+    return dlg
+
+
+def _stored(st):
+    """Everything in the store, and every other file beside it (the cache)."""
+    folder = Path(st.path).parent
+    beside = sorted(str(f.relative_to(folder)) for f in folder.rglob("*")
+                    if f.is_file() and not f.name.startswith(Path(st.path).name))
+    return [(repr(p), repr(st.station_sets(p.id)), repr(st.datasets(p.id)))
+            for p in st.profiles()], beside
+
+
+def test_several_files_as_ert_plus_ip_add_each_pair_in_order(qgis_app, fake_iface,
+                                                             store_with_model, tmp_path,
+                                                             warnings_shown):
+    st, p, _ = store_with_model
+    before = len(st.datasets(p.id))
+    dlg = _several(fake_iface, store_with_model, tmp_path)
+    dlg.accept()
+    assert dlg.result() == 1, warnings_shown
+    new = st.datasets(p.id)[before:]
+    assert [d.name for d in new] == [n for k in range(6) for n in (f"line{k}", f"line{k} IP")]
+    assert [d.kind for d in new] == ["ert_measured", "ip_measured",
+                                     "ert_misfit", "ip_misfit"] * 3
+    assert [d.reader_options.get("response") for d in new[:4]] == [
+        None, None, "line1_response.vector", "line1_ip_response.vector"]
+    assert dlg.ip_dataset.id == new[-1].id
+    assert [d.id for _p, d in dlg.added] == [d.id for d in new[::2]]
+
+
+def test_cancel_while_adding_several_as_ert_plus_ip_adds_nothing(
+        qgis_app, fake_iface, store_with_model, tmp_path, warnings_shown, monkeypatch):
+    from qgis.PyQt.QtWidgets import QProgressDialog
+    st, _p, _ = store_with_model
+    dlg = _several(fake_iface, store_with_model, tmp_path)
+    before, asked = _stored(st), []
+
+    def cancelled(self):
+        asked.append(self.labelText())
+        return len(asked) > 3
+    monkeypatch.setattr(QProgressDialog, "wasCanceled", cancelled)
+    dlg.accept()
+    assert len(asked) == 4                          # three files were read before the Cancel
+    assert _stored(st) == before
+    assert dlg.result() == 0 and dlg.ip_dataset is None and not dlg.added
+    assert not warnings_shown and not dlg.last_warning      # as for every other method
+    monkeypatch.setattr(QProgressDialog, "wasCanceled", lambda self: False)
+    dlg.accept()                                    # the dialog stayed as it was
+    assert dlg.result() == 1, warnings_shown
+
+
+def test_a_failed_write_of_several_as_ert_plus_ip_adds_nothing(
+        qgis_app, fake_iface, store_with_model, tmp_path, warnings_shown, monkeypatch):
+    st, _p, _ = store_with_model
+    dlg = _several(fake_iface, store_with_model, tmp_path)
+    before, written = _stored(st), []
+    real = type(st)._write_dataset
+
+    def write(self, ds, dataset):
+        written.append(dataset.name)
+        if len(written) == 4:                       # the IP values of the second file
+            raise RuntimeError("disk full")
+        real(self, ds, dataset)
+    monkeypatch.setattr(type(st), "_write_dataset", write)
+    dlg.accept()
+    assert written[3] == "line1 IP"
+    assert _stored(st) == before
+    assert dlg.result() == 0 and dlg.ip_dataset is None and not dlg.added
+    assert "disk full" in dlg.last_error

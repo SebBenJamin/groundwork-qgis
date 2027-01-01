@@ -43,8 +43,10 @@ def _layout_widgets(layout) -> list:
 def _once(widgets: list) -> list:
     """``widgets`` without repeats (a form's spanning row answers to several roles)."""
     out = []
+    seen = set()                    # ids of the kept wrappers (held in ``out``, so stable)
     for w in widgets:
-        if not any(w is o for o in out):
+        if id(w) not in seen:
+            seen.add(id(w))
             out.append(w)
     return out
 
@@ -80,10 +82,11 @@ def reading_order(widget: QWidget) -> list:
         children = [widget.widget(i) for i in range(widget.count())]
     elif widget.layout() is not None:
         laid = _layout_widgets(widget.layout())
+        laid_ids = {id(w) for w in laid}
         # children outside the layout (a collapsible group's button) come first
         loose = [c for c in widget.findChildren(QWidget, options=Qt.FindChildOption
                                                 .FindDirectChildrenOnly)
-                 if c not in laid and not c.isWindow() and _has_tab_stop(c)]
+                 if id(c) not in laid_ids and not c.isWindow() and _has_tab_stop(c)]
         children = loose + laid
     else:
         children = []

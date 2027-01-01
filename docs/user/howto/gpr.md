@@ -303,34 +303,49 @@ A time slice is a map of how strong the reflections are in one time window, made
 radargrams at once. Walls, pits, pipes and fills that are hard to follow from one radargram to
 the next show as shapes on the map. **Groundwork → Time Slices…**:
 
-![The Time Slices dialog: 133 profiles with 931 radargrams ticked, a window from 4 to 10 ns with 6 slices, cell size 0.05 m, gaps filled up to 3 cells, and the three picture steps ticked](../../images/howto/array-time-slices.png)
+![The Time Slices dialog: 133 profiles with 931 radargrams ticked, From 4 to 16 ns cut into 3 slices of 4 ns, cell size 0.05 m with the cell value weighted within an automatic radius, the mean absolute amplitude per trace, dewow, background and levelling ticked, levelling along each line off](../../images/howto/array-time-slices.png)
 
 *Data: Santoro et al. 2026, Archaeological Prospection, <https://doi.org/10.1002/arp.70066>;
 Zenodo record 20817026, CC BY 4.0.*
 
 1. Tick the profiles (**Select All** for the whole survey).
-2. Type the window **From** and **To** in ns after time zero. **Number of slices** above 1 makes
-   that many slices of the same thickness one after the other. With one velocity for all, the
+2. Type the window **From** and **To** in ns after time zero. **Number of slices** above 1 cuts
+   that window into as many slices of the same thickness. With one velocity for all, the
    line below gives the window as depth.
-3. Choose the **Cell size** (all traces in a cell are averaged) and **Fill gaps up to** (empty
-   cells this close to cells with traces take their neighbours' mean; **Off** leaves them
-   empty).
+3. Choose the **Cell size** and the **Cell value**: **Traces in the Cell** averages the traces
+   that fall into each cell, and **Fill gaps up to** lets empty cells this close take their
+   neighbours' mean (**Off** leaves them empty). **Weighted within a Radius** gives each cell
+   the mean of all traces within the **Radius**, nearer ones counting more: calmer, without the
+   speckle of single traces, but what is smaller than the radius is blurred. **Automatic**
+   takes three times the larger of the trace spacing and the distance between lines.
 4. Press **OK**. The slices are made in the background; QGIS's task bar shows the progress and
    can cancel.
 
-Each slice is a GeoTIFF in the folder `<project>_slices` beside the Groundwork file, named
+Each slice is a GeoTIFF in the folder `<project>_groundwork_slices` beside the Groundwork file, named
 after its window (`slice_20-32ns.tif`), and a layer in the group **Time slices**, in grey. Style
 it in QGIS like any raster. The same window made again replaces its file and keeps the layer
 and its style.
 
-The three steps under **Picture** change only the slice, never the radargrams:
+When the radargrams' dominant frequency is known (measured when a slice was made with the
+automatic dewow window) and a slice is thinner than about one period, the line under the window
+says so: such thin slices cut through single wavelets and look speckled.
 
+The steps under **Picture** change only the slice, never the radargrams:
+
+- **Value per trace**: **Mean Absolute Amplitude** of the samples in the window, the
+  **Envelope** (a little calmer), the **RMS** or the **Maximum** (single strong reflections
+  stand out, and so does noise).
 - **Remove drift (dewow)**, with a **Window** fitted to the antenna; **Automatic** fits it to
   each radargram.
 - **Remove background (mean trace of each line)** takes away the antenna's ringing. A flat layer
   along a whole line goes too: read such a layer in the profile.
 - **Level lines and channels** brings every radargram and every profile to the same median, so
   that channels and swaths of different strength do not show as stripes.
+- **Level along each line over** a length (off at first) does the same place by place, with
+  the median over that length along the line: stripes that come and go along a line fade. It
+  costs this: anything that runs along a line for longer than the length is weakened too.
+
+The layer's metadata (**Layer Properties → Metadata**) says how the slice was made.
 
 Reading a slice:
 

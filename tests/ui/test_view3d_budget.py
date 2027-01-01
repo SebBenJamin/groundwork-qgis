@@ -129,7 +129,8 @@ def test_a_project_saved_with_heavier_pictures_recovers(three, monkeypatch):
     assert set(out) == set(old) and all(la.isValid() for la in out.values())
     assert all(out[pid] is old[pid] for pid in old)            # the same layers, refilled
     assert sum(_pixels(out).values()) <= total // 4 * 1.02
-    left = sorted(f.name for f in cloud_folder(st).iterdir())
+    from groundwork_geophysics.section.cache_files import KEPT_LOOKS
+    left = sorted(f.name for f in cloud_folder(st).iterdir() if f.name != KEPT_LOOKS)
     assert left == sorted(n for la in out.values() for n in (
         _picture_file(la).name, _picture_file(la).with_suffix(".glb").name))
 

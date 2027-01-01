@@ -139,3 +139,35 @@ def test_a_radar_source_names_the_channel_and_the_reading():
                                                                   "interval_unit": "ps"})
     assert split_source("D:/x/odd|name.sgy")[1] == {}                    # no source: a path
     assert radar_source(s, {"channel": 4}).endswith("channel=4;interval_unit=ps")
+
+
+def test_positions_alone_read_fewer_header_columns_and_give_the_same(tmp_path, monkeypatch):
+    """Without the file's headers at hand, the positions read only the columns they need;
+    what comes out, and every refusal, is what the whole headers give."""
+    tracks = [_track(12, side=-0.08 * c) for c in range(3)]
+    files = [write_pass_file(tmp_path / "pass.sgy", tracks),
+             write_channel_file(tmp_path / "Line_009_C1.sgy", _track(), side_dt_ns=0.0967)]
+    sources = [radar_source(files[0], {"channel": c}) for c in (1, 3)] + [str(files[1])]
+    columns = []
+    real = segy_radar._scan
+
+    def counted(segyio, f, path, endian, until=None):
+        attributes = f.attributes
+        f.attributes = lambda field: columns.append(field) or attributes(field)
+        return real(segyio, f, path, endian, until)
+    monkeypatch.setattr(segy_radar, "_scan", counted)
+    for source in sources:
+        segy_radar._CACHE.clear()
+        columns.clear()
+        lean = segy_radar.gps_positions(source)[0]
+        few = len(columns)
+        segy_radar.inspect(source)                  # the whole headers, kept
+        assert len(columns) > few
+        np.testing.assert_array_equal(lean, segy_radar.gps_positions(source)[0])
+    segy_radar._CACHE.clear()
+    with pytest.raises(ValueError, match="channel 7 is not in the file"):
+        segy_radar.gps_positions(radar_source(files[0], {"channel": 7}))
+    flat = write_segy(tmp_path / "flat.sgy", radar_traces(10, 32), dt_us=100, fmt=5,
+                      text="GPR line 3, 500 MHz")
+    with pytest.raises(ValueError, match="hold no positions"):
+        segy_radar.gps_positions(flat)

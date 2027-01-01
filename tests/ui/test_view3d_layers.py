@@ -648,7 +648,7 @@ def test_contours_come_from_the_cache_after_a_restart(setup, monkeypatch):
     assert calls == []
 
 
-def test_switching_back_to_cells_removes_the_cloud(setup):
+def test_switching_back_to_cells_removes_the_cloud_and_keeps_its_file(setup):
     from qgis.core import QgsPointCloudLayer
 
     from groundwork_geophysics.ui.view3d_layers import sync
@@ -658,11 +658,11 @@ def test_switching_back_to_cells_removes_the_cloud(setup):
     path = Path(sync(st, provider, prj, create=True)["clouds"]["d"].source())
     _mode(provider, p, "cells")
     out = sync(st, provider, prj)                 # a redraw, not the dialog
-    sync(st, provider, prj)                       # a file still held is removed next time
+    sync(st, provider, prj)
     assert not out.get("clouds")
     assert not [la for la in prj.mapLayers().values() if isinstance(la, QgsPointCloudLayer)]
     assert out["models"].featureCount() > 0      # the cells come back by themselves
-    assert not path.exists()
+    assert path.exists()                          # kept for a switch back
 
 
 def test_a_scale_change_rewrites_the_file_and_keeps_the_users_style(setup):
@@ -888,8 +888,9 @@ def test_pictures_are_one_tiled_scene_per_profile_and_nothing_else(setup):
     assert isinstance(picture, QgsTiledSceneLayer) and picture.isValid()
     assert picture.name() == "P1"
     assert {"models", "clouds", "contours"}.isdisjoint(out)
-    files = sorted(f.suffix for f in cloud_folder(st).iterdir())
-    assert files == [".glb", ".json"]
+    from groundwork_geophysics.section.cache_files import KEPT_LOOKS
+    files = sorted(f.suffix for f in cloud_folder(st).iterdir() if f.name != KEPT_LOOKS)
+    assert files == [".glb", ".json"]                   # (and the record of what they show)
     assert prj.layerTreeRoot().findLayer(picture.id()).parent().name() == PICTURES_GROUP
     assert "1 section picture" in shown_summary(out)
 
@@ -1011,7 +1012,7 @@ def test_the_picture_follows_the_interpretations_2d_style(setup):
     assert sync(st, provider, prj)["pictures"][p.id].source() != red
 
 
-def test_back_to_the_section_look_removes_the_pictures(setup):
+def test_back_to_the_section_look_removes_the_picture_layers(setup):
     from groundwork_geophysics.ui.view3d_layers import (PICTURES_GROUP, cloud_folder,
                                                         pictures_3d, sync)
     st, p, provider, prj = setup
@@ -1021,7 +1022,7 @@ def test_back_to_the_section_look_removes_the_pictures(setup):
     out = sync(st, provider, prj, create=True)
     sync(st, provider, prj)
     assert not pictures_3d(prj) and out["models"].featureCount() > 0
-    assert not list(cloud_folder(st).glob("*.json"))
+    assert [f.name for f in cloud_folder(st).glob(f"{p.id}-*.json")]   # kept for a switch back
     assert prj.layerTreeRoot().findGroup(PICTURES_GROUP) is None
 
 
@@ -1795,3 +1796,122 @@ def test_a_local_profiles_soundings_stay_out_of_3d_as_its_boreholes(setup, monke
     _choose(prj, boreholes=[p.id])
     monkeypatch.setattr(provider, "is_local", lambda pid: True)
     assert _borehole_rows(st, provider, prj, read_choice(prj)) == []
+
+
+def test_a_refill_with_nothing_changed_does_not_gather_the_boreholes_again(setup, monkeypatch):
+    """OK again (a model ticked, the same boreholes) keeps the columns as they are without
+    gathering them; a change told by the section data, a hidden borehole, a renamed source
+    layer or another width gathers them again, as the first time."""
+    from qgis.core import QgsVectorLayer
+
+    from groundwork_geophysics.ui import view3d_layers
+    st, p, provider, prj = setup
+    source = QgsVectorLayer("Point?crs=EPSG:25832", "Drillings", "memory")
+    prj.addMapLayer(source)
+    provider.context_source = lambda profile: ContextItems(
+        points=[replace(_borehole(), layer_id=source.id())])
+    provider.notify_changed()
+    _choose(prj, ["d"], [p.id])
+    gathered = []
+    real = view3d_layers._borehole_rows
+    monkeypatch.setattr(view3d_layers, "_borehole_rows",
+                        lambda *a, **k: gathered.append(1) or real(*a, **k))
+
+    def columns(**kw):
+        lyr = view3d_layers.sync(st, provider, prj, create=True, **kw)["boreholes"]
+        return lyr, sorted((f["borehole"], f["layer"], f["text"], f.geometry().asWkt(3))
+                           for f in lyr.getFeatures())
+    lyr, first = columns()
+    assert len(gathered) == 1 and len(first) == 2
+    assert columns() == (lyr, first) and len(gathered) == 1
+    provider.notify_redraw()                            # e.g. a style: asked again
+    assert columns() == (lyr, first) and len(gathered) == 2
+    source.setName("Logs")
+    assert columns()[1] == [(b, "Logs", t, g) for b, _l, t, g in first]
+    assert len(gathered) == 3
+    provider.set_boreholes_hidden(p.id, [(source.id(), "B1")], True)
+    assert columns()[1] == [] and len(gathered) == 4
+    provider.set_boreholes_hidden(p.id, [(source.id(), "B1")], False)
+    _choose(prj, ["d"], [p.id], borehole_width=3.0)
+    assert len(columns()[1]) == 2 and len(gathered) == 5
+    provider.context_source = lambda profile: ContextItems(points=[])   # no notice told
+    assert columns()[1] == [] and len(gathered) == 6
+
+
+def test_one_refill_takes_each_pictures_interpretation_once(setup, monkeypatch):
+    """Preparing and filling a section picture that paints the interpretation snapshot the
+    profile once in one refill."""
+    from groundwork_geophysics.ui import view3d_layers
+    from groundwork_geophysics.ui.view3d_prepare import pending_3d, run_job3d
+    st, p, provider, prj = setup
+    _choose(prj, ["d"], looks={"d": "picture"}, interpretation=True)
+    snaps = []
+    real = type(provider).snapshot
+    monkeypatch.setattr(type(provider), "snapshot",
+                        lambda self, pid, *a, **k: snaps.append(pid) or real(self, pid, *a, **k))
+    with view3d_layers.one_refill():
+        for job in pending_3d(st, provider, prj):
+            run_job3d(job)
+        out = view3d_layers.sync(st, provider, prj, create=True)
+    assert p.id in out["pictures"] and snaps == [p.id]
+
+
+def test_a_style_change_recolours_soundings_coloured_by_the_section(setup, monkeypatch):
+    """Soundings coloured by their section's scale take a new scale at the style refill, as
+    the section does; boreholes and soundings with their own colours are left alone."""
+    from groundwork_geophysics.core.context_settings import SoundingSetting
+    from groundwork_geophysics.ui.view3d_layers import sync
+    st, p, provider, prj = setup
+    _with_sounding(provider)
+    _choose(prj, ["d"], [p.id])
+    lyr = sync(st, provider, prj, create=True)["boreholes"]
+
+    def colours():
+        return sorted((f["borehole"], f["top"], f["color"]) for f in lyr.getFeatures())
+    before = colours()
+    ids = sorted(f.id() for f in lyr.getFeatures())
+    from groundwork_geophysics.ui import view3d_layers
+    asked = []
+    real = view3d_layers._borehole_rows
+    monkeypatch.setattr(view3d_layers, "_borehole_rows",
+                        lambda *a, **k: asked.append(k.get("only")) or real(*a, **k))
+    style = provider.style("d")
+    provider.set_style("d", replace(style, scale=replace(style.scale, vmax=style.scale.vmax)))
+    sync(st, provider, prj, boreholes=False)               # the same scale: nothing to do
+    assert asked == [] and colours() == before
+    provider.set_style("d", replace(style, scale=replace(style.scale, cmap="viridis")))
+    assert sync(st, provider, prj, boreholes=False)["boreholes"] is lyr
+    after = colours()
+    assert asked == [p.id]                                  # only that profile, recoloured
+    assert sorted(f.id() for f in lyr.getFeatures()) == ids
+    monkeypatch.setattr(view3d_layers, "_borehole_rows", real)
+    assert [c for c in after if c[0] == "B1"] == [c for c in before if c[0] == "B1"]
+    sounding = [c for c in after if c[0] == "T1"]
+    assert sounding != [c for c in before if c[0] == "T1"]
+    assert sounding == [c for c in _full_refill_colours(st, provider, p) if c[0] == "T1"]
+    # coloured by the layer's style: a section style changes nothing
+    own = SoundingSetting("pts", log_layer_id="tab", value_field="rho", method="tem",
+                          colour="style")
+    provider.context_source = lambda profile: ContextItems(
+        points=[_borehole(), _sounding()], sounding_views={0: own})
+    provider.notify_changed()
+    sync(st, provider, prj)
+    kept = colours()
+    style = provider.style("d")
+    provider.set_style("d", replace(style, scale=replace(style.scale, cmap="turbo")))
+    rows = []
+    monkeypatch.setattr(view3d_layers, "_borehole_rows",
+                        lambda *a, **k: rows.append(1) or real(*a, **k))
+    sync(st, provider, prj, boreholes=False)
+    assert rows == [] and colours() == kept
+
+
+def _full_refill_colours(st, provider, p):
+    """The columns' colours as a full refill into a project of its own makes them."""
+    from qgis.core import QgsProject
+
+    from groundwork_geophysics.ui.view3d_layers import sync
+    other = QgsProject()
+    _choose(other, ["d"], [p.id])
+    lyr = sync(st, provider, other, create=True)["boreholes"]
+    return sorted((f["borehole"], f["top"], f["color"]) for f in lyr.getFeatures())

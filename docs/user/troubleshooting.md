@@ -48,7 +48,7 @@ without it.
 |---|---|---|
 | Reflectors too shallow or too deep against boreholes | The velocity does not fit. One velocity for a deep section is increasingly wrong with depth | Type the velocity, or a velocity function, from the processing report in [Dataset info](howto/dataset-info.md) |
 | The whole section too high or too low | Time zero is at the wrong height | **Time zero is** and **Height of time zero** in Dataset info: the datum from the processing report. With velocities from the processing sheet, choose **At a fixed height**, not **corrected to the ground** |
-| The depths are far off, by a factor | The sample step is wrong (files in depth, radar exported as SEG-Y) | Correct **Sample step** in Dataset info |
+| The depths are far off, by a factor | The sample step is wrong (files in depth) | Correct **Sample step** in Dataset info. Radar exported as SEG-Y: add it with **Method: GPR** ([SEG-Y radargrams](howto/gpr.md#seg-y-radargrams)) |
 | "Enter the velocity in m/s." | A time section has no velocity, and Groundwork assumes none | Type it in Add Data or Dataset info |
 
 Drawings stay at their heights when the section moves; Groundwork asks first.
@@ -86,8 +86,8 @@ so is everything above the ground line in a section corrected to the ground. To 
 | The radargram is a thin strip, or shows noise far below the reflections | The whole record is drawn, often much deeper than the radar reached | **Show down to (m)** in **Display…**, for example 8 m; empty again shows the whole record |
 | The radargram is longer or shorter than the line | The wheel measures along the ground; the line is straight between its ends | Usually right as it is. Fit it with **From** and **To** only when both points are better than the wheel ([fitting](howto/gpr.md#fitting-a-file-between-two-points)) |
 | Vertical seams in the radargram | Steps of the elevation model under it | **Smooth the ground over (m)** in Dataset info, for example 2 m |
-| "…holds 2 channels; Groundwork reads single-channel files." | A GSSI file of a multi-channel system | Not read yet. One channel exported as SEG-Y from the radar software loads as a reflection section |
-| "…the header file … is missing beside it." | A pulseEKKO `.DT1` without its `.HD`, or the other way round | Put both files with the same name in one folder |
+| "…holds 2 channels; Groundwork reads single-channel files." | A GSSI file of a multi-channel system | Not read yet. Export it as SEG-Y from the radar software: it loads as a radargram ([SEG-Y radargrams](howto/gpr.md#seg-y-radargrams)) |
+| "…the header file … is missing beside it." | A pulseEKKO `.DT1` without its `.HD` or an ImpulseRadar `.iprb` without its `.iprh`; the other way round the message names the trace file or the data file | Put both files with the same name in one folder |
 
 ## Local sections (no heights)
 
@@ -142,13 +142,15 @@ at one place.
 | A profile is greyed out in **Show in 3D…** | A local section | Give it a [reference height](howto/reference-height.md) |
 | A curtain hides under the terrain | The terrain is on and the model lies below it | Switch the terrain off, or **Cut 3D View Along Profile** with the section panel's **3D** button |
 | The 3D view turns white or hangs | A large web layer (WFS) loads for the 3D view | Switch such layers off while you use the 3D view, or save a local copy (right-click → **Export → Save Features As…**) |
+| "The models shown as cells make … cells in 3D. They need about … GB of memory, and … GB is free now" | Many or very fine models are to be shown as cells, and that would take much of the memory free at this moment | **Choose Another Look** builds nothing and goes back to **Show in 3D…**: set **Show All As** to **Point Cloud** or **Section Picture**, which need far less memory, or tick fewer models. **Show as Cells Anyway** builds the cells; QGIS may become very slow or close ([why](howto/3d-view.md#working-with-the-layers)) |
 | Point-cloud curtains look black from a distance | The cloud shows only some of its points; eye-dome lighting darkens each lone point | Layer properties → **3D View** → **Maximum screen space error** 0.1 px (the plugin sets this for its own clouds) |
 
 ## Large models
 
 | What you see | Usual cause | Fix |
 |---|---|---|
-| "Reading Line 7 (2 of 4)…" for a while when a profile first opens | The models are read for the first time; large files on a slow drive (a USB stick) take longest | Wait, or cancel in QGIS's status bar; next time they come from the `_cache` folder at once. Read over-fine exports as [coarser cells](howto/add-data.md) when adding them |
+| "Reading Line 7 (2 of 4)…" for a while when a profile first opens | The models are read for the first time; large files on a slow drive (a USB stick) take longest | Wait, or cancel in QGIS's status bar; next time they come from the `_cache` folder at once. Read over-fine exports as [coarser cells](howto/add-data.md#very-fine-models) when adding them |
+| The project folder has grown very large | The files Groundwork keeps beside the project so that it opens fast: radargrams as read, their pictures, looks of the 3D view | **Groundwork → Cache…** shows them by kind. **Delete Leftovers** is always safe: nothing uses those files. **Delete Selected…** and **Delete All…** are safe too, but what is needed is made again, which takes time once. **Keep the cache under** sets a limit in GB if you want one ([The cache](howto/projects-and-profiles.md#the-cache)) |
 | The geology strip comes a moment after the section | It comes from a web layer and is fetched in the background the first time | Nothing to do: it is remembered per profile afterwards |
 | A change on a web service does not show in the strip | The strip is remembered per profile | Right-click the **Profile** list → **Refresh Web Layers** |
 | The smooth field looks linear though another interpolation is chosen | The method could not be used for this model (for example, not enough memory) | **View → Panels → Log Messages**, tab **Groundwork**, says why; try **Inverse distance**, or a coarser grid cell |

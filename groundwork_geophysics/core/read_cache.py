@@ -13,6 +13,15 @@ from pathlib import Path
 
 import numpy as np
 
+#: the format of a remembered read; it is part of every read's key (``section.data``), so a
+#: read made under another number is never used. It MUST be raised whenever what a read file
+#: holds changes (the arrays and meta written here) or whenever a reader fills a result
+#: differently (a reader fix that changes values, positions, provenance or the trace
+#: section): the cache is not tied to the plugin's version, so nothing else makes an update
+#: read the files again. ``tests/core/test_read_cache_format.py`` pins the stored layout of
+#: this number
+READ_FORMAT = 5
+
 
 def _temporary(path: Path) -> Path:
     """A temporary name beside ``path`` that no other writer (thread, process) uses."""
@@ -36,6 +45,8 @@ def _trace_arrays(result) -> dict:
     arrays = {"amplitudes": t.amplitudes, "x": t.x, "meta": np.array(json.dumps(meta, default=str))}
     if t.numbers is not None:
         arrays["numbers"] = t.numbers
+    if result.positions is not None:
+        arrays["positions"] = result.positions
     return arrays
 
 
@@ -86,11 +97,24 @@ def load_result(path: Path):
                 traces = TraceSection(data["amplitudes"], data["x"], meta["first"], meta["step"],
                                       meta["domain"], numbers=numbers, quantity=meta["quantity"],
                                       unit=meta["unit"])
-                return ReaderResult(None, meta["z_kind"], provenance, traces=traces)
+                positions = data["positions"] if "positions" in data.files else None
+                return ReaderResult(None, meta["z_kind"], provenance, traces=traces,
+                                    positions=positions)
             coverage = data["coverage"] if "coverage" in data.files else None
             mesh = SectionMesh(data["vertices"], data["cells"], data["values"],
                                meta["quantity"], meta["unit"], coverage=coverage,
                                coverage_cut=meta.get("coverage_cut"))
             return ReaderResult(mesh, meta["z_kind"], provenance)
+    except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile):
+        return None
+
+
+def load_positions(path: Path) -> np.ndarray | None:
+    """The trace positions kept with the remembered read at ``path``
+    (``ReaderResult.positions``) without its samples; None when there is no such read or it
+    keeps none."""
+    try:
+        with np.load(path, allow_pickle=False) as data:
+            return data["positions"] if "positions" in data.files else None
     except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile):
         return None

@@ -20,7 +20,9 @@ import hashlib
 import json
 import os
 import re
+import time
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -454,9 +456,11 @@ def _layer(store, project, kind: str, wanted: bool, create: bool) -> QgsVectorLa
     return layer
 
 
-def _edit(layer: QgsVectorLayer, drop_ids, features) -> list[int]:
+def _edit(layer: QgsVectorLayer, drop_ids, features, update: bool = True) -> list[int]:
     """Delete ``drop_ids`` and add ``features`` through the provider (by id, so a filter on
-    the layer never hides a feature from it); the ids of the added features."""
+    the layer never hides a feature from it); the ids of the added features. Without
+    ``update`` the caller asks the 3D view to rebuild the layer once, after all its edits
+    (``_updated``)."""
     provider = layer.dataProvider()
     if drop_ids:
         provider.deleteFeatures(list(drop_ids))
@@ -464,13 +468,19 @@ def _edit(layer: QgsVectorLayer, drop_ids, features) -> list[int]:
     if features:
         ok, out = provider.addFeatures(features)
         added = [f.id() for f in out] if ok else []
+    if update:
+        _updated(layer)
+    return added
+
+
+def _updated(layer: QgsVectorLayer) -> None:
+    """The layer's features changed: its extent, the map and the 3D view follow."""
     layer.updateExtents()
     layer.triggerRepaint()
     try:
         layer.trigger3DUpdate()
     except AttributeError:
         pass
-    return added
 
 
 def _fresh(layer: QgsVectorLayer) -> dict:
@@ -507,6 +517,12 @@ def _threshold(section_layer) -> float | None:
 
 
 def _model_features(layer, profile, dataset, section_layer, gap: float) -> list[QgsFeature]:
+    return cell_features(layer.fields(), profile, dataset, section_layer, gap)
+
+
+def cell_features(fields, profile, dataset, section_layer, gap: float) -> list[QgsFeature]:
+    """The model's cells as features with ``fields`` (any thread: plain NumPy and feature
+    objects, no layer)."""
     from ..core.colors import ColorScale
     from ..core.view3d import curtain_arrays, faces_wkb
     mesh = section_layer.mesh
@@ -514,7 +530,6 @@ def _model_features(layer, profile, dataset, section_layer, gap: float) -> list[
     cells = curtain_arrays(mesh, profile.chainage, scale.rgba(mesh.values),
                            _threshold(section_layer), gap,
                            keep_faded=section_layer.style.fade_mode != "blank")
-    fields = layer.fields()
     head = [profile.id, profile.name, dataset.id, dataset.name or dataset.id]
     colours = ["#%02x%02x%02x" % tuple(rgb) for rgb in cells.rgb.tolist()]
     out = []
@@ -545,23 +560,87 @@ def _chosen_models(store, choice: Choice) -> list[tuple]:
             for d in of_profile.get(profile.id, ())]
 
 
-def _drop(layer, built: dict, dataset_id: str) -> None:
+def paints_interpretation(store, choice: Choice) -> bool:
+    """Whether a section picture of the choice paints the interpretation: only then does an
+    edit of the interpretation change anything in 3D."""
+    if not choice.interpretation or not choice.models:
+        return False
+    if any(choice.looks.get(m) == "picture" for m in choice.models):
+        return True
+    return any(choice.look_for(d) == "picture" for _p, d in _chosen_models(store, choice))
+
+
+def _drop(layer, built: dict, dataset_id: str, update: bool = True) -> bool:
     entry = built.pop(dataset_id, None)
     if entry is not None:
-        _edit(layer, entry[1], [])
+        _edit(layer, entry[1], [], update)
+    return entry is not None
+
+
+#: the answers of the refill under way (``one_refill``), else None
+_refill: dict | None = None
+
+
+@contextmanager
+def one_refill():
+    """One refill of the 3D layers (preparing, filling, the box of what is shown), with no
+    return to the event loop inside: the chosen models are gathered (``_gather``) and each
+    profile asked whether it is local once while the section data stays as it is (the
+    provider's ``answers_key``), not by each step again. Nested refills are one refill."""
+    global _refill
+    if _refill is not None:
+        yield
+        return
+    _refill = {"local": {}, "gathered": None}
+    try:
+        yield
+    finally:
+        _refill = None
+
+
+def _answers_key(provider, profile_id: str):
+    """The provider's ``answers_key`` (None for one without: nothing is remembered)."""
+    key = getattr(provider, "answers_key", None)
+    try:
+        return None if key is None else (id(provider), profile_id, *key(profile_id))
+    except Exception:
+        return None
 
 
 def _is_local(provider, profile_id: str) -> bool:
+    memo = _refill
+    key = None if memo is None else _answers_key(provider, profile_id)
+    if key is not None and key in memo["local"]:
+        return memo["local"][key]
     try:
-        return bool(provider.is_local(profile_id))
+        answer = bool(provider.is_local(profile_id))
     except Exception:
-        return False
+        answer = False
+    if key is not None:
+        memo["local"][key] = answer
+    return answer
 
 
 def _gather(store, provider, choice: Choice) -> list[tuple]:
     """(profile, dataset, section layer or None) of every chosen model that still exists;
     None for a model on a local profile (no real heights: not in 3D) or one whose profile
-    could not be read (logged)."""
+    could not be read (logged). Inside ``one_refill`` gathered once for the same choice
+    while the section data stays as it is."""
+    memo = _refill
+    if memo is None:
+        return _gather_now(store, provider, choice)
+    key = (id(store), _answers_key(provider, ""))
+    kept = memo["gathered"]
+    if key[1] is not None and kept is not None and kept[0] == key and kept[1] == choice:
+        return list(kept[2])
+    gathered = _gather_now(store, provider, choice)
+    # the key after the gather: reading the models may have told a change
+    after = (id(store), _answers_key(provider, ""))
+    memo["gathered"] = (after, choice, list(gathered)) if after == key else None
+    return gathered
+
+
+def _gather_now(store, provider, choice: Choice) -> list[tuple]:
     out, by_profile = [], {}
     for profile, d in _chosen_models(store, choice):
         if profile.id not in by_profile:
@@ -734,9 +813,13 @@ def _sync_models(store, project, chosen, create: bool, gaps: dict):
         return None
     _upgrade_models(layer)
     built = _fresh(layer)
+    ready = dict(_cells_ready)                  # taken now, or out of date after this fill
+    _cells_ready.clear()
+    names = layer.fields().names()
+    changed = False                             # the 3D view rebuilds the layer once
     for profile, d, section_layer in chosen:
         if not _shown(section_layer):
-            _drop(layer, built, d.id)
+            changed |= _drop(layer, built, d.id, update=False)
             if section_layer is not None and section_layer.error:
                 _log(f"3D view: '{d.name or d.id}' left out: {section_layer.error}")
             continue
@@ -744,18 +827,81 @@ def _sync_models(store, project, chosen, create: bool, gaps: dict):
         signature = (_signature(section_layer, profile), profile.name, d.name, gap)
         if d.id in built and built[d.id][0] == signature:
             continue
+        # made in the Prepare 3D task; let go of here once in the layer
+        made = ready.pop((d.id, signature), None)
         try:
-            features = _model_features(layer, profile, d, section_layer, gap)
+            if made is not None and made[0] == names:
+                features = made[1]
+            else:
+                features = _model_features(layer, profile, d, section_layer, gap)
         except Exception as exc:
             _log(f"3D view: '{d.name or d.id}' could not be shown: {exc}")
-            _drop(layer, built, d.id)
+            changed |= _drop(layer, built, d.id, update=False)
             continue
+        made = None
         old = built[d.id][1] if d.id in built else []
-        built[d.id] = (signature, _edit(layer, old, features))
+        built[d.id] = (signature, _edit(layer, old, features, update=False))
+        features = None
+        changed = True
     wanted = {d.id for _p, d, _la in chosen}
     for gone in [i for i in built if i not in wanted]:
-        _drop(layer, built, gone)
+        changed |= _drop(layer, built, gone, update=False)
+    if changed:
+        _updated(layer)
     return layer
+
+
+#: (dataset id, cells signature) -> (field names, features): cells made in the Prepare 3D
+#: task (``cells_pending``, ``keep_cells``), taken by the next fill (``_sync_models``)
+_cells_ready: dict = {}
+
+
+def _cell_plan(provider, gathered, choice: Choice) -> list:
+    """(profile, dataset, section layer, gap, signature) of the models shown as cells, as
+    ``_sync`` and ``_sync_models`` work them out."""
+    from ..core.view3d import curtain_gap
+    look = {d.id: choice.look_for(d) for _p, d, _la in gathered}
+    cells = [(p, d, la) for p, d, la in gathered
+             if look[d.id] == "section" and (not _shown(la) or _as_cells(la))]
+    pictured = [(p, d, la) for p, d, la in gathered if look[d.id] == "picture"]
+    gaps, _picture_gaps = _stack_gaps(provider, [c for c in cells if _shown(c[2])],
+                                      [c for c in pictured if _pictured(c[2])])
+    out = []
+    for profile, d, section_layer in cells:
+        if not _shown(section_layer):
+            continue
+        gap = gaps.get(d.id) or curtain_gap(profile.chainage.length)
+        out.append((profile, d, section_layer, gap,
+                    (_signature(section_layer, profile), profile.name, d.name, gap)))
+    return out
+
+
+def model_fields():
+    """The fields of "Models in 3D" (a copy)."""
+    from qgis.core import QgsFields
+    geometry, fields, _name, _style = _KINDS["models"]
+    return QgsFields(QgsVectorLayer(f"{geometry}?{fields.lstrip('&')}", "", "memory").fields())
+
+
+def cells_pending(project, provider, gathered, choice: Choice) -> list:
+    """(profile, dataset, section layer, gap, signature) of the models whose cells the next
+    fill would make anew and that are not made yet (main thread)."""
+    layer = layers_3d(project).get("models")
+    built = _built.get(layer.id(), {}) if layer is not None and layer.property(_FILLED) \
+        else {}
+    return [plan for plan in _cell_plan(provider, gathered, choice)
+            if not (plan[1].id in built and built[plan[1].id][0] == plan[4])
+            and (plan[1].id, plan[4]) not in _cells_ready]
+
+
+def short_hash(value) -> str:
+    """A short name for ``value`` (within one session: ``hash`` of arrays is not stable)."""
+    return hashlib.sha1(repr(value).encode(), usedforsecurity=False).hexdigest()[:10]
+
+
+def keep_cells(dataset_id: str, signature, fields, features) -> None:
+    """Cells made in the Prepare 3D task, for the next fill (main thread)."""
+    _cells_ready[(dataset_id, signature)] = (fields.names(), features)
 
 
 # -- smooth models as point clouds, contours as lines ---------------------------------------
@@ -986,13 +1132,152 @@ def _drop_cloud(project, layer) -> None:
     project.removeMapLayer(layer.id())
 
 
-def _sync_clouds(store, provider, project, chosen, may_create, retry, topo_of) -> dict:
-    """A point cloud for each of ``chosen`` (shown models standing as a cloud)."""
+# -- looks not shown: their files stay for a switch back -------------------------------------
+def _layer_signature(section_layer, profile, topo) -> str:
+    """What a section picture shows of one of its layers (for a model: its cloud's
+    signature, ``_cloud_signature``)."""
+    if section_layer.mesh is not None:
+        return _cloud_signature(section_layer, profile, topo)
+    return _trace_signature(section_layer, profile, topo)
+
+
+def _name_signature(path: Path, owner: str) -> str:
+    """The signature in the name of a file ``<owner>-<signature>.las`` or ``.json``."""
+    stem = path.name.rsplit(".", 1)[0]
+    return stem[len(owner) + 1:] if stem.startswith(f"{owner}-") else ""
+
+
+class _Looks:
+    """The record of the clouds and pictures in the 3D folder (``cache_files.KEPT_LOOKS``),
+    for one fill: what each file shown is made of (its parts: dataset id -> the signature of
+    what it shows of that model), and which files of a look the user switched away from are
+    kept, so that switching back takes them up instead of making them again. A kept file
+    stays while every model it shows is still in the project and, where the fill has read
+    it (``gathered``), shows the same as when it was made; then a switch back finds it under
+    the name the fill works out (the name is the signature). Otherwise it is deleted as
+    before; deleting one by hand only means it is made again."""
+
+    def __init__(self, store, gathered=(), topo_of=None):
+        from ..section.cache_files import read_looks
+        self.folder = cloud_folder(store)
+        self.files = read_looks(self.folder)
+        self._before = json.dumps(self.files, sort_keys=True)
+        self.by_id = {d.id: (profile, la) for profile, d, la in gathered}
+        self.topo_of = topo_of
+
+    def judge(self, record: dict) -> bool | None:
+        """True: every model of ``record`` is read in this fill and shows the same as when
+        its file was made; False: one shows otherwise now; None: not every one can be told
+        (not ticked, or not readable now)."""
+        parts = record.get("parts") or {}
+        if not parts:
+            return False
+        told = True
+        for did, signature in parts.items():
+            hit = self.by_id.get(did)
+            if hit is None or not _pictured(hit[1]) or self.topo_of is None:
+                told = False
+                continue
+            profile, la = hit
+            if record.get("look") == "picture" and profile.id != record.get("owner"):
+                return False
+            if record.get("look") == "cloud" and la.mesh is None:
+                told = False
+                continue
+            if _layer_signature(la, profile, self.topo_of(profile.id)) != signature:
+                return False
+        return True if told else None
+
+    def shown(self, path: Path, look: str, owner: str, parts: dict) -> None:
+        """``path`` is shown as ``owner``'s ``look``: a file of the same look kept for the
+        same model or profile no longer fits it and goes."""
+        entry = {"look": look, "owner": owner, "parts": dict(parts), "kept": 0}
+        if self.files.get(path.name) == entry:
+            return
+        self.files[path.name] = entry
+        for name, other in list(self.files.items()):
+            if name != path.name and other.get("kept") and other.get("look") == look \
+                    and other.get("owner") == owner:
+                self._delete(name)
+
+    def keep(self, path: Path | None, look: str, owner: str) -> bool:
+        """Keep ``path``, shown as ``owner``'s ``look`` until now, for a switch back; False
+        (let it go as before) when it is not the plugin's file, is not all there, or cannot
+        be told to fit its model now."""
+        from ..section.cache_files import same_path
+        if path is None or same_path(path.parent) != same_path(self.folder) \
+                or not _OWN_NAME.match(path.name) \
+                or not all(f.exists() for f in _companions(path) if f.suffix != ".laz"):
+            return False
+        record = self.files.get(path.name)
+        if record is None and look == "cloud":        # shown before the record was kept
+            record = {"look": look, "owner": owner,
+                      "parts": {owner: _name_signature(path, owner)}, "kept": 0}
+        if record is None or record.get("look") != look or record.get("owner") != owner \
+                or self.judge(record) is not True:
+            return False
+        record = dict(record, kept=time.time())
+        self.shown(path, look, owner, record["parts"])  # an older one kept for it goes
+        self.files[path.name] = record
+        _stale.difference_update(_companions(path))
+        return True
+
+    def kept_paths(self) -> set:
+        return {self.folder / name for name, r in self.files.items() if r.get("kept")}
+
+    def check(self, store, in_use: set) -> None:
+        """After a fill: forget the files neither shown nor kept, and delete the kept ones
+        that no longer fit: their model or profile is gone, or shows otherwise now."""
+        from ..section.cache_files import kept_look, same_path
+        shown = {same_path(p) for p in in_use}
+        ids = None
+        for name, record in list(self.files.items()):
+            path = self.folder / name
+            if not path.exists():
+                if record.get("kept"):
+                    self._delete(name)              # what is left of it goes too
+                else:
+                    self.files.pop(name, None)
+                continue
+            if same_path(path) in shown:
+                if record.get("kept"):              # taken up again
+                    self.files[name] = dict(record, kept=0)
+                continue
+            if not record.get("kept"):
+                self.files.pop(name, None)          # let go of, as before
+                continue
+            if ids is None:
+                ids = ({d.id for d in store.datasets()}, {p.id for p in store.profiles()})
+            if not kept_look(record, *ids) or self.judge(record) is False:
+                self._delete(name)
+
+    def _delete(self, name: str) -> None:
+        self.files.pop(name, None)
+        for path in _companions(self.folder / name):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:                         # held open: deleted by a later fill
+                _stale.add(path)
+
+    def save(self) -> None:
+        from ..section.cache_files import write_looks
+        if json.dumps(self.files, sort_keys=True) != self._before:
+            write_looks(self.folder, self.files)
+            self._before = json.dumps(self.files, sort_keys=True)
+
+
+def _sync_clouds(store, provider, project, chosen, may_create, retry, topo_of,
+                 looks: _Looks | None = None) -> dict:
+    """A point cloud for each of ``chosen`` (shown models standing as a cloud). The file of
+    one no longer wanted is kept by ``looks`` when it still fits its model."""
     wanted = {d.id: (p, d, la) for p, d, la in chosen}
     existing = clouds_3d(project)
     for did, layer in existing.items():
         if did not in wanted:
-            _drop_cloud(project, layer)
+            if looks is not None and looks.keep(Path(layer.source()), "cloud", did):
+                project.removeMapLayer(layer.id())
+            else:
+                _drop_cloud(project, layer)
     out = {}
     for did, (profile, d, section_layer) in wanted.items():
         layer = existing.get(did)
@@ -1008,6 +1293,8 @@ def _sync_clouds(store, provider, project, chosen, may_create, retry, topo_of) -
             if layer is not None and layer.isValid() and Path(layer.source()) == path \
                     and path.exists():
                 out[did] = layer
+                if looks is not None:
+                    looks.shown(path, "cloud", did, {did: _name_signature(path, did)})
                 continue
             # the same signature always gives the same file: one already there is reused
             count = 1 if path.exists() else _write_cloud(path, store.crs_authid, profile,
@@ -1030,6 +1317,8 @@ def _sync_clouds(store, provider, project, chosen, may_create, retry, topo_of) -
             layer.setDataSource(str(path), layer.name(), "pdal")    # the user's style stays
             layer.trigger3DUpdate()     # a new source alone leaves the 3D view's old content
         out[did] = layer
+        if looks is not None:
+            looks.shown(path, "cloud", did, {did: _name_signature(path, did)})
     _drop_empty_group(project, SMOOTH_GROUP)
     return out
 
@@ -1092,18 +1381,19 @@ def _interp_signature(interpretation) -> str:
 
 
 def _picture_signature(layers, profile, topo, interpretation=None, gap: float = 0.0,
-                       place=None, level: int = 0) -> str:
+                       place=None, level: int = 0, signatures=None) -> str:
     """A short stable fingerprint of what a profile's picture shows: everything the section
     draws of its models (in their order) and, when painted in, the interpretation; where it
     hangs when that is not the profile's line (``place``, a ``PlaceLine``); and its
     ``level`` (``picture.budget_level``) when that makes it coarser: a picture the level
-    leaves as it is keeps its file, at level 0 the one it always had."""
+    leaves as it is keeps its file, at level 0 the one it always had. ``signatures``: the
+    layers' ``_layer_signature`` when worked out already."""
     from ..section import picture
     h = hashlib.sha1(usedforsecurity=False)
-    for section_layer in layers:
+    for i, section_layer in enumerate(layers):
         style = section_layer.style
-        h.update((_cloud_signature(section_layer, profile, topo) if section_layer.mesh is not None
-                  else _trace_signature(section_layer, profile, topo)).encode())
+        h.update((signatures[i] if signatures is not None
+                  else _layer_signature(section_layer, profile, topo)).encode())
         h.update(repr((section_layer.dataset.id, style.mode, style.contour_step,
                        tuple(style.contour_major), tuple(style.contour_minor),
                        style.opacity) + _contour_look(style)).encode())
@@ -1262,6 +1552,18 @@ def _interpretation(provider, profile_id: str):
     profile of an array radar with pieces drawn on other channels than the one shown, two
     more: None (no compared version) and the ids of those pieces, drawn paler as in the
     section (``interp_render.draw_interpretation``)."""
+    memo = _refill
+    key = None if memo is None else _answers_key(provider, profile_id)
+    if key is not None and key in memo.setdefault("interp", {}):
+        return memo["interp"][key]
+    answer = _interpretation_now(provider, profile_id)
+    after = None if key is None else _answers_key(provider, profile_id)
+    if after is not None and after[:3] == key[:3]:  # no change told meanwhile (the context
+        memo["interp"][after] = answer          # may have been gathered): the same for the
+    return answer                               # fill as for preparing
+
+
+def _interpretation_now(provider, profile_id: str):
     try:
         snap = provider.snapshot(profile_id)
     except Exception as exc:
@@ -1291,14 +1593,24 @@ def picture_plan(store, provider, profile, layers, topo, interpretation: bool, g
     line: ``picture_place``). The same plan gives the same file, so a picture painted
     beforehand (``view3d_prepare``) is picked up by the fill. ``level``: ``picture_level``
     of all the pictures shown."""
+    return _picture_plan(store, provider, profile, layers, topo, interpretation, gap,
+                         level)[:5]
+
+
+def _picture_plan(store, provider, profile, layers, topo, interpretation: bool, gap,
+                  level: int = 0):
+    """``picture_plan`` and the picture's parts: dataset id -> ``_layer_signature``."""
     from ..core.view3d import curtain_gap
     layers = _section_order(provider, profile.id, layers)
     interp = _interpretation(provider, profile.id) if interpretation else None
     gap = gap or curtain_gap(profile.chainage.length)
     place = picture_place(provider, profile, layers)
-    signature = _picture_signature(layers, profile, topo, interp, gap, place, level)
+    signatures = [_layer_signature(la, profile, topo) for la in layers]
+    signature = _picture_signature(layers, profile, topo, interp, gap, place, level,
+                                   signatures)
     path = cloud_folder(store) / f"{profile.id}-{signature}.json"
-    return layers, interp, gap, path, place
+    parts = {la.dataset.id: s for la, s in zip(layers, signatures)}
+    return layers, interp, gap, path, place, parts
 
 
 def picture_level(count: int) -> int:
@@ -1322,11 +1634,12 @@ def pictured_by_profile(provider, gathered, choice) -> dict:
 
 
 def _sync_pictures(store, provider, project, chosen, interpretation: bool, may_create, retry,
-                   topo_of, gaps: dict, planned: set) -> dict:
+                   topo_of, gaps: dict, planned: set, looks: _Looks | None = None) -> dict:
     """One section picture per profile of the ``chosen`` models (shown ones), all of them in
     it as the section stacks them; with ``interpretation``, the profile's interpretation
     painted over them; ``gaps[profile id]`` back from the plane. By profile id. ``planned``
-    is filled with the file of every picture wanted, also of one that is not shown."""
+    is filled with the file of every picture wanted, also of one that is not shown. The
+    picture of a profile no longer pictured is kept by ``looks`` when it still fits."""
     wanted: dict = {}
     for profile, _d, section_layer in chosen:
         if _pictured(section_layer):
@@ -1334,7 +1647,10 @@ def _sync_pictures(store, provider, project, chosen, interpretation: bool, may_c
     existing = pictures_3d(project)
     for layer in _picture_layers(project):
         pid = layer.customProperty(_PROFILE)
-        if pid not in wanted or existing.get(pid) is not layer:
+        if pid not in wanted and existing.get(pid) is layer and looks is not None \
+                and looks.keep(_picture_file(layer), "picture", pid):
+            project.removeMapLayer(layer.id())
+        elif pid not in wanted or existing.get(pid) is not layer:
             _drop_picture(project, layer)           # also one saved per model, before 0.14
     level = picture_level(len(wanted))          # many pictures: each coarser, not more memory
     out = {}
@@ -1350,13 +1666,15 @@ def _sync_pictures(store, provider, project, chosen, interpretation: bool, may_c
         topo = topo_of(pid)
         failed = False
         try:
-            layers, interp, gap, path, place = picture_plan(
+            layers, interp, gap, path, place, parts = _picture_plan(
                 store, provider, profile, layers, topo, interpretation, gaps.get(pid), level)
             planned.add(path)
             ready = path.exists() and path.with_suffix(".glb").exists()
             if layer is not None and layer.isValid() and _picture_file(layer) == path \
                     and ready:
                 out[pid] = layer
+                if looks is not None:
+                    looks.shown(path, "picture", pid, parts)
                 continue
             # the same signature always gives the same files: ones already there are reused
             painted = ready or _busy(lambda: _write_picture(
@@ -1382,6 +1700,8 @@ def _sync_pictures(store, provider, project, chosen, interpretation: bool, may_c
             layer.setDataSource(_picture_source(path), layer.name(), "cesiumtiles")
             layer.trigger3DUpdate()     # a new source alone leaves the 3D view's old content
         out[pid] = layer
+        if looks is not None:
+            looks.shown(path, "picture", pid, parts)
     _drop_empty_group(project, PICTURES_GROUP)
     return out
 
@@ -1438,6 +1758,8 @@ def _load_contours(path: Path) -> list | None:
             levels, ends, xyz = data["levels"], data["ends"], data["xyz"]
     except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
         return None
+    from ..core.cache_use import note_use
+    note_use(path)                              # for a cache limit: used just now
     starts = np.concatenate([[0], ends[:-1]]).astype(int)
     return [(float(v), xyz[a:b]) for v, a, b in zip(levels, starts, ends.astype(int))]
 
@@ -1814,21 +2136,37 @@ def _surface_at(line, s: float) -> float | None:
     return float(np.interp(s, line[0], line[1]))
 
 
-def _borehole_rows(store, provider, project, choice: Choice) -> list[tuple]:
+def _borehole_rows(store, provider, project, choice: Choice, notes: dict | None = None,
+                   only: str | None = None, seen: set | None = None) -> list[tuple]:
     """(profile id, label, source layer name, ``BoreholeInterval``) of the ticked profiles'
-    boreholes and soundings (a sounding: one interval per layer). A local profile shows
-    neither in 3D: its heights mean nothing there."""
+    boreholes and soundings (a sounding: one interval per layer; a column near two profiles
+    once, with the first). A local profile shows neither in 3D: its heights mean nothing
+    there. ``notes`` (when given) is told what the rows came from besides the section data:
+    "layers" (source layer id -> its name), "failed" (a profile could not be gathered),
+    "claimed" (profile id -> the columns it holds) and "parts" (profile id -> what its
+    soundings coloured by the section's scale take their colours from, ``_colour_part``).
+    ``only``: the rows of that profile alone, its columns not among ``seen``."""
     from ..core.context import is_column
-    rows, seen = [], set()
+    notes = {} if notes is None else notes
+    notes.update(layers={}, failed=False, claimed={}, parts={})
+    rows, seen = [], set() if seen is None else set(seen)
     for profile in store.profiles():
         if profile.id not in choice.boreholes or _is_local(provider, profile.id):
             continue                                # a local section has no place in 3D
+        if only is not None and profile.id != only:
+            continue
         try:
             # the columns only: the ties would read the models of every crossing profile
             items = provider.drawn_context(profile.id, ties=False)
         except Exception as exc:
             _log(f"3D view: boreholes of '{profile.name}' could not be gathered: {exc}")
+            notes["failed"] = True
             continue
+        claimed = notes["claimed"][profile.id] = []
+        if items is not None:
+            part = _colour_part(provider, profile.id, items)
+            if part is not None:
+                notes["parts"][profile.id] = part
         line, colours = None, None
         for point in [] if items is None else items.points:
             if not is_column(point):
@@ -1837,12 +2175,15 @@ def _borehole_rows(store, provider, project, choice: Choice) -> list[tuple]:
             if key in seen:
                 continue
             seen.add(key)
+            claimed.append(key)
             surface = None
             if point.z_top is None:                 # only then is the drawn surface needed
                 line = _surface_line(provider, profile.id) if line is None else line
                 surface = _surface_at(line, point.s)
             source = project.mapLayer(point.layer_id) if point.layer_id else None
             name = source.name() if source is not None else ""
+            if point.layer_id:
+                notes["layers"][point.layer_id] = name
             if point.kind == "sounding":
                 colours = _sounding_colours(provider, profile.id, items) if colours is None \
                     else colours
@@ -1853,6 +2194,25 @@ def _borehole_rows(store, provider, project, choice: Choice) -> list[tuple]:
             for iv in intervals:
                 rows.append((profile.id, point.label, name, iv))
     return rows
+
+
+def _colour_part(provider, profile_id: str, items):
+    """What the colours of the profile's soundings coloured by its section's scale depend
+    on that a redraw may change: the sounding entries' settings and the scales they take
+    (``section_scale``); None when none is coloured so."""
+    from ..core.context_settings import SoundingSetting
+    from ..section.sounding_draw import section_scale
+    entries = sorted({p.entry for p in items.points if p.kind == "sounding"})
+    settings = {e: items.sounding_views.get(e) or SoundingSetting("") for e in entries}
+    by_section = [e for e in entries if settings[e].colour not in ("own", "style")]
+    if not by_section:
+        return None
+    try:
+        layers = provider.layers(profile_id)
+    except Exception:                       # as ``_sounding_colours``: no scale to lend
+        layers = []
+    return (repr(sorted(settings.items())),
+            tuple(repr(section_scale(settings[e], layers)) for e in by_section))
 
 
 def _column_key(point) -> tuple:
@@ -1945,12 +2305,32 @@ def _sync_boreholes(store, provider, project, choice: Choice, create: bool, may_
     if layer is None:
         _sync_borehole_names(store, project, [], may_create)
         return None
-    rows = _borehole_rows(store, provider, project, choice)
-    _sync_borehole_names(store, project, _collars(rows), may_create)
     radius = (choice.borehole_width or auto_borehole_width(store)) / 2
-    signature = [(pid, label, lid, iv) for pid, label, lid, iv in rows] + [radius]
     built = _fresh(layer)
-    built["hidden"] = _hidden(store, choice)
+    hidden = _hidden(store, choice)
+    key = _rows_key(store, provider, choice, radius, hidden)
+    if key is not None and built.get("rows_key") == key and "rows" in built \
+            and all(_layer_name(project, lid) == name
+                    for lid, name in built.get("row_layers", {}).items()):
+        # nothing the columns are made of has changed since they were built: the section
+        # data told no change, the same boreholes are ticked and hidden, the same size
+        _sync_borehole_names(store, project, built["collars"], may_create)
+        built["hidden"] = hidden
+        return layer
+    notes: dict = {}
+    rows = _borehole_rows(store, provider, project, choice, notes)
+    collars = _collars(rows)
+    _sync_borehole_names(store, project, collars, may_create)
+    signature = [(pid, label, lid, iv) for pid, label, lid, iv in rows] + [radius]
+    built["hidden"] = hidden
+    built["parts"], built["claimed"] = notes["parts"], notes["claimed"]
+    # remembered only when every profile could be gathered (a passing error is tried again)
+    # and no change was told meanwhile
+    after = _rows_key(store, provider, choice, radius, hidden)
+    same = key is not None and after is not None and \
+        all(a[2] == b[2] for a, b in zip(key[0], after[0]))
+    built["rows_key"] = after if same and not notes["failed"] else None
+    built["row_layers"], built["collars"] = notes["layers"], collars
     if built.get("rows") == signature:
         return layer
     features = []
@@ -1961,9 +2341,73 @@ def _sync_boreholes(store, provider, project, choice: Choice, create: bool, may_
                          float(iv.z_top - iv.z_bottom)])
         features.append(f)
     layer.dataProvider().truncate()
-    _edit(layer, [], features)
+    fids = _edit(layer, [], features)
     built["rows"] = signature
+    built["fids"] = fids if len(fids) == len(rows) else None
     return layer
+
+
+def _recolour_boreholes(store, provider, project, choice: Choice, layer) -> bool:
+    """A redraw: the soundings coloured by their section's scale take the scale it has now
+    (only the profiles whose scale changed are gathered again, and only the colours of
+    their columns change). False when that is not enough (hidden boreholes, other sounding
+    settings, columns that differ in more than colour): the boreholes are refilled then."""
+    built = _built.get(layer.id(), {})
+    if built.get("hidden") != _hidden(store, choice):
+        return False
+    parts = built.get("parts") or {}
+    changed = {}
+    for pid, part in parts.items():
+        try:
+            items = provider.drawn_context(pid, ties=False)
+        except Exception:
+            return False
+        now = None if items is None else _colour_part(provider, pid, items)
+        if now != part:
+            if now is None or now[0] != part[0]:    # other settings: more than colours
+                return False
+            changed[pid] = now
+    if not changed:
+        return True
+    rows, fids, claimed = built.get("rows"), built.get("fids"), built.get("claimed") or {}
+    if rows is None or fids is None:
+        return False
+    field = layer.fields().indexOf("color")
+    values: dict = {}
+    for pid in changed:
+        others = {k for p, keys in claimed.items() if p != pid for k in keys}
+        notes: dict = {}
+        new = _borehole_rows(store, provider, project, choice, notes, only=pid, seen=others)
+        span = [i for i, row in enumerate(rows[:-1]) if row[0] == pid]
+        if notes["failed"] or len(new) != len(span) or any(
+                rows[i][:3] != row[:3]
+                or replace(rows[i][3], rgb=row[3].rgb) != row[3] for i, row in zip(span, new)):
+            return False
+        for i, row in zip(span, new):
+            if rows[i][3].rgb != row[3].rgb:
+                values[fids[i]] = {field: QColor(*row[3].rgb).name()}
+            rows[i] = row
+        parts[pid] = changed[pid]
+    if values:
+        layer.dataProvider().changeAttributeValues(values)
+        _updated(layer)
+    return True
+
+
+def _rows_key(store, provider, choice: Choice, radius: float, hidden: tuple):
+    """What the borehole columns depend on besides the section data: the provider's change
+    count and whether each ticked profile's context is still the one gathered
+    (``answers_key``: a context dropped and gathered anew counts as changed); None when the
+    provider cannot say."""
+    states = tuple(_answers_key(provider, pid) for pid in sorted(choice.boreholes))
+    if any(state is None for state in states):
+        return None
+    return (states, tuple(p.id for p in store.profiles()), radius, hidden)
+
+
+def _layer_name(project, layer_id: str) -> str:
+    layer = project.mapLayer(layer_id)
+    return layer.name() if layer is not None else ""
 
 
 def _hidden(store, choice: Choice) -> tuple:
@@ -2005,6 +2449,11 @@ def shown_box(store, provider, project: QgsProject) -> tuple | None:
     shows in 3D: the ticked models under their profile lines (in any look) and the borehole
     columns; ``None`` when nothing is shown. From the models themselves, as a section
     picture's own extent is in the earth frame and a fresh point cloud has no heights yet."""
+    with one_refill(), store.reading():         # one open store for its questions
+        return _shown_box(store, provider, project)
+
+
+def _shown_box(store, provider, project: QgsProject) -> tuple | None:
     from ..section.data import layer_bounds
     xs, ys, zs = [], [], []
     for profile, _d, section_layer in _gather(store, provider, read_choice(project)):
@@ -2072,6 +2521,10 @@ def prune(store, project: QgsProject) -> None:
         _drop_empty_group(project, group)
     in_use = {Path(la.source()) for la in clouds_3d(project).values()}
     in_use |= {f for f in map(_picture_file, pictures_3d(project).values()) if f is not None}
+    looks = _Looks(store)                       # nothing read: only what is gone is told
+    with store.reading():
+        looks.check(store, in_use)
+    looks.save()
     _delete_stale(set().union(*(_companions(f) for f in in_use)) if in_use else set())
 
 
@@ -2103,8 +2556,11 @@ def sync(store, provider, project: QgsProject, create: bool = False,
     ``create`` (the user asked) or when a model's mode newly needs it, never just because the
     project was opened; it is removed when nothing needs it any more. Ids that no longer
     exist are ignored; a model that cannot be read is left out (and logged). Without
-    ``boreholes`` (only a section style changed) the borehole layer is left as it is."""
-    with store.reading():                       # one open store for all its questions
+    ``boreholes`` (only a section style changed) the borehole layer is left as it is, but
+    for soundings coloured by their section's scale (``sounding_colours``). Cells are built
+    without asking: the question before cells that need much of the free memory belongs to
+    Show in 3D's Apply and OK (``plugin._cells_fit``, ``view3d_prepare.cells_too_big``)."""
+    with one_refill(), store.reading():         # one open store for all its questions
         return _sync(store, provider, project, create, boreholes)
 
 
@@ -2137,6 +2593,7 @@ def _sync(store, provider, project: QgsProject, create: bool, boreholes: bool) -
         return topos[profile_id]
 
     out = {}
+    looks = _Looks(store, gathered, topo_of)
     look = {d.id: choice.look_for(d) for _p, d, _la in gathered}
     cells = [(p, d, la) for p, d, la in gathered
              if look[d.id] == "section" and (not _shown(la) or _as_cells(la))]
@@ -2152,7 +2609,7 @@ def _sync(store, provider, project: QgsProject, create: bool, boreholes: bool) -
     if models is not None:
         out["models"] = models
     clouds = _sync_clouds(store, provider, project, smooth, may_create, needs.discard,
-                          topo_of)
+                          topo_of, looks)
     if clouds:
         out["clouds"] = clouds
     contours = _sync_contours(store, project, lines, may_create, topo_of)
@@ -2160,7 +2617,8 @@ def _sync(store, provider, project: QgsProject, create: bool, boreholes: bool) -
         out["contours"] = contours
     planned: set = set()
     pictures = _sync_pictures(store, provider, project, pictured, choice.interpretation,
-                              may_create, needs.discard, topo_of, picture_gaps, planned)
+                              may_create, needs.discard, topo_of, picture_gaps, planned,
+                              looks)
     if pictures:
         out["pictures"] = pictures
     ticked = {p.id for p, _d, _la in gathered} | set(choice.boreholes)
@@ -2173,12 +2631,15 @@ def _sync(store, provider, project: QgsProject, create: bool, boreholes: bool) -
         out["names"] = names
     in_use = {Path(la.source()) for la in clouds_3d(project).values()}
     in_use |= {f for f in map(_picture_file, pictures_3d(project).values()) if f is not None}
+    looks.check(store, in_use)
+    looks.save()
     _delete_stale(set().union(*(_companions(f) for f in in_use)) if in_use else set())
-    _sweep_pictures(cloud_folder(store), in_use | planned)
+    _sweep_pictures(cloud_folder(store), in_use | planned | looks.kept_paths())
     layer = layers_3d(project).get("boreholes")
     if not boreholes and layer is not None:
-        # a redraw: of the boreholes, only hiding or showing one in a section can change
-        boreholes = _built.get(layer.id(), {}).get("hidden") != _hidden(store, choice)
+        # a redraw: of the boreholes, only hiding or showing one in a section can change,
+        # and the colours of soundings coloured by their section's scale
+        boreholes = not _recolour_boreholes(store, provider, project, choice, layer)
     if boreholes or layer is None:
         layer = _sync_boreholes(store, provider, project, choice, create, may_create)
     elif before is not None:    # a redraw: the borehole names stay as the last sync left them

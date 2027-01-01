@@ -13,6 +13,7 @@ from qgis.gui import QgsMapTool, QgsRubberBand, QgsVertexMarker
 from qgis.PyQt import sip
 from qgis.PyQt.QtCore import Qt, QTimer
 from qgis.PyQt.QtGui import QColor
+from qgis.PyQt.QtWidgets import QApplication
 
 PICK_PX = 10        # click distance (pixels) that selects a profile line
 HOVER_PX = 30       # mouse distance (pixels) from the open profile that moves the guide
@@ -98,7 +99,15 @@ class ProfilePickTool(QgsMapTool):
         if at is None:
             return None if line is None else (line[1].id, None)
         xy, tol = self._to_store(map_point, PICK_PX)
-        channel = None if xy is None else at(xy, tol)
+        channel = None
+        if xy is not None:
+            # the first click on swaths not looked at before may read their channels'
+            # positions from the files
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                channel = at(xy, tol)
+            finally:
+                QApplication.restoreOverrideCursor()
         if channel is not None and (line is None or channel[2] <= line[0]
                                     or provider.channel_group(line[1].id) is not None):
             return channel[0], channel[1]

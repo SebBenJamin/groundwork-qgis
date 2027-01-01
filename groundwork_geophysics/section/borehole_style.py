@@ -137,14 +137,76 @@ def save_renderer(project, log_layer_id: str, renderer: QgsFeatureRenderer | Non
 
 
 def load_renderer(project, log_layer_id: str) -> QgsFeatureRenderer | None:
+    """The stored renderer of ``log_layer_id`` (a copy of its own: the caller may change
+    it), or ``None``."""
+    prepared = _prepared(_stored_text(project, log_layer_id))
+    return None if prepared is None else prepared.renderer.clone()
+
+
+def _stored_text(project, log_layer_id: str) -> str:
     text, ok = project.readEntry(STYLE_SCOPE, style_key(log_layer_id), "")
-    if not ok or not text:
-        return None
+    return text if ok and text else ""
+
+
+def _parse(text: str) -> QgsFeatureRenderer | None:
     doc = QDomDocument()
     parsed = doc.setContent(text)
     if not (parsed[0] if isinstance(parsed, tuple) else parsed):
         return None
     return QgsFeatureRenderer.load(doc.documentElement(), QgsReadWriteContext())
+
+
+class _Prepared:
+    """A stored style parsed once (keyed on its XML text, so a new style is a new key): the
+    renderer, the same with every class ticked (``all_on``) and its unparsed rules. Never
+    handed out itself: ``load_renderer`` gives copies, ``interval_styler`` lends it to one
+    styler at a time on the main thread."""
+
+    def __init__(self, renderer):
+        self.renderer = renderer
+        self.broken = broken_rules(renderer)
+        self.busy = False
+        self._all_on = None
+
+    @property
+    def all_on(self):
+        if self._all_on is None:
+            self._all_on = self.renderer.clone()
+            for item in self._all_on.legendSymbolItems():
+                if item.isCheckable():
+                    self._all_on.checkLegendSymbolItem(item.ruleKey(), True)
+        return self._all_on
+
+
+#: XML text -> _Prepared (or None: the text does not parse), the latest last
+_PREPARED: dict[str, _Prepared | None] = {}
+_PREPARED_MAX = 16
+
+
+def _prepared(text: str) -> _Prepared | None:
+    if not text:
+        return None
+    if text in _PREPARED:
+        found = _PREPARED.pop(text)
+    else:
+        renderer = _parse(text)
+        found = None if renderer is None else _Prepared(renderer)
+    _PREPARED[text] = found
+    while len(_PREPARED) > _PREPARED_MAX:
+        del _PREPARED[next(iter(_PREPARED))]
+    return found
+
+
+def interval_styler(project, log_layer_id: str, fields) -> "IntervalStyler":
+    """``IntervalStyler`` of the style stored for ``log_layer_id``: on the main thread the
+    parsed style is reused (no parsing or copying per gather), elsewhere or while it is in
+    use a copy as before."""
+    import threading
+    prepared = _prepared(_stored_text(project, log_layer_id)) \
+        if threading.current_thread() is threading.main_thread() else None
+    if prepared is None or prepared.busy:
+        return IntervalStyler(load_renderer(project, log_layer_id), fields)
+    return IntervalStyler(None, fields, prepared=prepared)
 
 
 def empty_symbol() -> QgsFillSymbol:
@@ -200,7 +262,7 @@ class IntervalStyler:
     Use as a context manager around all boreholes of a gather. Any failure, or rules that
     do not parse, give the neutral default colours (logged once)."""
 
-    def __init__(self, renderer, fields):
+    def __init__(self, renderer, fields, prepared: _Prepared | None = None):
         self.fields = fields
         self.ctx = QgsRenderContext()
         self.renderer = None
@@ -209,10 +271,15 @@ class IntervalStyler:
         self._defaults: dict[str, object] = {}
         self._hidden_symbol = None
         self._all_on = None
-        broken = broken_rules(renderer)
+        self._prepared = None                   # lent by interval_styler: used, not copied
+        self._started: list = []
+        broken = prepared.broken if prepared is not None else broken_rules(renderer)
         if broken:
             _warn(f"Borehole style has rules that do not parse ({broken[0]!r}); "
                   f"default colours used.")
+        elif prepared is not None:
+            self._prepared = prepared
+            self.renderer, self._all_on = prepared.renderer, prepared.all_on
         elif renderer is not None:
             self.renderer = renderer.clone()
             # the same style with every class ticked: tells "switched off" from "no class"
@@ -222,10 +289,14 @@ class IntervalStyler:
                     self._all_on.checkLegendSymbolItem(item.ruleKey(), True)
 
     def __enter__(self):
+        if self._prepared is not None:
+            self._prepared.busy = True
         if self.renderer is not None:
             try:
                 self.renderer.startRender(self.ctx, self.fields)
+                self._started.append(self.renderer)
                 self._all_on.startRender(self.ctx, self.fields)
+                self._started.append(self._all_on)
                 self.used = set(self.renderer.usedAttributes(self.ctx)) & set(
                     self.fields.names())
             except Exception as exc:
@@ -235,12 +306,17 @@ class IntervalStyler:
         return self
 
     def __exit__(self, *_exc):
-        if self.renderer is not None:
-            try:
-                self.renderer.stopRender(self.ctx)
-                self._all_on.stopRender(self.ctx)
-            except Exception:  # nosec B110
-                pass
+        if self.renderer is not None or self._prepared is not None:
+            # a lent style is stopped even after a failure, so the next gather can start it
+            for r in self._started if self._prepared is not None else \
+                    [self.renderer, self._all_on]:
+                try:
+                    r.stopRender(self.ctx)
+                except Exception:  # nosec B110
+                    pass
+            self._started = []
+        if self._prepared is not None:
+            self._prepared.busy = False
         return False
 
     def _switched_off(self, feature) -> bool:

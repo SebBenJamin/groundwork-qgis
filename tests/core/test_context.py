@@ -153,3 +153,17 @@ def test_mirrored_keeps_soundings_and_their_views():
     m = ContextItems(points=[_sounding(doi=2.0)], sounding_views={0: view}).mirrored(100)
     assert m.sounding_views == {0: view} and m.points[0].s == 80
     assert list(m.points[0].tops) == [0, 2] and m.points[0].doi == 2.0
+
+
+def test_a_long_line_mostly_far_from_the_profile_crosses_it_where_it_does():
+    """Only the segments near the other line are tested against it; the crossings are the
+    same as testing every pair."""
+    from groundwork_geophysics.core.context import _intersections
+    profile = np.array([[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]])
+    # a contour wandering 2 km away, coming in to cross the profile twice and leaving again
+    far = np.column_stack([np.linspace(-2000, 2000, 400), np.full(400, 1500.0)])
+    line = np.vstack([far, [[2000, 3], [5, 3], [5, -3], [15, -3], [15, 3], [-2000, 3]], far[::-1]])
+    hits = _intersections(profile, line)
+    assert [round(h[0], 9) for h in hits] == [5.0, 15.0]
+    assert all(abs(h[2] - 90.0) < 3.0 for h in hits)
+    assert _intersections(profile, far) == []

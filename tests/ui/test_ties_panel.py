@@ -124,13 +124,14 @@ def test_no_model_and_near_miss_rows(make_panel, demo_like):
 def test_show_in_section_opens_profile_and_cursor(make_panel, demo_like):
     panel, _prov, dock = make_panel(demo_like[0])
     panel.table.selectRow(1)
+    assert panel.show_button.text() == "Show in Section"
     panel.show_button.click()
     assert dock.calls == [("show",), ("raise",), ("open", demo_like[1].id),
                           ("cursor", approx(8.0))]
 
 
 def test_show_in_section_brings_a_closed_section_panel_back(qgis_app, fake_iface, demo_like):
-    """R19a: the section panel may have been closed; "Show in section" reopens it."""
+    """R19a: the section panel may have been closed; "Show in Section" reopens it."""
     from groundwork_geophysics.plugin import WorkbenchPlugin
     st, p1, _p2, _p3 = demo_like
     plugin = WorkbenchPlugin(fake_iface)
@@ -189,10 +190,19 @@ def test_plugin_menu_action_and_lifecycle(qgis_app, fake_iface, store_with_model
         assert not action.isEnabled()
         plugin.set_store(store_with_model[0])
         assert action.isEnabled()
-        action.trigger()
-        panel = plugin.ties_panel
-        assert panel is not None and panel.objectName() == "GeophysicsWorkbenchTiesPanel"
-        action.trigger()
+        from groundwork_geophysics.ui import ties_panel
+        built = []
+        real = ties_panel.build_rows
+        ties_panel.build_rows = lambda prov: built.append(1) or real(prov)
+        try:
+            action.trigger()
+            panel = plugin.ties_panel
+            assert panel is not None and panel.objectName() == "GeophysicsWorkbenchTiesPanel"
+            assert len(built) == 1              # opening fills the table once
+            action.trigger()
+            assert len(built) == 2              # asked again: filled afresh
+        finally:
+            ties_panel.build_rows = real
         assert plugin.ties_panel is panel
         plugin.set_store(None)
         assert plugin.ties_panel is None and not action.isEnabled()
@@ -282,3 +292,22 @@ def test_no_ties_while_local(make_panel, demo_like):
     panel.refresh()
     assert [t.other_id for t in prov.ties(local.id)] == [p1.id]
     assert any(r[0] == "L9 × P1" for r in _cells(panel)) and panel.held_back.isHidden()
+
+
+def test_the_plot_is_made_after_the_panel_is_shown(qgis_app, store_with_model):
+    """Speed: the panel comes up without matplotlib's Qt canvas; the plot takes its place
+    once the panel is on screen, empty until a tie is picked."""
+    from qgis.PyQt.QtWidgets import QWidget
+
+    from groundwork_geophysics.ui.ties_panel import TiesPanel
+    st, _p, _ = store_with_model
+    panel = TiesPanel(SectionDataProvider(st), FakeDock())
+    assert panel._plot is None and panel.findChild(QWidget, "ties_plot") is None
+    panel.resize(700, 700)
+    panel.show()
+    for _ in range(3):
+        qgis_app.processEvents()
+    assert panel._plot is not None and panel.findChild(QWidget, "ties_plot") is panel.plot
+    assert panel.plot.ax.texts[0].get_text() == "Select a tie"
+    panel.detach()
+    panel.deleteLater()

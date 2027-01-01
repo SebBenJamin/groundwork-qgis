@@ -7,7 +7,8 @@ All of it comes from ordinary QGIS layers in your project. You choose them once 
 **Groundwork → Context Layers…**; every section uses them. Press **Apply** to see a change
 on the open section, **OK** to keep it and close.
 
-Boreholes have their own page: [Boreholes and logs](boreholes.md).
+Boreholes and soundings have their own pages: [Boreholes and logs](boreholes.md) and
+[Soundings (TEM and VES)](soundings.md).
 
 ## Geology strips
 
@@ -79,7 +80,7 @@ The other profile's [interpretation](interpretation.md#where-profiles-cross) sho
 | | Part | What it shows |
 |---|---|---|
 | ① | The table | **Profiles**, where along them (**At**), how far apart they pass (**Distance**), which models are **Compared** and their **Mismatch** |
-| ② | **Show in section** | opens the first profile at the tie |
+| ② | **Show in Section** | opens the first profile at the tie |
 | ③ | The plot | both model columns at the selected tie, against elevation |
 
 The mismatch is a hint for comparing by eye: two 2D models along different directions are not

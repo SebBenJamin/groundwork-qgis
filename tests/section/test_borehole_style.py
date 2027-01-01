@@ -137,15 +137,22 @@ def test_style_loaded_once_per_entry_and_shared_per_class(project, profile, monk
         _add(log, None, [f"B{i}", 0.0, 1.0, "sand"])
         _add(log, None, [f"B{i}", 1.0, 2.0, "Sand"])
     borehole_style.save_renderer(project, log.id(), _categorized(field="lith", value="sand"))
+    monkeypatch.setattr(borehole_style, "_PREPARED", {})
     loads = []
-    real = borehole_style.load_renderer
-    monkeypatch.setattr(borehole_style, "load_renderer",
-                        lambda *a: loads.append(1) or real(*a))
-    g = _gatherer(project, ContextSettings(boreholes=[BoreholeSetting(
-        bh.id(), "bid", "", log.id(), "bid", "top", "bot", "lith")]))
+    real = borehole_style._parse
+    monkeypatch.setattr(borehole_style, "_parse", lambda *a: loads.append(1) or real(*a))
+    settings = ContextSettings(boreholes=[BoreholeSetting(
+        bh.id(), "bid", "", log.id(), "bid", "top", "bot", "lith")])
+    g = _gatherer(project, settings)
     items = g.items_for(profile)
     g.close()
     assert len(loads) == 1
+    g = _gatherer(project, settings)                     # gathered again: not parsed again
+    again = g.items_for(profile)
+    g.close()
+    assert len(loads) == 1
+    assert [_rgb(iv.symbol) for p in again.points for iv in p.log] == \
+        [_rgb(iv.symbol) for p in items.points for iv in p.log]
     sands = [iv.symbol for p in items.points for iv in p.log if iv.text == "sand"]
     assert len(sands) == 4 and all(s is sands[0] for s in sands)
 
@@ -268,3 +275,70 @@ def test_curve_style_dialog_saves_the_name_switch(qgis_app, project):
     row.caption.setChecked(False)
     dlg.accept()
     assert curve_styles(project)["t:gr"].caption is False
+
+
+def _sand_log(project):
+    from groundwork_geophysics.core.context_settings import BoreholeSetting, ContextSettings
+    bh = _layer(project, "Point", "BH", "bid:string")
+    _add(bh, "POINT(10 1)", ["B0"])
+    log = _layer(project, "NoGeometry", "Log",
+                 "bid:string&field=top:double&field=bot:double&field=lith:string")
+    _add(log, None, ["B0", 0.0, 1.0, "sand"])
+    return log, ContextSettings(boreholes=[BoreholeSetting(
+        bh.id(), "bid", "", log.id(), "bid", "top", "bot", "lith")])
+
+
+def _sand_rgb(project, profile, settings):
+    g = _gatherer(project, settings)
+    items = g.items_for(profile)
+    g.close()
+    return [_rgb(iv.symbol) for p in items.points for iv in p.log]
+
+
+def test_a_new_style_is_drawn_at_once(project, profile):
+    """The parsed style is kept by its text: saving another style is seen by the next
+    gather, and going back to the first one too."""
+    from groundwork_geophysics.section import borehole_style
+    log, settings = _sand_log(project)
+    borehole_style.save_renderer(project, log.id(),
+                                 _categorized(field="lith", value="sand", rgb=(240, 220, 120)))
+    assert _sand_rgb(project, profile, settings) == [(240, 220, 120)]
+    borehole_style.save_renderer(project, log.id(),
+                                 _categorized(field="lith", value="sand", rgb=(10, 20, 30)))
+    assert _sand_rgb(project, profile, settings) == [(10, 20, 30)]
+    borehole_style.save_renderer(project, log.id(),
+                                 _categorized(field="lith", value="sand", rgb=(240, 220, 120)))
+    assert _sand_rgb(project, profile, settings) == [(240, 220, 120)]
+    borehole_style.save_renderer(project, log.id(), None)
+    from groundwork_geophysics.core.lithology import label_colour
+    assert _sand_rgb(project, profile, settings) == [label_colour("sand")]
+
+
+def test_loaded_styles_are_copies_of_their_own(project):
+    """What ``load_renderer`` gives can be changed (the style window does) without changing
+    the kept style or the next copy."""
+    from qgis.core import QgsFillSymbol
+
+    from groundwork_geophysics.section.borehole_style import load_renderer, save_renderer
+    save_renderer(project, "logs1", _categorized(rgb=(240, 220, 120)))
+    first = load_renderer(project, "logs1")
+    first.updateCategorySymbol(0, QgsFillSymbol.createSimple({"color": "1,2,3"}))
+    assert _rgb(first.categories()[0].symbol()) == (1, 2, 3)
+    second = load_renderer(project, "logs1")
+    assert second is not first
+    assert _rgb(second.categories()[0].symbol()) == (240, 220, 120)
+
+
+def test_a_style_in_use_lends_a_copy_to_a_second_styler(project):
+    from groundwork_geophysics.section import borehole_style
+    fields = _fields("lithology")
+    borehole_style.save_renderer(project, "logs2", _categorized(rgb=(5, 6, 7)))
+    feats = [_feature(fields, lithology="Sand")]
+    with borehole_style.interval_styler(project, "logs2", fields) as outer:
+        with borehole_style.interval_styler(project, "logs2", fields) as inner:
+            assert inner.renderer is not outer.renderer
+            assert _rgb(inner.symbols(feats, ["Sand"])[0][0]) == (5, 6, 7)
+        assert _rgb(outer.symbols(feats, ["Sand"])[0][0]) == (5, 6, 7)
+    with borehole_style.interval_styler(project, "logs2", fields) as again:  # lent again
+        assert again.renderer is outer.renderer
+        assert _rgb(again.symbols(feats, ["Sand"])[0][0]) == (5, 6, 7)

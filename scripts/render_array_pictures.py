@@ -3,6 +3,7 @@ time slices in docs/user/howto/gpr.md and of the 0.19.0 release notes from the P
 radar survey.
 
     python-qgis.bat scripts/render_array_pictures.py survey <project.qgz> [out_dir]
+    python-qgis.bat scripts/render_array_pictures.py slices <project.qgz> [out_dir]
     python-qgis.bat scripts/render_array_pictures.py add <raw folder> <empty folder> [out_dir]
 
 The data are not in the repository. They are the supplementary material of Santoro, V. et
@@ -27,6 +28,8 @@ copy: interpretation pieces are drawn into its Groundwork file. Writes
   neighbouring swaths draw no tie lines;
 - ``array-time-slices.png``: the Time Slices… dialog;
 - ``array-apply.png``: Apply to Other Profiles › Display….
+
+``slices``: the same project; writes only ``array-time-slices.png``.
 
 ``add``: the raw files of the record (folder ``GPR_SLICE_FULL/raw`` of GPR.zip); a new
 project is made in ``<empty folder>``. Writes
@@ -86,6 +89,8 @@ LINK_TIE_DISTANCE = 0.0                         # Context Layers' tie distance: 
 ADD_GLOB = ("LA0[1-7]0001.DT", "LA0[1-7]0002.DT")
 INFO_FILES = ("LA010028.D00", "LA010029.D00")
 VELOCITY = "0.112"                              # the paper's velocity from hyperbola fitting
+#: the Time Slices dialog: From, To (ns), number of slices, cell value
+SLICES = (4.0, 16.0, 3, "weighted")
 
 
 def setup():
@@ -262,6 +267,39 @@ def save_small(image, out: Path) -> None:
     print(f"wrote {out} ({out.stat().st_size // 1024} KB)")
 
 
+def slices_dialog(app, store, provider, project, iface, out_dir: Path) -> None:
+    """``array-time-slices.png``: the Time Slices… dialog with ``SLICES`` set, the rest as
+    it opens (whatever an earlier run kept in the project is set back to the defaults), the
+    dewow window measured as the dialog does once it shows."""
+    from qgis.PyQt.QtWidgets import QComboBox
+    from render_readme_images import save, spin
+
+    import render_doc_images as rd
+    from groundwork_geophysics.ui.time_slices_dialog import TimeSlicesDialog
+    dialog = TimeSlicesDialog(store, provider, project, iface.mainWindow())
+    dialog.show()
+    dialog.suggest()
+    start, end, count, gridding = SLICES
+    dialog.from_spin.setValue(start)
+    dialog.to_spin.setValue(end)
+    dialog.count_spin.setValue(count)
+    dialog.cell_spin.setValue(dialog.cell_spin.clearValue())
+    dialog.fill_spin.setValue(dialog.fill_spin.clearValue())
+    combo: QComboBox = dialog.gridding_combo
+    combo.setCurrentIndex(combo.findData(gridding))
+    dialog.radius_spin.setValue(dialog.radius_spin.clearValue())
+    dialog.measure_combo.setCurrentIndex(0)
+    for check, on in ((dialog.dewow_check, True), (dialog.background_check, True),
+                      (dialog.level_check, True), (dialog.running_check, False)):
+        check.setChecked(on)
+    dialog.dewow_spin.setValue(dialog.dewow_spin.clearValue())
+    spin(app, 0.5)
+    rd.full_height(dialog, app, dialog.width())
+    private_check(dialog)
+    save(dialog, out_dir / "array-time-slices.png")
+    dialog.reject()
+
+
 def survey(project_file: Path, out_dir: Path) -> None:
     from qgis.core import QgsProject, QgsRectangle
     from qgis.gui import QgsLayerTreeMapCanvasBridge
@@ -342,14 +380,7 @@ def survey(project_file: Path, out_dir: Path) -> None:
         save_small(linked(app, project, iface, dock, store, provider),
                    out_dir / "array-linked.jpg")
 
-        import render_doc_images as rd
-        dialog = TimeSlicesDialog(store, provider, project, iface.mainWindow())
-        dialog.show()
-        spin(app, 0.5)
-        rd.full_height(dialog, app, dialog.width())
-        private_check(dialog)
-        save(dialog, out_dir / "array-time-slices.png")
-        dialog.reject()
+        slices_dialog(app, store, provider, project, iface, out_dir)
 
         plan = look_plan(provider, channel_id(provider, pid, PIECE_CHANNEL))
         apply = ApplyDialog(plan, iface.mainWindow())
@@ -429,18 +460,45 @@ def add(raw: Path, folder: Path, out_dir: Path) -> None:
         project.setDirty(False)
 
 
+def slices_only(project_file: Path, out_dir: Path) -> None:
+    """Only ``array-time-slices.png``, from the ``survey`` project; nothing is drawn into
+    it, and the dominant frequencies measured go to a file of this script's own."""
+    from qgis.core import QgsProject
+    from render_demo_section import FakeIface
+
+    from groundwork_geophysics.plugin import WorkbenchPlugin
+    from groundwork_geophysics.section import time_slices
+    time_slices.FREQUENCIES_FILE = "dewow_frequencies_pictures.json"
+    app = QgsApplication_instance()
+    project = QgsProject.instance()
+    if not project.read(str(project_file)):
+        raise RuntimeError("could not read the project")
+    iface = FakeIface()
+    plugin = WorkbenchPlugin(iface)
+    plugin.initGui()
+    try:
+        slices_dialog(app, plugin.store, plugin.provider, project, iface, out_dir)
+    finally:
+        project.setDirty(False)
+
+
 def QgsApplication_instance():
     from qgis.core import QgsApplication
     return QgsApplication.instance()
 
 
 def main() -> int:
-    if len(sys.argv) < 3 or sys.argv[1] not in ("survey", "add"):
+    if len(sys.argv) < 3 or sys.argv[1] not in ("survey", "slices", "add"):
         print(__doc__, file=sys.stderr)
         return 2
     app = setup()                               # kept: the application must outlive the work
     try:
-        if sys.argv[1] == "survey":
+        if sys.argv[1] == "slices":
+            out_dir = Path(sys.argv[3]) if len(sys.argv) > 3 else \
+                REPO / "docs" / "images" / "howto"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            slices_only(Path(sys.argv[2]), out_dir)
+        elif sys.argv[1] == "survey":
             out_dir = Path(sys.argv[3]) if len(sys.argv) > 3 else \
                 REPO / "docs" / "images" / "howto"
             out_dir.mkdir(parents=True, exist_ok=True)

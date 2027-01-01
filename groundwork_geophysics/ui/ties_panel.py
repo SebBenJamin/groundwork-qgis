@@ -13,7 +13,6 @@ from qgis.PyQt.QtWidgets import (QAbstractItemView, QDockWidget, QHeaderView, QL
 
 from ..core.ties import TieColumn, TieMismatch, mismatch_text, shown_column, tie_mismatch
 from ..section.data import NO_HEIGHTS, SectionDataProvider
-from .ties_plot import TiesPlot
 
 NOTE = ("2D profiles in different directions are not expected to match exactly; "
         "the figure is an indication.")
@@ -94,12 +93,17 @@ def build_rows(provider: SectionDataProvider) -> list[TieRow]:
     """One row per unordered profile pair and tie. A's column comes from the tie in B's
     list closest to the same point (s on A, s_other on B)."""
     profiles = sorted(provider.store.profiles(), key=lambda p: _natural(p.name))
+    ties = {p.id: provider.ties(p.id) for p in profiles}     # each asked once
+    place = {p.id: i for i, p in enumerate(profiles)}
     rows = []
     for i, a in enumerate(profiles):
-        ties_a = provider.ties(a.id)
-        for b in profiles[i + 1:]:
+        ties_a = ties[a.id]
+        # the profiles after A that A ties, in the list's order (no tie: no row)
+        later = sorted({place[t.other_id] for t in ties_a
+                        if place.get(t.other_id, -1) > i})
+        for b in (profiles[k] for k in later):
             mine = [t for t in ties_a if t.other_id == b.id]
-            theirs = [t for t in provider.ties(b.id) if t.other_id == a.id]
+            theirs = [t for t in ties[b.id] if t.other_id == a.id]
             for t in mine:
                 back = min(theirs, default=None,
                            key=lambda u: (u.s_other - t.s) ** 2 + (u.s - t.s_other) ** 2)
@@ -115,12 +119,14 @@ def build_rows(provider: SectionDataProvider) -> list[TieRow]:
 def held_back(provider: SectionDataProvider) -> list[str]:
     """``NO_HEIGHTS`` for each profile without heights that meets another profile (where it
     would have had a row): it is not compared until it has a reference height."""
-    from ..core.context import profile_ties
+    from ..core.context import line_boxes, may_tie, profile_ties
     profiles = sorted(provider.store.profiles(), key=lambda p: _natural(p.name))
+    boxes = line_boxes([p.xy for p in profiles])
     out = []
-    for p in profiles:
+    for p, box in zip(profiles, boxes):
+        near = may_tie(boxes, box, provider.near_miss)  # only those may: tried exactly
         if not any(profile_ties(p.xy, o.xy, provider.near_miss)
-                   for o in profiles if o.id != p.id):
+                   for o, maybe in zip(profiles, near) if maybe and o.id != p.id):
             continue
         if provider.is_local(p.id):
             out.append(NO_HEIGHTS.format(name=p.name or p.id))
@@ -152,12 +158,13 @@ class TiesPanel(QDockWidget):
         self.held_back = QLabel()
         self.held_back.setWordWrap(True)
         self.held_back.hide()
-        self.show_button = QPushButton("Show in section")
+        self.show_button = QPushButton("Show in Section")
         self.show_button.setObjectName("ties_show")
         self.show_button.setEnabled(False)
         self.show_button.clicked.connect(self.show_in_section)
-        self.plot = TiesPlot()
-        self.plot.setObjectName("ties_plot")
+        # the plot (matplotlib's Qt canvas, slow to load the first time) is made once the
+        # panel is on screen or a tie is plotted: the table comes first
+        self._plot = None
 
         top = QWidget()
         lay = QVBoxLayout(top)
@@ -166,8 +173,9 @@ class TiesPanel(QDockWidget):
             lay.addWidget(w)
         split = QSplitter(Qt.Orientation.Vertical)
         split.addWidget(top)
-        split.addWidget(self.plot)
+        split.addWidget(QWidget())              # the plot's place until it is made
         split.setSizes([220, 380])
+        self._split = split
         self.setWidget(split)
 
         self._timer = QTimer(self)
@@ -176,6 +184,31 @@ class TiesPanel(QDockWidget):
         self._timer.timeout.connect(self.refresh)
         provider.on_change.append(self._schedule)
         self.refresh()
+
+    @property
+    def plot(self):
+        """The tie plot, made on first use in the place kept for it."""
+        if self._plot is None:
+            from .ties_plot import TiesPlot
+            plot = TiesPlot()
+            plot.setObjectName("ties_plot")
+            old = self._split.replaceWidget(1, plot)
+            if old is not None:
+                old.deleteLater()
+            self._plot = plot
+            plot.show_row(self.selected_row())
+        return self._plot
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._plot is None:                  # after the panel is painted
+            QTimer.singleShot(0, self._make_plot)
+
+    def _make_plot(self) -> None:
+        try:
+            self.plot
+        except RuntimeError:                    # the panel was deleted meanwhile  # nosec B110
+            pass
 
     def detach(self) -> None:
         """Stop following the provider (called before the panel is deleted)."""
@@ -193,8 +226,9 @@ class TiesPanel(QDockWidget):
         self._timer.stop()
         keep = self.selected_row()
         keep_key = None if keep is None else keep.key
-        self.rows = build_rows(self.provider)
-        left_out = held_back(self.provider)
+        with self.provider.store.reading():     # one open file for every profile's questions
+            self.rows = build_rows(self.provider)
+            left_out = held_back(self.provider)
         self.held_back.setText("\n".join(left_out))
         self.held_back.setVisible(bool(left_out))
         t = self.table
@@ -242,7 +276,8 @@ class TiesPanel(QDockWidget):
     def _selection_changed(self) -> None:
         row = self.selected_row()
         self.show_button.setEnabled(row is not None)
-        self.plot.show_row(row)
+        if row is not None or self._plot is not None:  # a plot not made yet says that already
+            self.plot.show_row(row)
 
     def show_in_section(self) -> None:
         row = self.selected_row()

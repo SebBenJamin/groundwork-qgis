@@ -17,6 +17,7 @@ import threading
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 from osgeo import gdal, ogr, osr
@@ -88,6 +89,54 @@ def _real(feat, name, default=float("nan")) -> float:
 
 def _text(feat, name) -> str:
     return "" if feat.IsFieldNull(name) else feat.GetFieldAsString(name)
+
+
+# -- answers kept across passes --------------------------------------------------------------
+# What the store reads (a profile, its station sets, its datasets, ...) is kept per file and
+# handed out again only while the file is provably the same: the key holds a write count that
+# every writer in the plugin raises (``note_written``) and the file's own state - size, time,
+# file id and the SQLite header of the file and of its -wal and -shm files, which SQLite
+# changes with every committed write, also one made by QGIS editing a layer of the file or by
+# another program. When the state cannot be read, nothing is kept.
+_SHARED: dict[str, list] = {}               # file -> [signature, {key: answer}]
+_WRITES: dict[str, int] = {}                # file -> writes noted in this session
+_SHARED_LOCK = threading.Lock()
+_SHARED_MAX = 512                           # answers per file; more: the file starts afresh
+#: (suffix, bytes of its header): the database header with its change counter, the WAL
+#: header with its salts, the WAL index header with its frame count and checksums
+_SIGNED = (("", 100), ("-wal", 32), ("-shm", 48))
+
+
+def _file_key(path) -> str:
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def note_written(path) -> None:
+    """Called by everything that writes the Groundwork file ``path``: answers kept from it are
+    read afresh."""
+    key = _file_key(path)
+    with _SHARED_LOCK:
+        _WRITES[key] = _WRITES.get(key, 0) + 1
+        _SHARED.pop(key, None)
+
+
+def _file_state(path) -> tuple | None:
+    """The state of ``path`` and its SQLite side files (``_SIGNED``); None when it cannot be
+    read."""
+    out = []
+    for suffix, size in _SIGNED:
+        name = str(path) + suffix
+        try:
+            st = os.stat(name)
+            with open(name, "rb") as fh:
+                head = fh.read(size)
+        except OSError:
+            if not suffix:
+                return None
+            out.append(None)                # no side file (not in WAL mode, or all closed)
+            continue
+        out.append((st.st_mtime_ns, st.st_size, st.st_ino, head))
+    return tuple(out)
 
 
 def _make_layer(ds, name, fields, geom=ogr.wkbNone, srs=None):
@@ -200,6 +249,67 @@ def _migrate_3_to_4(path: Path) -> None:
                 lyr = ds = None
     except RuntimeError as exc:
         raise ValueError(f"{message} ({exc})") from None
+
+
+#: (index, table, column) of the attribute indexes the store's lookups by id use: without
+#: them each lookup (a profile's station sets, its stations, its datasets) read the whole
+#: table, so a survey of thousands of profiles took minutes to open and import. An index
+#: changes no table and no row: a file with them stays readable by every earlier version.
+INDEXES = (("gw_stations_set_id", "stations", "set_id"),
+           ("gw_station_sets_profile_id", "station_sets", "profile_id"),
+           ("gw_station_sets_id", "station_sets", "id"),
+           ("gw_datasets_profile_id", "datasets", "profile_id"),
+           ("gw_datasets_id", "datasets", "id"),
+           ("gw_profiles_id", "profiles", "id"))
+
+
+class ProfileLine(NamedTuple):
+    """A profile's id, name and line (``ProjectStore.profile_lines``)."""
+    id: str
+    name: str
+    xy: np.ndarray
+
+
+def _frozen(a) -> np.ndarray:
+    a = np.array(a, dtype=float)
+    a.setflags(write=False)
+    return a
+
+
+def _missing_indexes(ds) -> list[tuple[str, str, str]]:
+    """The ``INDEXES`` the open file lacks (of tables it has)."""
+    have = set()
+    res = ds.ExecuteSQL("SELECT name FROM sqlite_master WHERE type = 'index'")
+    if res is not None:
+        try:
+            have = {f.GetField(0) for f in res}
+        finally:
+            ds.ReleaseResultSet(res)
+    return [i for i in INDEXES if i[0] not in have and ds.GetLayerByName(i[1]) is not None]
+
+
+def _add_indexes(path: Path) -> bool:
+    """Add the ``INDEXES`` a file lacks. Best effort: a file that cannot be written now (read
+    only, locked) stays as it is and is only slower; True when anything was added."""
+    try:
+        with _exceptions():
+            ds = ogr.Open(str(path), 0)
+            try:
+                missing = _missing_indexes(ds)
+            finally:
+                ds = None
+            if not missing or not os.access(path, os.W_OK):
+                return False
+            ds = ogr.Open(str(path), 1)
+            try:
+                for name, table, column in _missing_indexes(ds):
+                    ds.ExecuteSQL(f'CREATE INDEX IF NOT EXISTS "{name}" '  # nosec B608
+                                  f'ON "{table}" ("{column}")')
+            finally:
+                ds = None
+    except RuntimeError:
+        return False
+    return True
 
 
 #: metres: where the old line is sampled to find what lands on an end of the new line (the
@@ -469,6 +579,8 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
                     meta.CreateFeature(f)
             finally:
                 meta = ds = None
+        _add_indexes(path)
+        note_written(path)
         return cls(path, crs_authid)
 
     @classmethod
@@ -501,6 +613,9 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
         if version == "3":
             _migrate_3_to_4(path)
             version = "4"
+        if version == str(SCHEMA_VERSION):
+            _add_indexes(path)                  # a file made before they were: added once
+        note_written(path)                     # migrated, or another file at this path
         if version != str(SCHEMA_VERSION):
             raise ValueError(f"unsupported schema_version {version} in {path} "
                              f"(this plugin reads version {SCHEMA_VERSION})")
@@ -531,6 +646,8 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
         local.depth = getattr(local, "depth", 0) + 1
         if local.depth == 1:
             local.memo = {}
+            local.mark = None
+            local.serial = getattr(local, "serial", 0) + 1
         try:
             yield self
         finally:
@@ -538,21 +655,89 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
             if not local.depth:
                 local.ds = None
                 local.memo = {}
+                local.mark = None
 
-    def _kept(self, key: tuple, read):
-        """``read()``'s answer. Inside a ``reading`` pass it is asked for once per ``key``
-        and kept until the pass ends or something is written; every caller gets a copy of
-        its own (it may change it, as it may what the store reads afresh)."""
+    def pass_mark(self):
+        """Which ``reading`` pass of this thread goes on (None outside one): something
+        worked out from the files on disk inside a pass holds until the pass ends."""
         local = self._pass()
         if not getattr(local, "depth", 0):
-            return read()
+            return None
+        return (threading.get_ident(), local.serial)
+
+    def change_mark(self):
+        """Something that differs whenever the file was written since (here, or by another
+        program while no pass goes on); None when the file cannot be looked at. Inside a pass
+        the file is looked at once."""
+        fkey = _file_key(self.path)
+        with _SHARED_LOCK:
+            writes = _WRITES.get(fkey, 0)
+        local = self._pass()
+        inside = getattr(local, "depth", 0)
+        if inside:
+            kept = getattr(local, "mark", None)
+            if kept is not None and kept[0] == writes:
+                return kept
+        state = _file_state(self.path)
+        mark = None if state is None else (writes, state)
+        if inside:
+            local.mark = mark
+        return mark
+
+    def _kept(self, key: tuple, read, copied: bool = True):
+        """``read()``'s answer. Inside a ``reading`` pass it is asked for once per ``key``
+        and kept until the pass ends or something is written; across passes it is kept while
+        the file is provably unchanged (``_shared``). Every caller gets a copy of its own (it
+        may change it, as it may what the store reads afresh); not ``copied``: the answer
+        itself, for answers nothing can change (tuples of text and read-only arrays)."""
+        own = copy.deepcopy if copied else (lambda answer: answer)
+        local = self._pass()
+        if not getattr(local, "depth", 0):
+            return own(self._shared(key, read))
         memo = local.memo
         if key not in memo:
-            memo[key] = read()
-        return copy.deepcopy(memo[key])
+            memo[key] = self._shared(key, read)
+        return own(memo[key])
+
+    def _shared(self, key: tuple, read):
+        """``read()``'s answer kept across passes for this file (never changed: callers get
+        copies). The file's state is taken before reading, so an answer is never filed under
+        a state older than the data it was read from."""
+        fkey = _file_key(self.path)
+        with _SHARED_LOCK:
+            writes = _WRITES.get(fkey, 0)
+        state = _file_state(self.path)
+        if state is None:
+            return read()
+        sig = (writes, state)
+        with _SHARED_LOCK:
+            kept = _SHARED.get(fkey)
+            if kept is not None and kept[0] == sig and key in kept[1]:
+                return kept[1][key]
+        answer = read()
+        with _SHARED_LOCK:
+            if _WRITES.get(fkey, 0) == writes:  # nothing written here meanwhile
+                kept = _SHARED.get(fkey)
+                if kept is None or kept[0] != sig or len(kept[1]) >= _SHARED_MAX:
+                    kept = _SHARED[fkey] = [sig, {}]
+                kept[1][key] = answer
+        return answer
 
     @contextmanager
     def _ds(self, write: bool = False):
+        if not write:
+            with self._open() as ds:
+                yield ds
+            return
+        note_written(self.path)                 # before (a read meanwhile is not kept) ...
+        try:
+            with self._open(write=True) as ds:
+                yield ds
+        finally:
+            note_written(self.path)             # ... and after the file is closed
+
+    @contextmanager
+    def _open(self, write: bool = False):
         local = self._pass()
         if getattr(local, "depth", 0):
             if write:
@@ -632,6 +817,14 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
         with self._ds() as ds:
             out = [self._profile_from(f) for f in ds.GetLayerByName("profiles")]
         return sorted(out, key=lambda p: (p.name, p.id))
+
+    def profile_lines(self) -> list[ProfileLine]:
+        """(id, name, xy) of every profile in ``profiles``' order, the line read-only: for
+        who only looks at the lines (the ties of one profile with every other), without
+        copying every profile on each question."""
+        return list(self._kept(("profile_lines",), lambda: [
+            ProfileLine(p.id, p.name, _frozen(p.xy)) for p in self._read_profiles()],
+            copied=False))
 
     def profile(self, profile_id: str) -> Profile:
         return self._kept(("profile", profile_id), lambda: self._read_profile(profile_id))
@@ -721,15 +914,35 @@ class ProjectStore(InterpStoreMixin, FieldNotesMixin, HiddenBoreholesMixin):
             if dataset is not None:
                 self._write_dataset(ds, dataset)
 
+    def save_imports(self, imports, progress=None) -> None:
+        """``save_import`` for several (profile, station set, dataset) at once, in one
+        transaction: all are written or none. ``progress(k)`` is told after the k-th."""
+        with self._tx() as ds:
+            for k, (profile, station_set, dataset) in enumerate(imports, 1):
+                if profile is not None:
+                    self._write_profile(ds, profile)
+                if station_set is not None:
+                    self._write_station_set(ds, station_set)
+                if dataset is not None:
+                    self._write_dataset(ds, dataset)
+                if progress is not None:
+                    progress(k)
+
     def _write_dataset(self, ds, d: Dataset) -> None:
         """``d``'s row, inside the caller's transaction."""
         lyr = ds.GetLayerByName("datasets")
         old = self._select(lyr, f"id = {_q(d.id)}")
         if old:
             seq = old[0].GetFieldAsInteger64("seq")
-        else:
-            seq = 1 + max((f.GetFieldAsInteger64("seq") for f in self._select(lyr)),
-                          default=0)
+        else:                                   # a NULL seq counts as 0, as it reads
+            res = ds.ExecuteSQL('SELECT MAX(COALESCE("seq", 0)) FROM "datasets"')
+            try:
+                top = res.GetNextFeature() if res is not None else None
+                seq = 1 + (top.GetFieldAsInteger64(0) if top is not None
+                           and not top.IsFieldNull(0) else 0)
+            finally:
+                if res is not None:
+                    ds.ReleaseResultSet(res)
         self._delete_where(lyr, f"id = {_q(d.id)}")
         f = ogr.Feature(lyr.GetLayerDefn())
         for key in ("id", "profile_id", "station_set_id", "kind", "source_path", "source_sha1",

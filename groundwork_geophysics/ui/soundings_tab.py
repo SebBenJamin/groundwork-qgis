@@ -34,8 +34,12 @@ DEPTH_OFF_TIP = "Choose “A depth” to type one"
 DISTANCE_LABEL = "Search distance for these soundings"
 DISTANCE_TIP = ("Used for these soundings instead of the search distance below, which applies "
                 "to points and boreholes.")
-FILE_FILTER = ("Sounding results (*.xyz *.XYZ *.res *.RES *.mdl *.MDL *.csv *.txt *.dat);;"
+FILE_FILTER = ("Sounding results (*.xyz *.XYZ *.inv *.INV *.res *.RES *.mdl *.MDL *.csv *.txt "
+               "*.dat);;"
                "All files (*)")
+IMPORTING = "Importing the soundings."
+#: the Cancel button's tooltip once the soundings are written (the import then finishes)
+NO_STOP_TIP = "The soundings are saved; the import finishes on its own."
 COLOURS = (("Scale of the section", "section"), ("QGIS style", "style"),
            ("Own scale", "own"))
 STYLE_TEXT, SCALE_TEXT = "Soundings Style…", "Colour Scale…"
@@ -483,7 +487,7 @@ class SoundingsTab(QWidget):
         show the entry; ``on_imported(result)`` is told. The ImportResult, or None."""
         from qgis.PyQt.QtWidgets import QDialog, QFileDialog
 
-        from .soundings_import import WrittenError, run_import
+        from .soundings_import import ImportCancelled, WrittenError
         from .soundings_import_dialog import SoundingsImportDialog
         store = self.store()
         if store is None:
@@ -499,8 +503,11 @@ class SoundingsTab(QWidget):
                     return None
                 settings = ContextSettings(buffer=self.buffer(), soundings=list(entries))
                 try:
-                    result = run_import(dialog.plan(), store, self.project, settings)
+                    result = import_with_progress(dialog.plan(), store, self.project,
+                                                  settings, self)
                     break
+                except ImportCancelled:         # nothing written: back to the dialog
+                    continue
                 except WrittenError as exc:     # written already: a retry would write twice
                     QMessageBox.warning(dialog, "Import Soundings", str(exc))
                     return None
@@ -515,3 +522,36 @@ class SoundingsTab(QWidget):
         if self.on_imported is not None:
             self.on_imported(result)
         return result
+
+
+def import_with_progress(plan, store, project, settings, parent=None):
+    """``soundings_import.run_import`` with a progress box (shown when it takes longer than
+    a moment). Cancel stops it while the soundings are being read and written (nothing is
+    written then: ``ImportCancelled``); once they are written the import finishes and Cancel
+    is greyed out."""
+    from qgis.PyQt.QtWidgets import QApplication, QProgressDialog
+
+    from .soundings_import import ImportCancelled, run_import
+    box = QProgressDialog(IMPORTING, "", 0, 100, parent)
+    stop = QPushButton("Cancel")
+    box.setCancelButton(stop)
+    box.setWindowTitle("Import Soundings")
+    box.setWindowModality(Qt.WindowModality.WindowModal)
+    box.setMinimumDuration(400)
+    box.setAutoClose(False)
+    box.setAutoReset(False)
+
+    def progress(percent: float, can_stop: bool) -> None:
+        if not can_stop and stop.isEnabled():
+            stop.setEnabled(False)
+            stop.setToolTip(NO_STOP_TIP)
+        box.setValue(min(99, int(percent)))
+        QApplication.processEvents()
+        if can_stop and box.wasCanceled():
+            raise ImportCancelled()
+
+    try:
+        return run_import(plan, store, project, settings, progress=progress)
+    finally:
+        box.close()
+        box.deleteLater()

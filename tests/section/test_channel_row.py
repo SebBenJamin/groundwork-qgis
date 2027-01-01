@@ -755,6 +755,129 @@ def test_a_big_neighbour_is_not_made_ahead(qgis_app, panel, monkeypatch):
     assert all(la.style.visible for la in asked[-1])
 
 
+def _slow_grids(monkeypatch, made, seconds=0.4):
+    """``_make_grids`` that takes at least ``seconds`` and counts its calls in ``made``."""
+    real = display_render._make_grids
+
+    def slow(*a, **k):
+        made.append(1)
+        time.sleep(seconds)
+        return real(*a, **k)
+    monkeypatch.setattr(display_render, "_make_grids", slow)
+
+
+def test_a_picture_asked_for_twice_at_once_is_made_once(make_trace_layer, monkeypatch):
+    import threading
+    display_render.clear_cache()
+    made = []
+    _slow_grids(monkeypatch, made)
+    layer = make_trace_layer(did="twice")
+    got = []
+    threads = [threading.Thread(target=lambda: got.append(display_render._entry(layer)))
+               for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    assert len(got) == 3 and len(made) == 1             # made by one, the others waited
+    assert got[0] is got[1] is got[2]
+    assert not display_render._making
+    display_render.clear_cache()
+
+
+def test_a_picture_whose_making_failed_is_made_by_the_one_waiting(make_trace_layer, monkeypatch):
+    import threading
+    display_render.clear_cache()
+    real = display_render._make_grids
+    calls = []
+
+    def first_fails(*a, **k):
+        calls.append(1)
+        time.sleep(0.3)
+        if len(calls) == 1:
+            raise MemoryError("first")
+        return real(*a, **k)
+    monkeypatch.setattr(display_render, "_make_grids", first_fails)
+    layer = make_trace_layer(did="retry")
+    outcome = []
+
+    def ask():
+        try:
+            outcome.append(display_render._entry(layer))
+        except MemoryError:
+            outcome.append(None)
+    threads = [threading.Thread(target=ask) for _ in range(2)]
+    for t in threads:
+        t.start()
+        time.sleep(0.05)
+    for t in threads:
+        t.join(20)
+    assert sorted(o is None for o in outcome) == [False, True] and len(calls) == 2
+    display_render.clear_cache()
+
+
+def test_a_new_gain_keeps_the_old_drawing_until_its_picture_is_ready(qgis_app, panel,
+                                                                    monkeypatch):
+    dock, prov, p = panel
+    dock._prepares = lambda: True                       # as in QGIS, where the panel reads
+    source = dock._source
+    old = source.last_results
+    made, generated = [], []
+    _slow_grids(monkeypatch, made, 0.6)
+    real = type(source).createProfileGenerator
+    monkeypatch.setattr(type(source), "createProfileGenerator",
+                        lambda self, request: (generated.append(1), real(self, request))[1])
+    look = prov.style(prov.shown_channel(p.id).dataset_id)
+    prov.set_group_style(p.id, replace(look, gain=replace(look.gain, reverse_polarity=True)))
+    assert _wait(qgis_app, lambda: dock._preparer.busy)
+    # the picture is made in the background: the section still shows the last drawing, no
+    # new drawing (which would show nothing until it is done) has started
+    assert dock.is_busy() and source.last_results is old and not generated
+    assert _drawn(qgis_app, dock, old)
+    new = source.last_results
+    assert _shown_in(new) == ["c3"] and made == [1]     # made once, before it was drawn
+    assert generated
+    shown = next(la for la in new.snapshot.layers if la.style.visible)
+    assert shown.style.gain.reverse_polarity and display_render.has_picture(shown)
+
+
+def test_a_step_to_a_picture_not_made_keeps_the_old_drawing_until_it_is(qgis_app, panel,
+                                                                       monkeypatch):
+    dock, prov, p = panel
+    dock._prepares = lambda: True
+    source = dock._source
+    old = source.last_results
+    made = []
+    _slow_grids(monkeypatch, made, 0.6)
+    assert dock.step_channel(1)
+    assert _wait(qgis_app, lambda: dock._preparer.busy)
+    assert source.last_results is old and dock.is_busy()
+    assert _drawn(qgis_app, dock, old) and _shown_in(source.last_results) == ["c2"]
+    assert made == [1]
+    # a step onto a picture that is ready is drawn at once, nothing made in the background
+    assert dock.step_channel(-1)
+    qgis_app.processEvents()
+    assert not dock._preparer.busy
+
+
+def test_the_next_channel_is_made_first_when_stepping_on(qgis_app, panel, monkeypatch):
+    dock, prov, p = panel
+    del dock._warm_channels
+    monkeypatch.setattr(display_render, "PRELOAD_MAX_BYTES", 10 ** 9)
+    monkeypatch.setattr(display_render, "has_picture", lambda layer: False)
+    asked = []
+    monkeypatch.setattr(dock._warmer, "request", lambda layers: asked.append(
+        [la.dataset.id for la in layers]))
+    dock._warm_channels()                               # at c3: the previous one first
+    assert asked[-1] == ["c4", "c2"]
+    prov.set_shown_channel(p.id, "c2")                  # one step on (to the right)
+    dock._warm_channels()
+    assert asked[-1] == ["c1", "c3"]
+    prov.set_shown_channel(p.id, "c3")                  # and back
+    dock._warm_channels()
+    assert asked[-1] == ["c4", "c2"]
+
+
 def test_the_separate_layers_switch_in_the_panel_and_back(qgis_app, panel):
     dock, prov, p = panel
     ll = dock.layer_list

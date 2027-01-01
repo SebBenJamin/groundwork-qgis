@@ -8,6 +8,46 @@ from groundwork_geophysics.core.trace_section import (
     sample_depths, velocity_from_dielectric)
 
 
+def test_display_columns_are_bit_for_bit_the_columns_of_the_whole_filtered_record(monkeypatch):
+    """Dewow and background worked out on a part of the record only (a time slice's windows)
+    give exactly what the filters over the whole record give there: random records, parts,
+    dewow windows, leading samples that are not data, gaps (NaN), blocks of traces."""
+    from groundwork_geophysics.core import trace_section as tsec
+    rng = np.random.default_rng(7)
+    for trial in range(150):
+        monkeypatch.setattr(tsec, "_BLOCK", int(rng.choice([1 << 20, 4096, 700])))
+        nt, ns = int(rng.integers(1, 400)), int(rng.integers(1, 260))
+        kind = rng.choice(["int16", "float32", "float64"])
+        a = rng.normal(0.0, 10 ** rng.uniform(-3, 4), (nt, ns)) + rng.normal(0, 50, (nt, 1))
+        a = a.astype(kind) if kind != "int16" else np.clip(a, -3e4, 3e4).astype(np.int16)
+        if kind != "int16" and rng.random() < 0.3:
+            a[rng.random(a.shape) < 0.02] = np.nan
+            a[rng.integers(0, nt), :] = np.nan
+        s = TraceSection(a, np.arange(nt) * 0.1, -2e-9, 1e-10, "time")
+        skip = int(rng.integers(0, 6)) if rng.random() < 0.5 else 0
+        gain = DisplayGain(dewow_window=rng.choice([None, rng.uniform(1e-10, 4e-8)]),
+                           background=rng.choice(["", "all"]))
+        full = display_values(s, gain, skip=skip)
+        data = ns - min(ns, skip)
+        for _ in range(5):
+            lo = int(rng.integers(-3, data + 2))
+            hi = lo + int(rng.choice([1, 2, rng.integers(1, data + 3)]))
+            got = tsec.display_columns(s, gain, lo, hi, skip=skip)
+            want = full[:, skip:][:, max(0, lo):max(0, min(data, hi))]
+            assert got is not None and got.shape == want.shape, (trial, lo, hi)
+            assert got.dtype == want.dtype
+            assert np.array_equal(got, want, equal_nan=True), (trial, gain, skip, lo, hi)
+
+
+def test_display_columns_leave_other_filters_to_the_whole_record():
+    from groundwork_geophysics.core.trace_section import display_columns
+    s = _section(np.ones((3, 20)))
+    for gain in (DisplayGain(agc_window=0.005), DisplayGain(band_low=10.0),
+                 DisplayGain(background="window", background_traces=3),
+                 DisplayGain(dewow_window=0.003, time_power=1.0)):
+        assert display_columns(s, gain, 2, 5) is None
+
+
 def _section(a, **kw):
     a = np.asarray(a, np.float32)
     return TraceSection(a, np.arange(a.shape[0]) * 2.0, kw.get("first", 0.0),
@@ -853,3 +893,26 @@ def test_the_flat_top_of_a_densely_sampled_wavelet_is_not_taken_for_clipped():
     wave = np.where((t >= 100) & (t < 500), np.sin((t - 100) * 2 * np.pi / 400), 0.0) * 1000
     s = _section(np.tile(wave.astype(np.float32), (20, 1)), step=1e-9)
     assert first_arrival(s) == pytest.approx(104e-9, abs=1e-9)     # 5 % of the top
+
+
+@pytest.mark.parametrize("caps", [(4096, 4096), (40, 25), (17, 300)])
+def test_a_flat_topped_picture_is_the_same_as_worked_out_trace_by_trace(monkeypatch, caps):
+    """The rows of a section hung from one top are worked out once for all columns; the
+    picture is the same, bit for bit, as when each trace is put on the rows by itself (the
+    way taken for a section whose top varies, forced here by a tiny block size)."""
+    import groundwork_geophysics.core.trace_section as ts
+    rng = np.random.default_rng(7)
+    a = rng.normal(size=(60, 90)).astype(np.float32)
+    x = np.sort(np.cumsum(rng.uniform(0.1, 1.0, 60)))
+    x[10:13] = x[10]                                    # traces at one place
+    for velocity in (ts.Velocity(0.1e9), ts.Velocity(table=((0.0, 0.08e9), (40e-9, 0.12e9)))):
+        placed = ts.place(ts.TraceSection(a, x, 0.0, 1e-9, "time"), 20.0, velocity)
+        mute = rng.random(a.shape) < 0.1
+        mute[5] = True
+        for m in (None, mute):
+            once, e1 = ts.reduce_image(placed, *caps, amplitudes=a * 2, mute=m)
+            with monkeypatch.context() as mp:
+                mp.setattr(ts, "_BLOCK", 1)
+                each, e2 = ts.reduce_image(placed, *caps, amplitudes=a * 2, mute=m)
+            assert e1 == e2 and once.shape == each.shape
+            assert once.tobytes() == each.tobytes()

@@ -10,6 +10,27 @@ def test_package_imports_without_qgis_side_effects():
     assert r.returncode == 0, r.stderr
 
 
+def test_plugin_start_does_not_import_matplotlib_or_scipy():
+    """Both take over a second to import; they load where they are first used, not at every
+    QGIS start."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    code = (
+        "import os, sys; sys.path.insert(0, os.getcwd()); sys.path.insert(1, os.path.join(os.getcwd(), 'tests')); "
+        "sys.path.insert(2, os.environ.get('GW_TESTLIBS', '')); "
+        "import conftest; from qgis.core import QgsApplication; app = QgsApplication([], True); app.initQgis(); "
+        "import groundwork_geophysics; p = groundwork_geophysics.classFactory(conftest.FakeIface()); p.initGui(); "
+        "heavy = sorted(n for n in sys.modules if n.split('.')[0] in ('matplotlib', 'scipy')); "
+        "print('HEAVY', heavy[:5]); sys.stdout.flush(); os._exit(1 if heavy else 0)")
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    r = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True,
+                       env=env, timeout=300)
+    assert r.returncode == 0, (r.stdout + r.stderr)[-2000:]
+
+
 def test_metadata_targets_qgis4():
     from configparser import ConfigParser
     from pathlib import Path
@@ -19,7 +40,7 @@ def test_metadata_targets_qgis4():
     assert g["name"] == "Groundwork"
     assert g["qgisMinimumVersion"] == "4.2"
     assert g["supportsQt6"] == "True"
-    assert g["version"] == "0.19.2"
+    assert g["version"] == "0.20.0"
 
 
 def test_plugin_loads_and_unloads(fake_iface):

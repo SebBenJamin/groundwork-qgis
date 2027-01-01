@@ -35,6 +35,37 @@ does not read every file again. Strips from web layers (a survey's live geology)
 remembered there too. The folder is never needed: deleting it only means the files are read
 again, and you need not pass it on with the project.
 
+## The cache
+
+Radar projects keep a lot in that folder: the radargrams as read and their pictures can take
+more room than the data files themselves. **Groundwork → Cache…** shows how much, by kind:
+
+![The Cache window of a radar project: its folder and size, the kinds of files with their number, size and what deleting them costs, the buttons Delete Leftovers, Delete Selected and Delete All, and the limit, which is off](../../images/howto/cache.png)
+
+- **Radargram and model reads**: read again from the data files when a profile is next opened.
+- **Radargram pictures**: drawn again when a radargram is next shown.
+- **Web layer strips**, **Radar tracks and frequencies**, **3D contour lines**: made or
+  fetched again when needed.
+- **3D looks not shown**: the point clouds and section pictures of a look you switched away
+  from in **Show in 3D…**, kept so that switching back is quick; made again when that look is
+  next chosen.
+- **Left over from earlier versions**: reads of data files that have changed or were
+  removed, files of earlier versions of Groundwork, 3D files of models that changed or were
+  removed and unfinished writes. Nothing uses them.
+- **3D view layers** and **Time slices** are listed for their size only. Layers of the
+  project show them, so they are kept.
+
+**Open Folder** shows the folder in the file manager. **Delete Leftovers** deletes only what
+nothing uses. **Delete Selected…** deletes the kinds ticked in the table, **Delete All…** the
+whole cache; both ask first and say how much room is freed. A profile open in the section
+panel stays as it is and is read again the next time it is needed. While the 3D view is being
+prepared, the window asks you to wait.
+
+**Keep the cache under** sets a limit for this computer, for every project. It is **Off**
+unless you set it: then nothing is ever deleted by itself. With a limit, when the cache grows
+over it (checked after a project opens and after work in the background), leftovers go
+first, then the files used longest ago; the profile open in the section is spared.
+
 ## Pass a project on
 
 **Groundwork → Package Project…** writes a copy of the whole project into one folder that
@@ -97,7 +128,7 @@ belong to it.
 - **Selected line feature**: make a line layer active and select one line first;
 - **Start and end points**: **Pick on Map**, then click the start and the end;
 - **Positions file** or **Point layer**: the surveyed electrode or geophone positions; the line
-  runs through them, and a **Method** row asks for ERT or seismic refraction (see
+  runs through them, and a **Method** row asks for the method they belong to (see
   [Placement on the electrodes](placement.md)).
 
 Press **OK**: the profile shows on the map.

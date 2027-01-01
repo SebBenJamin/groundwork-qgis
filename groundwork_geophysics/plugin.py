@@ -1,6 +1,7 @@
 """Plugin object: owns the 'Groundwork' menu, the section panel, the map link
 and the registered profile source, and follows the QGIS project: the workbench project
 (GeoPackage) it refers to is attached on load and detached when the project is cleared."""
+import time
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -44,6 +45,12 @@ def _drawn_interp_layers(store, project) -> list:
     return [layers[name] for name in LAYER_BY_KIND.values() if name in layers]
 
 MENU_TITLE = NAME
+#: ms after a project opens or background work ends before the cache is kept under its limit
+CACHE_LIMIT_DELAY_MS = 5000
+#: s: the least time between two runs of it
+CACHE_LIMIT_EVERY_S = 60
+#: ms between looks whether that run's thread is done
+CACHE_LIMIT_POLL_MS = 200
 _ICON_DIR = Path(__file__).parent / "icons"
 
 
@@ -68,6 +75,9 @@ class WorkbenchPlugin:
         self._prepared_3d: set = set()          # 3D files a task tried and could not make
         self._prepare_tasks: list = []          # the running "Preparing 3D" tasks
         self._waiting_3d: list = []             # refills asked for while one prepares
+        #: Show in 3D's Apply or OK waiting for its refill: (the choice before, the choice
+        #: asked for, the dialog); its cells are asked about before they are built
+        self._cells_ask: tuple | None = None
         self.style_watch: StyleWatch | None = None
         self._context_logged: set[tuple[str, str]] = set()
         self.dock: SectionDock | None = None
@@ -99,9 +109,16 @@ class WorkbenchPlugin:
         self._view3d_timer = None
         self._view3d_boreholes = False          # the next refill also gathers boreholes
         self._view3d_stale = False              # a refill waits for a 3D view to open
+        self._strips_arriving = False           # only web strips arrived: no 3D refill
         self.view3d_action = None
         self.package_action = None
         self.export_action = None
+        self.cache_action = None
+        self._cache_dialog = None               # Cache…, non-modal, one at a time
+        self._cache_timer = None                # brings the cache under its limit, later
+        self._cache_limiting = None             # the run doing that (``LimitRun``)
+        self._cache_finish_timer = None         # ends that run on the main thread
+        self._cache_limited_at = -1e9           # when it last ran (time.monotonic)
         self._view3d_dialog = None              # Show in 3D…, non-modal, one at a time
 
     @property
@@ -142,6 +159,13 @@ class WorkbenchPlugin:
         from .ui.export_dialog import MENU_TEXT as EXPORT_TEXT, MENU_TIP as EXPORT_TIP
         self.export_action = self.add_action(EXPORT_TEXT, self.export_for_programs)
         self.export_action.setProperty("enabled_tip", EXPORT_TIP)
+        from .ui.cache_dialog import MENU_TEXT as CACHE_TEXT, MENU_TIP as CACHE_TIP
+        self.cache_action = self.add_action(CACHE_TEXT, self.show_cache)
+        self.cache_action.setProperty("enabled_tip", CACHE_TIP)
+        from .core.cache_use import set_limited
+        from .section.cache_files import limit_gb
+        set_limited(limit_gb() is not None)     # files taken from the cache note their use
+        QgsApplication.taskManager().allTasksFinished.connect(self._schedule_cache_limit)
         self.menu.addSeparator()
         from .ui.profile_actions import RENAME_TEXT
         self.new_profile_action = self.add_action("New Profile…", self.new_profile)
@@ -216,6 +240,15 @@ class WorkbenchPlugin:
             except (TypeError, RuntimeError):
                 pass
         self._project_signals.clear()
+        try:
+            QgsApplication.taskManager().allTasksFinished.disconnect(self._schedule_cache_limit)
+        except (TypeError, RuntimeError):
+            pass
+        if self._cache_timer is not None:
+            self._cache_timer.stop()
+        if self._cache_finish_timer is not None:
+            self._cache_finish_timer.stop()
+        self._close_cache_dialog()
         stop_following()                    # 2D restyles no longer restyle the 3D style
         self._close_view3d_dialog()
         self._close_profile_dialog()
@@ -300,6 +333,7 @@ class WorkbenchPlugin:
         self._close_context_dialog()
         self._close_plates_dialog()           # it edits the old store's plates
         self._close_slices_dialog()           # it lists the old store's profiles
+        self._close_cache_dialog()            # it counts the old store's files
         for task in list(self._slice_tasks):  # slices of the old store are not shown
             task.cancel()
         self._close_ties_panel()
@@ -346,12 +380,14 @@ class WorkbenchPlugin:
                                             exclude=lambda: own_layer_ids(store, project),
                                             cache_dir=cache_folder(store))
             self.gatherer.background = True             # a web strip never freezes QGIS
+            self.gatherer.on_strips = self._strips_arrived
             self.provider.refresh_web_layers = self.gatherer.refresh_web_layers
             self.provider.has_web_layers = self.gatherer.uses_web_layers
             self.provider.finish_context_fetches = self.gatherer.finish_fetches
             self.provider.context_source = self.gatherer.items_for
             self.provider.borehole_source = self.gatherer.borehole_keys
             self.provider.sounding_source = self.gatherer.sounding_keys
+            self.provider.shown_soundings_source = self.gatherer.shown_sounding_ids
             gatherer = self.gatherer
             self.provider.skipped_layers = lambda: gatherer.skipped
             self.provider.height_layers = gatherer.height_layer_ids
@@ -383,7 +419,92 @@ class WorkbenchPlugin:
                 self.dock.set_provider(self.provider, self.source)
                 self.dock.set_reader(self.model_reader)
             self.attach_plates()
+            self._schedule_cache_limit()        # a limit set on this computer: kept now
         self._update_actions()
+
+    # -- the cache ---------------------------------------------------------------------------
+    def show_cache(self):
+        """Cache…: the files kept beside the project, by kind, to see and delete, and the
+        limit for this computer (non-modal, one at a time)."""
+        from .ui.cache_dialog import CacheDialog
+        if self.store is None:
+            return
+        if self._cache_dialog is not None:
+            self._cache_dialog.show()
+            self._cache_dialog.raise_()
+            self._cache_dialog.activateWindow()
+            return
+        dialog = CacheDialog(self.store, QgsProject.instance(), self.provider,
+                             busy=self._cache_busy, parent=self.iface.mainWindow())
+        dialog.finished.connect(lambda _r: self._cache_closed(dialog))
+        self._cache_dialog = dialog
+        dialog.show()
+
+    def _cache_closed(self, dialog) -> None:
+        if self._cache_dialog is dialog:
+            self._cache_dialog = None
+        dialog.deleteLater()
+        self._schedule_cache_limit()            # a limit just set: kept now
+
+    def _close_cache_dialog(self):
+        dialog = self._cache_dialog
+        if dialog is not None:
+            dialog.reject()
+
+    def _cache_busy(self) -> str:
+        """Why the cache may not be deleted now ("" when it may): the 3D view's files are
+        being written and taken up by its layers."""
+        if self._prepare_tasks:
+            return "The 3D view is being prepared. Delete again when it is done."
+        return ""
+
+    def _schedule_cache_limit(self, *_):
+        """Keep the cache under the limit set on this computer, a few seconds from now (once,
+        however often asked meanwhile): after a project opens and after background work."""
+        from .section.cache_files import limit_gb
+        if self.store is None or limit_gb() is None:
+            return
+        if self._cache_timer is None:
+            self._cache_timer = QTimer()
+            self._cache_timer.setSingleShot(True)
+            self._cache_timer.timeout.connect(self._apply_cache_limit)
+        # at most once a minute: the project's datasets are listed on the main thread
+        since = time.monotonic() - self._cache_limited_at
+        self._cache_timer.start(max(CACHE_LIMIT_DELAY_MS,
+                                    int((CACHE_LIMIT_EVERY_S - since) * 1000)))
+
+    def _apply_cache_limit(self):
+        from .ui.cache_dialog import apply_limit
+        if self.store is None or self._cache_dialog is not None or self._prepare_tasks or \
+                (self._cache_limiting is not None and self._cache_limiting.is_alive()):
+            return                              # asked again when the work is done
+        self._cache_limited_at = time.monotonic()
+        try:
+            self._cache_limiting = apply_limit(
+                self.store, QgsProject.instance(), self.provider,
+                log=lambda text: QgsMessageLog.logMessage(text, MENU_TITLE,
+                                                          Qgis.MessageLevel.Info))
+        except Exception as exc:                # never raises out of a timer
+            QgsMessageLog.logMessage(f"Cache: {exc}", MENU_TITLE, Qgis.MessageLevel.Warning)
+            return
+        if self._cache_limiting is not None:
+            if self._cache_finish_timer is None:
+                self._cache_finish_timer = QTimer()
+                self._cache_finish_timer.setInterval(CACHE_LIMIT_POLL_MS)
+                self._cache_finish_timer.timeout.connect(self._finish_cache_limit)
+            self._cache_finish_timer.start()
+
+    def _finish_cache_limit(self):
+        """The limit's thread is done: the 3D files it took go here, on the main thread,
+        where the 3D fill runs."""
+        run = self._cache_limiting
+        try:
+            done = run is None or run.finish()
+        except Exception as exc:                # never raises out of a timer
+            QgsMessageLog.logMessage(f"Cache: {exc}", MENU_TITLE, Qgis.MessageLevel.Warning)
+            done = True
+        if done and self._cache_finish_timer is not None:
+            self._cache_finish_timer.stop()
 
     def attach_plates(self) -> None:
         """Register one source per plate frame and give the frame items their sources (also
@@ -421,6 +542,7 @@ class WorkbenchPlugin:
             self.provider.context_source = None
             self.provider.borehole_source = None
             self.provider.sounding_source = None
+            self.provider.shown_soundings_source = None
             self.provider.skipped_layers = None
             self.provider.height_layers = None
         if self.gatherer is not None:
@@ -474,6 +596,8 @@ class WorkbenchPlugin:
     def _schedule_3d(self, boreholes: bool = False) -> None:
         """A section style changed (or, with ``boreholes``, the data or context): refill
         the 3D layers once things settle."""
+        if self._strips_arriving:               # drawn in the section only
+            return
         self._view3d_boreholes = self._view3d_boreholes or boreholes
         if self._view3d_timer is None:
             self._view3d_timer = QTimer()
@@ -482,11 +606,30 @@ class WorkbenchPlugin:
                 lambda: self._sync_3d(boreholes=self._view3d_boreholes))
         self._view3d_timer.start(300)
 
+    def _strips_arrived(self) -> None:
+        """Strips from web layers arrived: the section draws them; nothing in 3D shows them,
+        so the 3D layers are not refilled."""
+        if self.provider is None:
+            return
+        self._strips_arriving = True
+        try:
+            self.provider.notify_strips()
+        finally:
+            self._strips_arriving = False
+
     def _interp_changed_3d(self) -> None:
         """The interpretation was edited: the 3D view's section pictures draw it, so they
         are refilled when a 3D map view is open; otherwise they are only noted as out of date
         (as ``_fill_3d`` does), since an edit takes no model or profile out of the 3D
-        layers."""
+        layers. Nothing is done when no section picture paints the interpretation: then
+        nothing in 3D shows it."""
+        try:
+            painted = view3d_layers.paints_interpretation(
+                self.provider.store, view3d_layers.read_choice(QgsProject.instance()))
+        except Exception:                       # cannot tell: refilled as before
+            painted = True
+        if not painted:
+            return
         if view3d_view.views_open(self.iface):
             self._schedule_3d()
         else:
@@ -508,12 +651,16 @@ class WorkbenchPlugin:
         if self._prepare_tasks:                 # filled when the running preparation is done
             self._waiting_3d.append((create, boreholes, then))
             return {}
-        if (create or view3d_view.views_open(self.iface)) and \
-                self._prepare_3d_first(create, boreholes, then):
-            return {}
-        layers = self._fill_3d(create, boreholes)
-        if then is not None:
-            then(layers)
+        # one refill: the chosen models are gathered once for preparing, filling and the box
+        # ``then`` asks for, not by each step again; the store is read in one pass
+        with view3d_layers.one_refill():
+            with self.provider.store.reading():
+                if (create or view3d_view.views_open(self.iface)) and \
+                        self._prepare_3d_first(create, boreholes, then):
+                    return {}
+                layers = self._fill_3d(create, boreholes)
+            if then is not None:
+                then(layers)
         return layers
 
     def _prepare_3d_first(self, create: bool, boreholes: bool, then) -> bool:
@@ -531,7 +678,8 @@ class WorkbenchPlugin:
                 self._sync_3d(create, boreholes, then)
         if ids and self.model_reader.request(ids, again):
             return True
-        from .ui.view3d_prepare import Prepare3DTask, pending_3d
+        from .ui.view3d_prepare import Prepare3DTask, keep_results, pending_3d
+        ask, self._cells_ask = self._cells_ask, None
         try:
             jobs = [j for j in pending_3d(store, provider, project)
                     if j.path not in self._prepared_3d]
@@ -541,6 +689,8 @@ class WorkbenchPlugin:
             return False
         if not jobs:
             return False
+        if ask is not None and not self._cells_fit(jobs, ask):
+            return True                         # nothing built, the 3D layers as they were
         task = Prepare3DTask(jobs)
         self._prepare_tasks.append(task)
 
@@ -549,8 +699,10 @@ class WorkbenchPlugin:
                 self._prepare_tasks.remove(task)
             # once: an empty cloud is no file, and is not asked for again. A file that was
             # written may be asked for again once it is gone: pictures are written anew
-            # when another number of them is shown, and never on the main thread
-            self._prepared_3d.update(j.path for j in task.ran if not j.path.exists())
+            # when another number of them is shown, and never on the main thread. Cells
+            # made are handed to the fill; those of a cancelled preparation are let go
+            self._prepared_3d.update(j.path for j in keep_results(task.ran, cells=ok))
+            task.jobs, task.ran = [], []        # what they held is handed over or let go
             for error in task.errors:
                 QgsMessageLog.logMessage(f"3D view: {error}", MENU_TITLE,
                                          Qgis.MessageLevel.Warning)
@@ -564,6 +716,35 @@ class WorkbenchPlugin:
         from qgis.core import QgsApplication
         QgsApplication.taskManager().addTask(task)
         return True
+
+    def _cells_fit(self, jobs, ask: tuple) -> bool:
+        """Show in 3D's Apply or OK is about to build cells: when they would take much of
+        the memory free now (``view3d_prepare.cells_too_big``), ask first. True to build
+        them; False after Choose Another Look: the choice before is kept and Show in 3D
+        shows the choice asked for again, to pick another look. Only the dialog's path asks
+        (scripts calling ``view3d_layers.sync`` are not asked)."""
+        from .core.memory import free_bytes
+        from .ui.view3d_dialog import ask_cells
+        from .ui.view3d_prepare import cells_too_big
+        free = free_bytes()
+        big = cells_too_big(jobs, free)
+        if big is None:
+            return True
+        from qgis.PyQt import sip
+        before, asked, dialog = ask
+        # Apply keeps the dialog open; after OK it is closed (and deleted) by now
+        open_ = dialog is not None and not sip.isdeleted(dialog) and dialog.isVisible()
+        parent = dialog if open_ else self.iface.mainWindow()
+        if ask_cells(parent, big[0], big[1], free):
+            return True
+        view3d_layers.write_choice(QgsProject.instance(), before)
+        if open_:
+            dialog.stay_open = True             # OK asked at once: it does not close
+            dialog.raise_()
+            dialog.activateWindow()
+        else:
+            self.show_in_3d(asked)
+        return False
 
     def _fill_3d(self, create: bool, boreholes: bool) -> dict:
         if self.provider is None or self._syncing_3d:
@@ -664,10 +845,11 @@ class WorkbenchPlugin:
         show = QMessageBox.information if result is not None else QMessageBox.warning
         show(parent, export_dialog.TITLE, message)
 
-    def show_in_3d(self):
+    def show_in_3d(self, choice=None):
         """Show in 3D…: pick the models and boreholes in a non-modal dialog (one at a time;
         asked again, it comes to the front); Apply and OK make the layers follow the
-        choice."""
+        choice. ``choice``: the ticks and looks the dialog opens with (the project's by
+        default)."""
         from qgis.PyQt.QtGui import QGuiApplication
         from qgis.PyQt.QtCore import Qt as QtNs
 
@@ -698,7 +880,7 @@ class WorkbenchPlugin:
                 with_boreholes = profiles_with_boreholes(self.store, self.provider)
                 with_soundings = profiles_with_soundings_of(
                     self.provider, [p.id for p in self.store.profiles()], project)
-                dialog = View3dDialog(self.store, read_choice(project), local=local,
+                dialog = View3dDialog(self.store, choice or read_choice(project), local=local,
                                       parent=self.iface.mainWindow(),
                                       with_boreholes=with_boreholes,
                                       with_soundings=with_soundings,
@@ -763,7 +945,11 @@ class WorkbenchPlugin:
             return
         project = QgsProject.instance()
         choice = dialog.choice()
+        before = view3d_layers.read_choice(project)
         write_choice(project, choice)
+        # cells that would take much of the free memory are asked about before they are
+        # built, once the models are read (``_cells_fit``)
+        self._cells_ask = (before, choice, dialog)
         # the chosen size, or one fitting the stations imported since
         project_actions.fit_station_spheres(self.store, project,
                                             (choice.station_size or 0) / 2 or None)
@@ -953,6 +1139,7 @@ class WorkbenchPlugin:
                                 (self.view3d_action, has_store, no_project),
                                 (self.package_action, has_store, no_project),
                                 (self.export_action, has_store, no_project),
+                                (self.cache_action, has_store, no_project),
                                 (self.pick_action, has_store, no_project),
                                 (self.rename_action, has_profile,
                                  "Open a profile in the section panel first"),
@@ -1215,7 +1402,7 @@ class WorkbenchPlugin:
             self._slices_dialog.raise_()
             self._slices_dialog.activateWindow()
             return
-        QGuiApplication.setOverrideCursor(QtNs.CursorShape.WaitCursor)   # a file may be read
+        QGuiApplication.setOverrideCursor(QtNs.CursorShape.WaitCursor)   # the store is read
         try:
             dialog = TimeSlicesDialog(self.store, self.provider, QgsProject.instance(),
                                       self.iface.mainWindow())
@@ -1280,10 +1467,11 @@ class WorkbenchPlugin:
         from .ui.ties_panel import TiesPanel
         if self.provider is None or self.dock is None:
             return
-        if self.ties_panel is None:
+        if self.ties_panel is None:                 # filled once as it is made
             self.ties_panel = TiesPanel(self.provider, self.dock, self.iface.mainWindow())
             self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.ties_panel)
-        self.ties_panel.refresh()
+        else:
+            self.ties_panel.refresh()
         self.ties_panel.show()
         self.ties_panel.raise_()
 

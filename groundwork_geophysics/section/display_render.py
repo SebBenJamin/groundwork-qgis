@@ -51,7 +51,10 @@ def gridding_now() -> str | None:
 LEVEL_CAP = 4096
 #: the picture levels are kept on disk only when making them took longer than this
 LEVEL_CACHE_MIN_SECONDS = 0.2
-#: changes when what a level file holds changes
+#: the format of a level file; part of its key. It MUST be raised whenever what a level file
+#: holds changes or whenever the picture levels are made differently (``_make_grids`` and
+#: what it calls): level files are keyed by the read (``core.read_cache.READ_FORMAT``), not
+#: by the plugin's version, so nothing else makes an update draw them again
 LEVEL_FORMAT = 1
 _RAMP_STEPS = 1024               # colours of a section's ramp table (one more: no value)
 #: section pictures kept in memory: the last ``_TRACE_CACHE_SIZE`` always (what was kept
@@ -65,6 +68,9 @@ _TRACE_CACHE_BYTES = 256 * 1024 * 1024
 #: take no more than this (float32: about 4,000 traces of 1,024 samples)
 PRELOAD_MAX_BYTES = 16 * 1024 * 1024
 _traces: OrderedDict = OrderedDict()
+#: the pictures being made right now, on any thread, by their key in ``_traces``: another
+#: thread that asks for one of them waits for it instead of making it a second time
+_making: dict = {}
 #: what the shared clip of a swath's channels is worked out from, by the swath as it is drawn
 #: (``_swath_key``): [the pooled sample, {clip percent: (lo, hi)}]; the last few are kept
 _swaths: OrderedDict = OrderedDict()
@@ -528,6 +534,8 @@ def _load_levels(path: Path | None):
         return None
     if not grids or any(g.ndim != 2 or 0 in g.shape for g, _e in grids):
         return None
+    from ..core.cache_use import note_use
+    note_use(path)                              # for a cache limit: used just now
     return grids, sample
 
 
@@ -576,16 +584,47 @@ def _kept_mute(key: tuple, live: str | None):
     return None
 
 
+@dataclass(eq=False)
+class _Making:
+    """A picture one thread is making: the others that want it wait for ``done``."""
+    done: threading.Event = dc_field(default_factory=threading.Event)
+    entry: _TraceEntry | None = None
+
+
 def _entry(layer) -> _TraceEntry:
     """The layer's kept entry: from memory, else from its level file, else made (and kept on
     disk when that took long). One entry per dataset and samples: a new gain or placement
-    replaces the old one; a new read replaces every entry of the older one."""
+    replaces the old one; a new read replaces every entry of the older one. A picture that
+    another thread is making already (the section's drawing, the channels made ahead) is
+    waited for, never made twice at the same time."""
     key = _trace_key(layer)
-    with _lock:
-        hit = _traces.get(key)
-        if hit is not None:
-            _traces.move_to_end(key)
-            return hit
+    while True:
+        with _lock:
+            hit = _traces.get(key)
+            if hit is not None:
+                _traces.move_to_end(key)
+                return hit
+            making = _making.get(key)
+            mine = making is None
+            if mine:
+                making = _making[key] = _Making()
+        if mine:
+            break
+        making.done.wait()
+        if making.entry is not None:
+            return making.entry
+        # making it failed there: try again (here, unless another thread is at it)
+    try:
+        making.entry = _made_entry(layer, key)
+        return making.entry
+    finally:
+        with _lock:
+            _making.pop(key, None)
+        making.done.set()
+
+
+def _made_entry(layer, key: tuple) -> _TraceEntry:
+    """``_entry`` of a picture not in memory: loaded from its level file, else made."""
     path = _level_path(layer)
     kept = _load_levels(path)
     if kept is not None:

@@ -104,8 +104,10 @@ def models_read_at_once(request, monkeypatch):
     real_pending = view3d_prepare.pending_3d
 
     def prepared_at_once(*args):
-        for job in real_pending(*args):
+        jobs = real_pending(*args)
+        for job in jobs:
             view3d_prepare.run_job3d(job)
+        view3d_prepare.keep_results(jobs)       # cells made: taken by the fill
         return []
     monkeypatch.setattr(view3d_prepare, "pending_3d", prepared_at_once)
     yield

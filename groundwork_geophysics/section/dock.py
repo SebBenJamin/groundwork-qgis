@@ -346,7 +346,11 @@ class SectionDock(QDockWidget):
         self.canvas.scaleChanged.connect(self._update_guide)
         self.canvas.plotAreaChanged.connect(self.section_view_changed)
         self.canvas.scaleChanged.connect(self.section_view_changed)
-        self.section_view_changed.connect(self._show_info)
+        # a fit or restore changes the view several times: the line is worked out once after
+        self._info_timer = QTimer(self)
+        self._info_timer.setSingleShot(True)
+        self._info_timer.timeout.connect(self._show_info)
+        self.section_view_changed.connect(self._queue_info)
         self.canvas.installEventFilter(self)
         self.canvas.viewport().installEventFilter(self)
         # over the section while the channel on screen has no file to be drawn from
@@ -439,7 +443,12 @@ class SectionDock(QDockWidget):
             shortcut.activated.connect(partial(self._arrow_step, step))
         QApplication.instance().focusChanged.connect(self._sync_arrow_keys)
         self._warmer = ChannelWarmer()
-        self._channel_timer = QTimer(self)      # steps in a burst: one drawing, the last
+        #: the radar pictures a drawing is about to show, made while the section still
+        #: shows the last drawing (``_draw_when_ready``)
+        self._preparer = ChannelWarmer()
+        self._prepare_token = None
+        self._warmed_at: tuple | None = None    # (profile id, channel index) warmed around
+        self._channel_timer = QTimer(self)     # steps in a burst: one drawing, the last
         self._channel_timer.setSingleShot(True)
         self._channel_timer.timeout.connect(self._draw_channel)
         top.addWidget(self.previous_button)
@@ -580,6 +589,7 @@ class SectionDock(QDockWidget):
         self._interp_timer.stop()
         self._channel_timer.stop()
         self._warmer.cancel()
+        self._stop_preparing()
         self.provider = provider
         self._typed_ve.clear()                  # another project's profiles
         self._source = None
@@ -777,14 +787,77 @@ class SectionDock(QDockWidget):
 
     def _draw_channel(self) -> None:
         if self.provider is not None and self._profile is not None:
+            self._draw_when_ready()
+
+    # -- radar pictures made before they are drawn ----------------------------------------------
+    def _prepares(self) -> bool:
+        """Whether a drawing waits for its radar pictures in the background while the section
+        shows the last one: where the panel reads in the background (in QGIS). Without a
+        reader (tests, plates) the canvas is drawn at once, as asked."""
+        return self.reader is not None
+
+    def _pictures_to_make(self) -> list:
+        """The radar sections the next drawing shows whose pictures are not in memory: the
+        visible trace layers of the open profile, the shown channel of an array as it is
+        drawn."""
+        if self.provider is None or self._profile is None or self._layers is None:
+            return []
+        from .display_render import has_picture
+        try:
+            group = self.provider.channel_group(self._profile.id)
+        except Exception:                       # noqa: BLE001 - drawn as it comes then
+            return []
+        shown = None if group is None else group.current.dataset_id
+        wanted = []
+        for la in self._layers:
+            if la.traces is None or la.mesh is not None or la.error is not None \
+                    or la.style.scale is None:
+                continue
+            if group is not None and group.index_of(la.dataset.id) is not None:
+                if la.dataset.id != shown or not self.provider.style(shown).visible:
+                    continue
+                la = replace(la, style=replace(la.style, visible=True))
+            elif not la.style.visible:
+                continue
+            if not has_picture(la):
+                wanted.append(la)
+        return wanted
+
+    def _draw_when_ready(self) -> None:
+        """Draw the section again. A radar picture it needs that is not made yet (another
+        gain, a channel not made ahead) is made in the background first, and the section
+        keeps showing the last drawing until it is ready; the channels next to the shown one
+        are made only after that (``_warm_channels``)."""
+        self._prepare_token = None
+        wanted = self._pictures_to_make() if self._prepares() else []
+        if not wanted:
+            self._preparer.cancel()
             self.canvas.refresh()
+            return
+        self._warmer.cancel()                   # what is shown first; the neighbours after
+        token = self._prepare_token = object()
+        self._preparer.request(wanted, partial(self._prepared, token))
+
+    def _prepared(self, token) -> None:
+        if sip.isdeleted(self) or token is not self._prepare_token:
+            return                              # the panel went, or another drawing is due
+        self._prepare_token = None
+        if self.provider is not None and self._profile is not None:
+            self.canvas.refresh()
+
+    def _stop_preparing(self) -> None:
+        self._prepare_token = None
+        self._preparer.cancel()
 
     def _warm_channels(self) -> None:
         """After a drawing: make the pictures of the channels next to the shown one in the
-        background, so that the next step has nothing to work out. Channels with more
-        samples than ``display_render.PRELOAD_MAX_BYTES`` are left to their own step."""
+        background, so that the next step has nothing to work out; the one in the direction
+        of the last step first. Channels with more samples than
+        ``display_render.PRELOAD_MAX_BYTES`` are left to their own step."""
         if self.provider is None or self._profile is None or self._layers is None:
             return
+        if self._prepare_token is not None:
+            return                              # the shown picture is still being made
         from .display_render import can_preload, has_picture
         try:
             group = self.provider.channel_group(self._profile.id)
@@ -792,9 +865,16 @@ class SectionDock(QDockWidget):
             return
         if group is None:
             return
+        here = group.index_of(group.current.dataset_id)
+        before = self._warmed_at
+        self._warmed_at = (self._profile.id, here)
+        neighbours = group.neighbours()
+        if before is not None and before[0] == self._profile.id and here is not None \
+                and before[1] is not None and here > before[1]:
+            neighbours = neighbours[::-1]       # stepping on: the next one first
         by_id = {la.dataset.id: la for la in self._layers}
         wanted = []
-        for channel in group.neighbours():
+        for channel in neighbours:
             la = by_id.get(channel.dataset_id)
             if la is None or not can_preload(la):
                 continue
@@ -829,9 +909,10 @@ class SectionDock(QDockWidget):
         if not np.array_equal(profile.xy, self._profile.xy):
             self._profile = profile
             self._set_curve(profile)
-        self._sync_layers()
-        self._update_info()
-        self.canvas.refresh()
+        with self.provider.store.reading():     # one store pass for the list, notes, drawing
+            self._sync_layers()
+            self._update_info()
+            self._draw_when_ready()
         if settled:
             self.readout.setText(settled)
 
@@ -949,11 +1030,13 @@ class SectionDock(QDockWidget):
         self._set_curve(profile)
         if self._source is not None and is_cleared(self.canvas):
             self.canvas.setSources([self._source])
-        with self.provider.store.reading():     # one open file for the Layers list and notes
+        # one store pass for the Layers list, the notes, the drawing's snapshot and the view
+        with self.provider.store.reading():
             self._sync_layers()
             self._update_info()
-        self.canvas.refresh()
-        self.zoom_full()
+            self._stop_preparing()              # another profile: drawn as it comes
+            self.canvas.refresh()
+            self.zoom_full()
         self.show_cursor(None)
         self._set_hint()
         self.profile_changed.emit(profile_id)
@@ -1101,6 +1184,7 @@ class SectionDock(QDockWidget):
         self._stepping = False
         self._channel_timer.stop()
         self._warmer.cancel()
+        self._stop_preparing()
         self.canvas.hide()
         self.empty_hint.show()
         if self.provider is not None:
@@ -1226,10 +1310,16 @@ class SectionDock(QDockWidget):
         self._show_info()
         self.info.reset_lines()                 # another profile or other data: wrapped anew
 
+    def _queue_info(self, *_args) -> None:
+        """``_show_info`` once the event loop turns: a burst of view changes asks once."""
+        self._info_timer.start(0)
+
     @one_pass
     def _show_info(self, *_args) -> None:
         """The line under the section: ``_update_info``'s parts and, at the current zoom,
         how many soundings have no pixel of their own (said again as the view changes)."""
+        if "_info_timer" in self.__dict__:
+            self._info_timer.stop()             # worked out now: a queued one would repeat it
         if not hasattr(self, "info"):
             return                              # still being built
         parts = list(getattr(self, "_info_parts", []))
@@ -1353,8 +1443,9 @@ class SectionDock(QDockWidget):
             self._working_text = None
 
     def is_busy(self) -> bool:
-        """True while the canvas is generating the section."""
-        return self.fit.is_busy()
+        """True while the canvas is generating the section, or the radar pictures it is
+        about to draw are being made (``_draw_when_ready``)."""
+        return self.fit.is_busy() or self._prepare_token is not None
 
     def eventFilter(self, obj, event):
         if "canvas" not in self.__dict__:

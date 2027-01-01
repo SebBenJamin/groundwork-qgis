@@ -204,6 +204,8 @@ def test_add_model_store_write_error_is_shown(qgis_app, fake_iface, store_with_m
 
     st, p, src = store_with_model
     monkeypatch.setattr(st, "save_dataset", _gdal_write_error)
+    for name in ("save_import", "save_imports"):       # one file, or all files in one write
+        monkeypatch.setattr(st, name, _gdal_write_error)
     dlg = AddDataDialog(fake_iface, st, p.id)
     try:
         dlg.set_file(src)

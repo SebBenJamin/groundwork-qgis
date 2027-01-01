@@ -12,7 +12,12 @@ To pass the whole project to someone who works with QGIS and Groundwork, use
 
 1. **Groundwork → Export for Other Programs…**
 2. Choose the folder and tick the formats.
-3. **Export**. A box says what was written and what could not be.
+3. **Export**. A progress box follows the work; **Cancel** stops it and leaves no file of this
+   export. At the end a box says what was written and what could not be.
+
+Files of the same name in the folder are replaced once the whole export is written; after
+**Cancel** or an error the earlier files are still there, unchanged. Choose another folder to
+keep an earlier export beside the new one.
 
 Everything is written in 3D, in the project's coordinates: a model stands under its profile
 at its real elevation, a borehole at its map position.
@@ -51,7 +56,7 @@ is and lists everything in the export. Send it along.
 
 A drawing cannot show a coloured model, so it gets the model's contour lines: the same lines,
 at the same levels, as the section draws them. Switch a model to **Contours** or
-**Smooth + contours** in the section panel first; each level becomes its own drawing layer,
+**Smooth field + contours** in the section panel first; each level becomes its own drawing layer,
 named after the model and the level. Models shown as cells give no lines.
 
 ## What is not in the export

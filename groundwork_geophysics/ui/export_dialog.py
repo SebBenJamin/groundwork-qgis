@@ -2,6 +2,7 @@
 run that gathers the project and writes the files (``export`` does the work)."""
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 from qgis.core import Qgis, QgsMessageLog, QgsProject
@@ -11,7 +12,7 @@ from qgis.PyQt.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButton
                                  QFormLayout, QLabel, QProgressDialog, QVBoxLayout)
 
 from .focus_order import set_reading_order
-from ..export.files import FORMATS, Result, export_scene
+from ..export.files import FORMATS, Result, Stopped, export_scene
 from ..export.gather import Cancelled, gather, slices_note
 from .help import add_help_button, plugin_version
 from .package_dialog import files_text, fmt_size
@@ -158,6 +159,16 @@ def export_project(store, provider, folder, formats, project: QgsProject | None 
                    progress=None, cancelled=None) -> Result | None:
     """Gather the project and write it into ``folder`` in ``formats`` (also the way in for
     scripts); None when there is nothing to export. Raises ``Cancelled`` when stopped."""
+    scene = gather_scene(store, provider, formats, project, progress, cancelled)
+    if not scene.elements:
+        return None
+    return export_scene(scene, folder, formats)
+
+
+def gather_scene(store, provider, formats, project: QgsProject | None = None, progress=None,
+                 cancelled=None):
+    """The project as a ``Scene`` for ``formats``, with the notes of what is left out
+    (on the main thread: the context is read from QGIS layers)."""
     project = project or QgsProject.instance()
 
     def layer_name(layer_id: str) -> str:
@@ -168,38 +179,76 @@ def export_project(store, provider, folder, formats, project: QgsProject | None 
                    if project.crs().authid() == store.crs_authid else "",
                    f"Groundwork {plugin_version()}", layer_name, contours="dxf" in formats,
                    progress=progress, cancelled=cancelled)
-    if not scene.elements:
-        return None
-    note = slices_note(store)
-    if note:
-        scene.notes.append(note)
-    return export_scene(scene, folder, formats)
+    if scene.elements:
+        note = slices_note(store)
+        if note:
+            scene.notes.append(note)
+    return scene
+
+
+#: the share of the progress bar the gathering takes (the files the rest)
+GATHER_SHARE = 30
 
 
 def run_export(store, provider, folder: Path, formats, parent=None) -> tuple:
-    """The export with a progress box that can stop it: (result or None, message)."""
+    """The export with a progress box that can stop it: (result or None, message). The
+    project is gathered here (QGIS layers are read); the files are written in a thread of
+    their own meanwhile the box keeps moving, and Cancel stops either (no file of the export
+    is left then)."""
     box = QProgressDialog(WORKING.format(name="the project"), "Cancel", 0, 100, parent)
     box.setWindowTitle(TITLE)
     box.setWindowModality(Qt.WindowModality.WindowModal)
     box.setMinimumDuration(400)
 
     def progress(value: float) -> None:
-        box.setValue(min(99, int(value)))
+        box.setValue(min(99, int(GATHER_SHARE * value / 100.0)))
         QApplication.processEvents()
 
     try:
-        result = export_project(store, provider, folder, formats, progress=progress,
-                                cancelled=box.wasCanceled)
-    except Cancelled:
+        scene = gather_scene(store, provider, formats, progress=progress,
+                             cancelled=box.wasCanceled)
+        if not scene.elements:
+            return None, NOTHING
+        box.setLabelText(WRITING)
+        result = _write_beside(scene, folder, formats, box)
+    except (Cancelled, Stopped):
         return None, CANCELLED
     except Exception as exc:                    # noqa: BLE001 - said to the user, never raised
         return None, FAILED.format(error=exc)
     finally:
         box.close()
         box.deleteLater()
-    if result is None:
-        return None, NOTHING
     return result, done_message(result)
+
+
+def _write_beside(scene, folder: Path, formats, box) -> Result:
+    """``export_scene`` in a thread of its own (it only reads ``scene`` and writes files),
+    the box following it from here; Cancel in the box stops it."""
+    told = {"percent": 0.0}
+    stop = threading.Event()
+    out: dict = {}
+
+    def work() -> None:
+        try:
+            out["result"] = export_scene(scene, folder, formats,
+                                         progress=lambda p: told.update(percent=p),
+                                         cancelled=stop.is_set)
+        except BaseException as exc:            # noqa: BLE001 - raised again below
+            out["error"] = exc
+
+    worker = threading.Thread(target=work, name="Groundwork export", daemon=True)
+    if box.wasCanceled():
+        stop.set()
+    worker.start()
+    while worker.is_alive():
+        worker.join(0.05)
+        if box.wasCanceled():
+            stop.set()
+        box.setValue(min(99, GATHER_SHARE + int((100 - GATHER_SHARE) * told["percent"] / 100)))
+        QApplication.processEvents()
+    if "error" in out:
+        raise out["error"]
+    return out["result"]
 
 
 def done_message(result: Result) -> str:

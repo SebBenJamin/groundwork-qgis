@@ -305,9 +305,7 @@ def test_numeric_ids_and_a_few_of_many_ids(project, line_profile):
         g.close()
     assert [p.label for p in pts] == [str(i) for i in range(7)]
     assert [p.values[0] for p in pts] == [10.0 + i for i in range(7)]
-    from qgis.core import QgsFeatureRequest
-    assert len(requests) == 1                              # one request, filtered on the ids
-    assert requests[0][0].filterType() == QgsFeatureRequest.FilterType.Expression
+    assert len(requests) == 1                     # one request: the table read once, whole
 
 
 def test_look_and_hidden_columns(store_with_model):
@@ -551,3 +549,83 @@ def test_the_light_path_also_finds_the_soundings_with_an_elevation(gatherer_with
     assert asked == []
     g2, _p, _t = gatherer_with(distance=45.0, elevation_field="")
     assert g2.sounding_keys([line_profile], elevated=True) == {"p1": []}
+
+
+def test_the_layer_table_is_read_once_for_many_profiles_and_follows_changes(gatherer_with):
+    """A survey's layer table is read once and looked up per profile (it was scanned again
+    for every profile); a change to it, in QGIS or written by the plugin, is read again."""
+    from qgis.core import QgsFeature
+
+    from groundwork_geophysics.core.model import Profile
+    g, _points, table = gatherer_with()
+    requests = []
+    real = table.getFeatures
+    table.getFeatures = lambda *a: requests.append(a) or real(*a)
+    lines = [Profile(f"p{i}", f"P{i}", np.array([[0.0, 0.0], [100.0 + i, 0.0]]), AUTH)
+             for i in range(4)]
+    for line in lines:
+        assert [p.label for p in _soundings(g.items_for(line))] == ["S1", "S2"]
+    assert len(requests) == 1
+    # a row written behind QGIS's back, then the layer reloaded (what an import does)
+    row = QgsFeature(table.fields())
+    row.setAttributes(["a", 8.0, None, 70.0])
+    assert table.dataProvider().addFeatures([row])[0]
+    table.dataProvider().reloadData()
+    [s1, _s2] = _soundings(g.items_for(Profile("p9", "P9", np.array([[0.0, 0.0], [99.0, 0.0]]),
+                                               AUTH)))
+    assert list(s1.tops) == [0, 2, 5, 8] and list(s1.values) == [20, 30, 40, 70]
+    assert len(requests) == 2
+    # an edit in QGIS, then undone: the table's rows follow both
+    table.startEditing()
+    try:
+        [fid] = [f.id() for f in real() if f["id"] == "a" and f["top"] == 8.0]
+        assert table.deleteFeature(fid)
+        [s1, _s2] = _soundings(g.items_for(lines[0]))
+        assert list(s1.tops) == [0, 2, 5]
+    finally:
+        table.rollBack()
+    [s1, _s2] = _soundings(g.items_for(lines[1]))
+    assert list(s1.tops) == [0, 2, 5, 8]
+
+
+@pytest.mark.parametrize("crs", [AUTH, "EPSG:4647"])
+def test_the_soundings_shown_are_found_without_gathering_the_context(project, crs):
+    # fill on all asks every profile which soundings it shows: from the point layer and the
+    # layer table alone, the same as the gathered context (no id, no layers, a layer
+    # without a top, a negative resistivity and beyond a line's end are not shown)
+    from qgis.core import QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsPointXY
+
+    from groundwork_geophysics.core.context_settings import ContextSettings
+    from groundwork_geophysics.core.model import Profile
+    points = _layer(project, "Point", "Soundings", "id:string&field=name:string"
+                    "&field=elevation:double&field=doi:double&field=residual:double", crs=crs)
+    table = _layer(project, "None", "Sounding layers",
+                   "id:string&field=top:double&field=bottom:double&field=resistivity:double")
+    ct = QgsCoordinateTransform(QgsCoordinateReferenceSystem(AUTH),
+                                QgsCoordinateReferenceSystem(crs), project)
+    rng = np.random.default_rng(5)
+    for k in range(120):
+        x, y = rng.uniform(-50, 450), rng.uniform(-50, 250)
+        p = ct.transform(QgsPointXY(500000.0 + x, 5600000.0 + y))
+        sid = "" if k % 17 == 0 else f"s{k}"
+        _add(points, f"POINT({p.x()} {p.y()})", [sid, sid, None, None, None])
+        if k % 13 == 0:
+            continue                                # no layers
+        top = None if k % 11 == 0 else 0.0
+        value = -5.0 if k % 7 == 0 else 30.0
+        for t, b, v in ((top, 4.0, value), (4.0, None, 50.0)):
+            _add(table, "", [sid, t, b, v])
+    profiles = [Profile(f"p{j}", f"P{j}", np.array([[500000.0 + 40 * j, 5600000.0],
+                                                    [500000.0 + 40 * j + 30, 5600200.0]]),
+                        AUTH) for j in range(10)]
+    g = _gatherer(project, ContextSettings(buffer=5.0, soundings=[
+        _setting(points, table, distance=15.0), _setting(points, table, distance=4.0)]))
+    try:
+        light = g.shown_sounding_ids(profiles, points.id())
+        assert sum(map(len, light.values())) > 10
+        for p in profiles:
+            gathered = [q.bid for q in g.items_for(p).points if q.kind == "sounding"]
+            assert sorted(light[p.id]) == sorted(gathered)
+        assert g.shown_sounding_ids(profiles, "another layer") == {p.id: [] for p in profiles}
+    finally:
+        g.close()

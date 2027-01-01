@@ -101,15 +101,31 @@ On the right, **Layers** lists the models on the profile, the top one drawn on t
 - the slider sets its opacity;
 - the colour button opens **Display…**.
 
+To change the drawing order, drag a row by the grip at its left end: a line shows where it will
+land. Or right-click it for **Move to Top**, **Move Up**, **Move Down** or **Move to Bottom**.
+
 With no model on the profile but boreholes or soundings shown, the list says *No datasets on
 this profile yet: add one with Groundwork › Add Data… The soundings and boreholes shown here
 come from Context Layers.* Under the list,
 **Fill Between Soundings** shows while the profile shows two or more soundings of a set
 without a fill (see [Soundings](soundings.md#fill-between-soundings)).
 
-Right-click a model for **Display…**, **[Dataset info…](dataset-info.md)**, **Apply Style to
-All Sections** and **Remove from Profile…**. Removing takes the model off the profile; the file
-stays where it is.
+### The right-click menu
+
+Right-click a layer. Entries that do not fit it are left out or greyed out.
+
+| Entry | What it does | When it is there |
+|---|---|---|
+| **Install segyio…** | installs the library the file needs to be read | SEG-Y layers, while the library is missing |
+| **Locate File…** | points the layer at its file where it lies now; display and placement stay (see [Projects and profiles](projects-and-profiles.md)) | the file is not found |
+| **Display…** | colours and how the layer is drawn (see [below](#how-a-model-is-drawn)) | always |
+| **Misfit summary…** | a histogram of the misfit per reading and its RMS | readings with calculated values (see [Resistivity and IP](ert-ip.md#readings-and-misfit)) |
+| **Dataset info…** | where the data come from, and what the file says (see [Dataset info](dataset-info.md)) | always |
+| **Show Channels as Separate Layers** | one row per channel instead of one for the swath | channels of an [array radar](array-radar.md#step-through-the-channels) |
+| **Move to Top**, **Move Up**, **Move Down**, **Move to Bottom** | change the drawing order | two or more rows |
+| **Apply to Other Profiles** | gives one setting to profiles you tick: **Display…**, **Velocity…**, **Time Zero Source…** or **Shown Channel…** (see [Array radar](array-radar.md#the-same-setting-for-many-profiles)) | radargrams |
+| **Apply Style to All Sections** | gives this look to all other layers of the same method and unit | all but radargrams |
+| **Remove from Profile…** | takes the layer off the profile after a question; the file stays where it is. For a channel of a swath it names the channel, such as **Remove Channel 4 from Profile…** | always |
 
 A model's look (colours and their range, display, contours, interpolation, coverage fade,
 opacity, shown or hidden) is saved with the QGIS project and is there again when you open it.

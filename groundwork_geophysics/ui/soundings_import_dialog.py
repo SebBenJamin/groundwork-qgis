@@ -11,14 +11,16 @@ from pathlib import Path
 from qgis.core import (QgsCoordinateReferenceSystem, QgsFieldProxyModel,
                        QgsMapLayerProxyModel, QgsWkbTypes)
 from qgis.gui import QgsFieldComboBox, QgsMapLayerComboBox, QgsProjectionSelectionWidget
-from qgis.PyQt.QtCore import QPointF, QRect, QSize, Qt
-from qgis.PyQt.QtGui import QFontMetricsF, QPalette
+from qgis.PyQt import sip
+from qgis.PyQt.QtCore import QPointF, QRect, QSize, Qt, QTimer
+from qgis.PyQt.QtGui import QFontMetricsF, QPalette, QStandardItem, QStandardItemModel
 from qgis.PyQt.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
                                  QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                  QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
                                  QListView, QListWidget, QPlainTextEdit, QPushButton,
                                  QRadioButton, QScrollArea, QSizePolicy, QStyle,
-                                 QStyledItemDelegate, QStyleOptionViewItem, QTableWidget,
+                                 QStyledItemDelegate, QStyleOptionComboBox,
+                                 QStyleOptionViewItem, QTableWidget,
                                  QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import soundings as sounding_core
@@ -64,18 +66,27 @@ REPEAT_STORED = ("Leave out {n} soundings that are already in the project",
                  "Leave out 1 sounding that is already in the project")
 REPEAT_TWICE = ("Leave out {n} soundings that come twice in these files",
                 "Leave out 1 sounding that comes twice in these files")
+#: ... when some are only nearly the same as the other sounding (unticked at first)
+NEAR_STORED = ("Leave out {n} soundings nearly the same as ones in the project",
+               "Leave out 1 sounding nearly the same as one in the project")
+NEAR_TWICE = ("Leave out {n} soundings nearly the same as others in these files",
+              "Leave out 1 sounding nearly the same as another in these files")
 _REPEATS_NAMED = 3
 
 
-def repeat_tip(names: list[str]) -> str:
+def repeat_tip(names: list[str], exact: bool = True) -> str:
     """"V1, V2, V3 and 2 more: the same position within 1 cm and the same layers as another
-    sounding. Untick to import them as well.\""""
+    sounding. Untick to import them as well." (not ``exact``: some only nearly the same,
+    "…: the same position within 1 cm and layers within 1 % of another sounding. Tick to
+    leave them out.")"""
     shown = ", ".join(names[:_REPEATS_NAMED])
     more = len(names) - _REPEATS_NAMED
     if more > 0:
         shown += f" and {fmt_count(more)} more"
-    return (f"{shown}: {imp.SAME_WORDS} as another sounding. Untick to import "
-            f"{'it' if len(names) == 1 else 'them'} as well.")
+    them = "it" if len(names) == 1 else "them"
+    if not exact:
+        return f"{shown}: {imp.NEAR_WORDS} of another sounding. Tick to leave {them} out."
+    return f"{shown}: {imp.SAME_WORDS} as another sounding. Untick to import {them} as well."
 
 
 def point_text(name: str, place) -> str:
@@ -259,6 +270,80 @@ class FileLineDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+#: the feature id of the point chosen for a row (None: "Choose a point…"), in the Point cell
+FID_ROLE = Qt.ItemDataRole.UserRole
+
+
+class PointChoiceDelegate(QStyledItemDelegate):
+    """The match table's Point cells: drawn as a combo box showing the chosen point; a combo
+    over the points of the layer opens only in the cell being edited. Every row's combo shares
+    one model, so the table costs one row per sounding instead of a combo of every point per
+    sounding."""
+
+    def __init__(self, table, model):
+        super().__init__(table)
+        self._table, self._model = table, model
+        self._width = 0                         # the widest point's text, px (``set_width``)
+        self.popup_next = False                 # a click opened the editor: drop it down
+
+    def set_width(self, width: int) -> None:
+        self._width = width
+
+    def _combo_option(self, option, index) -> QStyleOptionComboBox:
+        opt = QStyleOptionComboBox()
+        opt.initFrom(self._table)
+        opt.rect = option.rect
+        opt.state = option.state | QStyle.StateFlag.State_Enabled
+        opt.state &= ~QStyle.StateFlag.State_Selected
+        opt.editable = False
+        opt.frame = True
+        opt.currentText = index.data(Qt.ItemDataRole.DisplayRole) or ""
+        return opt
+
+    def paint(self, painter, option, index) -> None:
+        opt = self._combo_option(option, index)
+        style = self._table.style()
+        style.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, opt, painter, self._table)
+        style.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, opt, painter, self._table)
+
+    def sizeHint(self, option, index) -> QSize:
+        opt = self._combo_option(option, index)
+        fm = option.fontMetrics
+        text = max(self._width, fm.horizontalAdvance(opt.currentText))
+        return self._table.style().sizeFromContents(
+            QStyle.ContentsType.CT_ComboBox, opt, QSize(text, fm.height()), self._table)
+
+    def createEditor(self, parent, option, index):
+        combo = QComboBox(parent)
+        combo.setModel(self._model)
+        # a choice counts at once (the status follows), as in a combo of its own
+        combo.currentIndexChanged.connect(lambda _i, c=combo: self.commitData.emit(c))
+        combo.activated.connect(lambda _i, c=combo: self._chosen(c))
+        if self.popup_next:
+            self.popup_next = False
+            QTimer.singleShot(0, lambda: None if sip.isdeleted(combo) else combo.showPopup())
+        return combo
+
+    def _chosen(self, combo) -> None:
+        self.commitData.emit(combo)
+        self.closeEditor.emit(combo, QStyledItemDelegate.EndEditHint.NoHint)
+
+    def setEditorData(self, editor, index) -> None:
+        editor.blockSignals(True)
+        editor.setCurrentIndex(max(0, editor.findData(index.data(FID_ROLE))))
+        editor.blockSignals(False)
+
+    def setModelData(self, editor, model, index) -> None:
+        fid = editor.currentData()
+        if fid == index.data(FID_ROLE) and editor.currentText() == index.data():
+            return
+        model.setItemData(index, {Qt.ItemDataRole.DisplayRole: editor.currentText(),
+                                  FID_ROLE: fid})
+
+    def updateEditorGeometry(self, editor, option, index) -> None:
+        editor.setGeometry(option.rect)
+
+
 class SoundingsImportDialog(QDialog):
     _NAME, _POINT, _STATUS = range(3)
 
@@ -273,6 +358,10 @@ class SoundingsImportDialog(QDialog):
         self._names: list[str] = []
         self._ambiguous: set[str] = set()
         self._places: dict = {}
+        self._point_rows: dict = {}             # feature id -> its row of ``point_model``
+        #: the match table is filled only while positions come from a layer (where it is
+        #: shown): on a survey of tens of thousands of soundings filling it took seconds
+        self._matches_stale = True
         self._far_key, self._far = None, None
         self._repeat_key, self._repeat = None, []
         self._busy = True                      # no state updates while building
@@ -414,6 +503,12 @@ class SoundingsImportDialog(QDialog):
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(True)
         self.match_table.setMinimumHeight(110)
+        # the points to choose from: one model for every row's combo
+        self.point_model = QStandardItemModel(self)
+        self._point_delegate = PointChoiceDelegate(self.match_table, self.point_model)
+        self.match_table.setItemDelegateForColumn(self._POINT, self._point_delegate)
+        self.match_table.pressed.connect(self._point_pressed)
+        self.match_table.itemChanged.connect(self._match_changed)
         self.layer_form = QWidget()
         form = QFormLayout(self.layer_form)
         form.setContentsMargins(20, 0, 0, 0)
@@ -437,7 +532,7 @@ class SoundingsImportDialog(QDialog):
         lay.addWidget(self.where_label)
         lay.addStretch(1)                       # the radios stay on top while it is hidden
         self.from_files.setChecked(True)
-        self.from_files.toggled.connect(lambda _on: self._sync())
+        self.from_files.toggled.connect(lambda _on: self._positions_changed())
         self.crs_widget.crsChanged.connect(lambda _c: self._sync())
         self.layer_combo.layerChanged.connect(self._layer_changed)
         self.name_combo.fieldChanged.connect(lambda _f: self._fill_matches())
@@ -598,40 +693,93 @@ class SoundingsImportDialog(QDialog):
         if name:
             self.elevation_combo.setCurrentIndex(self.elevation_combo.findData("layer"))
 
-    def _fill_matches(self) -> None:
+    def _positions_changed(self) -> None:
+        if self._busy:
+            return
+        if self.from_layer.isChecked() and self._matches_stale:
+            self._fill_matches()                # also brings the rest up to date
+        else:
+            self._sync()
+
+    def _fill_matches(self, now: bool = False) -> None:
+        """The match table for the chosen point layer and name field; while the positions
+        come from the files it is only marked to be filled once they come from a layer
+        (``now``: filled anyway)."""
+        if not now and not self.from_layer.isChecked():
+            self._matches_stale = True
+            self._sync()
+            return
+        self._matches_stale = False
         layer = self.layer_combo.currentLayer()
         name_field = self.name_combo.currentField()
         points = imp.point_places(layer, name_field) if layer is not None and name_field else []
         self._places = {fid: place for fid, _n, place in points}
         fits = sounding_core.fitting_names(self._names, [n for _fid, n, _p in points])
         self._ambiguous = {n for n, hits in zip(self._names, fits) if len(hits) > 1}
+        plain = [sounding_core.plain_name(n) for _fid, n, _p in points]
         counts: dict[str, int] = {}
-        for _fid, n, _p in points:
-            counts[sounding_core.plain_name(n)] = counts.get(sounding_core.plain_name(n), 0) + 1
-        repeated = {n for n in counts if counts[n] > 1}
-        self.match_table.setRowCount(0)                 # no widget of the last fill stays
-        self.match_table.setRowCount(len(self._names))
-        for row, (name, hits) in enumerate(zip(self._names, fits)):
-            self.match_table.setItem(row, self._NAME, QTableWidgetItem(name))
-            combo = QComboBox()
-            combo.addItem(CHOOSE_POINT, None)
-            for fid, n, place in points:
-                combo.addItem(point_text(n, place) if sounding_core.plain_name(n) in repeated
-                              else n, fid)
-            proposed = points[hits[0]][0] if len(hits) == 1 else None
-            combo.setCurrentIndex(max(0, combo.findData(proposed)))
-            combo.currentIndexChanged.connect(lambda _i: self._sync())
-            self.match_table.setCellWidget(row, self._POINT, combo)
-            self.match_table.setItem(row, self._STATUS, QTableWidgetItem(""))
+        for key in plain:
+            counts[key] = counts.get(key, 0) + 1
+        texts = [point_text(n, place) if counts[key] > 1 else n
+                 for (_fid, n, place), key in zip(points, plain)]
+        self._fill_points(points, texts)
+        self.match_table.blockSignals(True)             # rows being made are no user choice
+        try:
+            self.match_table.setRowCount(0)
+            self.match_table.setRowCount(len(self._names))
+            for row, (name, hits) in enumerate(zip(self._names, fits)):
+                self.match_table.setItem(row, self._NAME, QTableWidgetItem(name))
+                proposed = hits[0] if len(hits) == 1 else None
+                cell = QTableWidgetItem(CHOOSE_POINT if proposed is None else texts[proposed])
+                cell.setData(FID_ROLE, None if proposed is None else points[proposed][0])
+                self.match_table.setItem(row, self._POINT, cell)
+                self.match_table.setItem(row, self._STATUS, QTableWidgetItem(""))
+        finally:
+            self.match_table.blockSignals(False)
         self.match_table.resizeColumnsToContents()
         self._sync()
 
+    def _fill_points(self, points: list, texts: list[str]) -> None:
+        """The choices of every row's Point combo: "Choose a point…", then the points."""
+        self.point_model.clear()
+        first = QStandardItem(CHOOSE_POINT)
+        first.setData(None, FID_ROLE)
+        self.point_model.appendRow(first)
+        self._point_rows = {}
+        for (fid, _n, _p), text in zip(points, texts):
+            item = QStandardItem(text)
+            item.setData(fid, FID_ROLE)
+            self._point_rows.setdefault(fid, self.point_model.rowCount())
+            self.point_model.appendRow(item)
+        fm = self.match_table.fontMetrics()
+        self._point_delegate.set_width(max(fm.horizontalAdvance(t)
+                                           for t in [CHOOSE_POINT] + texts))
+
+    def _point_pressed(self, index) -> None:
+        """A click on a Point cell opens its combo, dropped down, as on a combo of its own."""
+        if index.column() != self._POINT:
+            return
+        self._point_delegate.popup_next = True
+        self.match_table.edit(index)
+        self._point_delegate.popup_next = False
+
+    def _match_changed(self, item) -> None:
+        if item.column() == self._POINT:
+            self._sync()
+
     def set_match(self, row: int, fid) -> None:
-        combo = self.match_table.cellWidget(row, self._POINT)
-        combo.setCurrentIndex(max(0, combo.findData(fid)))
+        """Choose the point ``fid`` for ``row`` (None or an unknown id: no point)."""
+        choice = self.point_model.item(self._point_rows.get(fid, 0))
+        index = self.match_table.model().index(row, self._POINT)
+        self.match_table.model().setItemData(index, {
+            Qt.ItemDataRole.DisplayRole: choice.text(), FID_ROLE: choice.data(FID_ROLE)})
 
     def match_status(self, row: int) -> str:
         return self.match_table.item(row, self._STATUS).text()
+
+    def point_choices(self) -> list[str]:
+        """The texts every row's Point combo offers, "Choose a point…" first."""
+        return [self.point_model.item(r).text() for r in range(self.point_model.rowCount())]
 
     def _layer_matched(self) -> bool:
         """Whether positions come from a layer and a sounding is matched to one of its
@@ -640,7 +788,9 @@ class SoundingsImportDialog(QDialog):
             fid is not None for fid in self._matches().values())
 
     def _matches(self) -> dict:
-        return {self._names[r]: self.match_table.cellWidget(r, self._POINT).currentData()
+        if self._matches_stale:
+            self._fill_matches(now=True)
+        return {self._names[r]: self.match_table.item(r, self._POINT).data(FID_ROLE)
                 for r in range(self.match_table.rowCount())}
 
     # -- add to ------------------------------------------------------------------------------
@@ -716,11 +866,13 @@ class SoundingsImportDialog(QDialog):
                                          Qt.ItemDataRole.ToolTipRole)
         if self.elevation_combo.currentData() == "layer" and not layer_heights:
             self.elevation_combo.setCurrentIndex(2)
-        for row, name in enumerate(self._names):
-            fid = self.match_table.cellWidget(row, self._POINT).currentData()
+        for row, name in enumerate(self._names if not self._matches_stale else []):
+            fid = self.match_table.item(row, self._POINT).data(FID_ROLE)
             text = MATCHED if fid is not None else \
                 AMBIGUOUS if name in self._ambiguous else UNMATCHED
-            self.match_table.item(row, self._STATUS).setText(text)
+            status = self.match_table.item(row, self._STATUS)
+            if status.text() != text:
+                status.setText(text)
         self._show_notes()
         n = self._positioned()
         kept, xy, crs = self._placed()
@@ -748,7 +900,7 @@ class SoundingsImportDialog(QDialog):
         self.summary.setText(self._summary(n, kept, xy, left) if self.read is not None else "")
 
     def _repeats(self, kept: list, xy: list, crs) -> list:
-        """``imp.repeats`` of the soundings about to be imported, in the CRS they are written
+        """``imp.repeat_kinds`` of the soundings about to be imported, in the CRS they are written
         in (cached: the entries' tables are read)."""
         if not kept or crs is None:
             return []
@@ -762,26 +914,38 @@ class SoundingsImportDialog(QDialog):
             self._repeat_key = key
             try:
                 moved = imp._moved(xy, crs, target, self.project)
-                self._repeat = imp.repeats(kept, moved, self.entries, target, self.project)
+                self._repeat = imp.repeat_kinds(kept, moved, self.entries, target,
+                                                self.project)
             except Exception:                   # noqa: BLE001 - the import says why
                 self._repeat = []
+            # found afresh: a box is ticked at first only when every repeat it leaves out
+            # is exactly the same as the other sounding (otherwise every record is imported)
+            for check, reason in ((self.stored_check, imp.STORED),
+                                  (self.twice_check, imp.TWICE)):
+                check.blockSignals(True)
+                check.setChecked(all(reason in exact for kinds, exact in self._repeat
+                                     if reason in kinds))
+                check.blockSignals(False)
         return self._repeat
 
     def _show_repeats(self, kept: list, xy: list, crs) -> int:
         """One tick box per kind of repeat the files hold, ticked by default; how many will
         be left out."""
         found = self._repeats(kept, xy, crs)
-        for check, reason, words in ((self.stored_check, imp.STORED, REPEAT_STORED),
-                                     (self.twice_check, imp.TWICE, REPEAT_TWICE)):
-            names = [s.name for s, kinds in zip(kept, found) if reason in kinds]
+        for check, reason, words, near in (
+                (self.stored_check, imp.STORED, REPEAT_STORED, NEAR_STORED),
+                (self.twice_check, imp.TWICE, REPEAT_TWICE, NEAR_TWICE)):
+            names = [s.name for s, (kinds, _e) in zip(kept, found) if reason in kinds]
+            exact = all(reason in e for kinds, e in found if reason in kinds)
             check.setVisible(bool(names))
             if names:
-                check.setText(words[len(names) == 1].format(n=fmt_count(len(names))))
-                check.setToolTip(repeat_tip(names))
+                check.setText((words if exact else near)[len(names) == 1].format(
+                    n=fmt_count(len(names))))
+                check.setToolTip(repeat_tip(names, exact))
         ticked = {k for k, check in ((imp.STORED, self.stored_check),
                                      (imp.TWICE, self.twice_check))
                   if check.isChecked() and not check.isHidden()}
-        return sum(1 for kinds in found if kinds & ticked)
+        return sum(1 for kinds, _e in found if kinds & ticked)
 
     def _summary(self, n: int, kept: list, xy: list, left: int = 0) -> str:
         """"9 of 9 soundings have a position and will be imported." (with ``left`` repeats

@@ -121,3 +121,48 @@ def test_a_loop_and_a_turn_on_the_spot_do_not_send_the_path_to_another_stretch()
     assert np.all(np.diff(s) > -0.25)                           # never far back
     assert np.abs(s - s_true).max() < 1.5
     assert abs(np.median(off) - 1.0) < 0.1
+
+
+def _bending_line_and_track(k=800, m=2500, seed=3):
+    rng = np.random.default_rng(seed)
+    t = np.linspace(0.0, 1.0, k + 1)
+    line = np.column_stack([t * 180.0, 4.0 * np.sin(t * 9.0)])
+    s = np.sort(rng.uniform(0.0, 1.0, m))
+    track = np.column_stack([s * 180.0, 4.0 * np.sin(s * 9.0) + 0.45])
+    return line, track + rng.normal(0.0, 0.02, track.shape)
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_a_long_path_on_a_long_line_is_placed_as_against_every_segment(monkeypatch, back):
+    """Only the segments near each run of points are looked at; the places are the same, to
+    the last bit, as when every segment is (also for a line that comes back beside itself)."""
+    import groundwork_geophysics.core.chainage as ch
+    line, track = _bending_line_and_track()
+    if back:                                            # out and back, 1.2 m apart
+        line = np.vstack([line, line[::-1][1:] + [0.0, 1.2]])
+    near = Chainage(line)
+    assert near._near_runs(track) is not None           # the segments near the runs only
+    ch._KEPT.clear()
+    s1, o1 = near.project_in_order(track)
+    monkeypatch.setattr(ch, "_NEAR_SEGMENTS", 10 ** 9)   # every segment, as before
+    ch._KEPT.clear()
+    s2, o2 = Chainage(line).project_in_order(track)
+    assert s1.tobytes() == s2.tobytes() and o1.tobytes() == o2.tobytes()
+
+
+def test_the_same_path_on_the_same_line_is_placed_once(monkeypatch):
+    import groundwork_geophysics.core.chainage as ch
+    line, track = _bending_line_and_track(k=100, m=300)
+    ch._KEPT.clear()
+    worked = []
+    real = Chainage._in_order
+    monkeypatch.setattr(Chainage, "_in_order", lambda self, p: worked.append(1) or real(self, p))
+    a = Chainage(line).project_in_order(track)
+    b = Chainage(line.copy()).project_in_order(track.copy())
+    assert len(worked) == 1
+    assert all(x.tobytes() == y.tobytes() for x, y in zip(a, b))
+    b[0][:] = -1.0                                      # a caller's copy: not what is kept
+    c = Chainage(line).project_in_order(track)
+    assert c[0].tobytes() == a[0].tobytes()
+    Chainage(line).project_in_order(track + 0.001)      # another path: placed again
+    assert len(worked) == 2

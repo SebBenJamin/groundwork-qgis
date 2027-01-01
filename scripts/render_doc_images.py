@@ -15,6 +15,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -347,11 +348,25 @@ def ties_panel(plugin, demo: Path):
     panel = plugin.ties_panel
     if panel is None or panel.table.rowCount() == 0:
         raise RuntimeError("the demo has no profile ties")
+    _wait_until_read(plugin)                # a model still being read has no column yet
+    panel.refresh()
     panel.setFloating(True)
     panel.resize(TIES_WIDTH, 640)
     panel.table.selectRow(0)
     panel.reject = panel.close              # closed like the dialogs
     return panel
+
+
+def _wait_until_read(plugin, timeout: float = 60.0) -> None:
+    """Let the background reading of every profile's models finish."""
+    from qgis.PyQt.QtWidgets import QApplication
+    ids = [p.id for p in plugin.store.profiles()]
+    end = time.monotonic() + timeout
+    while plugin.provider.unread(ids):
+        if time.monotonic() > end:
+            raise RuntimeError("the demo's models were not read in time")
+        QApplication.processEvents()
+        time.sleep(0.02)
 
 
 def _profile_id(plugin) -> str:

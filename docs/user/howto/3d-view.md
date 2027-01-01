@@ -91,19 +91,27 @@ every model at once, for a survey of many lines:
 | **Point Cloud** | the model's smooth field as points, with the contour lines when the section shows contours | yes |
 | **Section Picture** | the section exactly as the panel draws it, contour labels included | no: it is the section's look |
 
+[Reflection sections](reflection-sections.md) and [radargrams](gpr.md) have only **Section
+Picture**: they are traces, not cells. **Show All As** leaves them as they are.
+
 **As in the Section** follows the model's [display](section-panel.md#how-a-model-is-drawn), and
 changes when you change it there:
 
 | Section display | In 3D |
 |---|---|
-| **Cells** | one upright cell per model cell, in **Models in 3D** |
-| **Smooth** | a point cloud of the smooth field, in **Smooth models in 3D** |
+| **Cells (as inverted)** | one upright cell per model cell, in **Models in 3D** |
+| **Smooth colour field** | a point cloud of the smooth field, in **Smooth models in 3D** |
 | **Contours** | the contour lines, in **Contours in 3D** |
-| **Smooth + contours** | the point cloud and the contour lines |
+| **Smooth field + contours** | the point cloud and the contour lines |
 
 The colour scale, the [interpolation](section-panel.md#interpolation) and the coverage fade
 follow too: a faded cell stands see-through, a blanked one is left out, and the faded part of a
 point cloud is left out.
+
+Switching a model back to a point cloud or section picture it had before is quick: the files
+of a look you switched away from are kept while the model and its style stay the same, and
+taken up again. **Groundwork → Cache…** lists them as **3D looks not shown**, where you can
+delete them.
 
 To see a whole survey alike in 3D, style one model, right-click it in the section's layer list
 → **Apply Style to All Sections**, then tick the profiles in **Show in 3D…** with **As in the
@@ -117,7 +125,10 @@ again when you change the model's display or the interpretation.
 
 All section pictures of a 3D view share one amount of memory: up to 8 are drawn in full
 detail, and the more profiles you tick beyond that, the coarser each picture is drawn; a line
-under the list in **Show in 3D…** says when that is so. A radargram's picture is never finer
+under the list in **Show in 3D…** says when that is so. At most 512 profiles can stand as
+section pictures at once. With more ticked, the line says *… section pictures are more than
+the 3D view can hold in memory. Tick fewer profiles: up to 512 can stand as section
+pictures.*, and **Apply** and **OK** stay greyed out until you do. A radargram's picture is never finer
 than its traces and samples, so nothing of it is lost. The swaths of an
 [array radar](array-radar.md) lie side by side, about a swath's width apart: shown all at
 once they are drawn coarser and hide each other, so tick a few to look at.
@@ -169,8 +180,12 @@ A drag turns the view as usual, and QGIS's current 3D tool (identify, measure) s
 - **Profile and borehole names:** each name's layer properties → **3D View** sets its text
   format or a callout line to the ground.
 - A style or size you set yourself stays when the plugin rebuilds a layer.
-- A very large model (hundreds of thousands of cells) makes **Cells** slow: show it **Smooth**,
-  or fewer models at once.
+- A very large model (hundreds of thousands of cells) makes cells slow: show it as
+  **Point Cloud**, or fewer models at once. A survey of hundreds of profiles shown as cells needs more
+  memory than most computers have: show it as **Point Cloud** or **Section Picture**. When
+  the cells about to be built would need much of the memory free at that moment, **Apply**
+  and **OK** ask first and say how much: **Choose Another Look** (the default) builds
+  nothing and goes back to **Show in 3D…**; **Show as Cells Anyway** builds them.
 
 ### Your own 3D map view
 
@@ -193,9 +208,9 @@ an extent).
   only marks the 3D layers as out of date; they catch up when a 3D view opens or on **OK**.
   Deleting a model or profile takes it out at once. For **Qgis2threejs** or a print layout's 3D
   map, which don't count as open 3D views, press **OK** in **Show in 3D…** first.
-- **In the background.** Models not read yet, and point clouds and contour lines not made
-  yet, are done in QGIS tasks ("Reading models", "Preparing 3D", with progress and a cancel
-  button in the status bar) before the layers are filled; QGIS stays usable meanwhile.
+- **In the background.** Models not read yet, and the cells, point clouds and contour lines
+  not made yet, are done in QGIS tasks ("Reading models", "Preparing 3D", with progress and a
+  cancel button in the status bar) before the layers are filled; QGIS stays usable meanwhile.
 - **Files.** Point clouds and section pictures (3D Tiles: a `.json` and a `.glb` per profile)
   are written to a folder next to the Groundwork file, named after it with `_3d` (for
   `site_groundwork.gpkg`: `site_groundwork_3d`). The plugin only deletes files it wrote there.

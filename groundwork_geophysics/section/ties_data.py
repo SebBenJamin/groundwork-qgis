@@ -7,7 +7,7 @@ from typing import Callable
 
 import numpy as np
 
-from ..core.context import tie_hits
+from ..core.context import line_boxes, may_tie, tie_hits
 from ..core.model import Profile
 from ..core.ties import Tie, TieColumn
 from .data import SectionLayer, layer_name
@@ -34,12 +34,18 @@ def build_ties(profile_id: str, profiles: list[Profile], near_miss: float,
     """One Tie per ``tie_hits`` hit of profile ``profile_id`` against each other one of
     ``profiles``, sorted by chainage; ``[]`` when ``profile_id`` is not among them.
     ``layers_of(other_id)`` is called only for profiles that tie; its visible layers with a
-    mesh give the columns."""
+    mesh give the columns. Of ``profiles`` only ``id``, ``name`` and ``xy`` are used
+    (``Profile``s, or the store's read-only ``profile_lines``)."""
     profile = next((p for p in profiles if p.id == profile_id), None)
     if profile is None:
         return []
     out = []
-    for other in (p for p in profiles if p.id != profile_id):
+    # only those whose boxes meet are tried (on a survey of thousands of lines, all were)
+    near = may_tie(line_boxes([p.xy for p in profiles]), line_boxes([profile.xy])[0],
+                   near_miss)
+    for other, maybe in zip(profiles, near):
+        if other.id == profile_id or not maybe:
+            continue
         hits = tie_hits(profile.xy, other.xy, near_miss)
         if not hits:
             continue

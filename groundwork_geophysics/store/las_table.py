@@ -98,3 +98,5 @@ def write_las_table(gpkg: Path, entries) -> tuple[str, list[tuple[str, str]]]:
         return table, columns
     finally:
         ds = None
+        from .gpkg_store import note_written            # what the store kept is read afresh
+        note_written(gpkg)

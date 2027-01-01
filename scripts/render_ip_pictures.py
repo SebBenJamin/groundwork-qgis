@@ -8,13 +8,14 @@ Builds a temporary project offscreen from the synthetic IP line in scripts/data/
 
 - ``ip-add-data.png``: Add Data… with the data file and Method ERT + IP;
 - ``ip-section.jpg``: the resistivity model and the IP model of the line, one above the other;
-- ``ip-misfit.jpg``: the measured IP values as a pseudosection;
+- ``ip-misfit.jpg``: the misfit of the IP values as a pseudosection;
 - ``package-project.png``: Package Project… for that project;
 - ``export-programs.png``: Export for Other Programs….
 
 The dialogs show their paths, so the project is built in ``C:\\Surveys\\ip_line`` and not in the
 user's temporary folder; that folder is removed at the end (delete it by hand when a file
-in it was still open).
+in it was still open). When it is there already it is left alone and ``C:\\Fieldwork\\ip_line`` is
+used.
 """
 import os
 import shutil
@@ -41,6 +42,7 @@ CRS = "EPSG:25832"
 ORIGIN = (640000.0, 5650000.0, 120.0)        # a made-up place for a made-up line
 NAME = "Line 1"
 SECTION = (1150, 300)
+ROOTS = ("Surveys", "Fieldwork")             # neutral folder names: they show in the pictures
 DATA = REPO / "scripts" / "data" / "synthetic_ip"
 
 
@@ -135,11 +137,12 @@ def main() -> int:
     app.setFont(QFont(UI_FONT, 9))
     QLocale.setDefault(QLocale(QLocale.Language.English, QLocale.Country.UnitedKingdom))
     # a neutral folder: the dialogs show their paths in the pictures
-    root = Path(os.environ.get("SystemDrive", "C:") + "/") / "Surveys"
+    drive = Path(os.environ.get("SystemDrive", "C:") + "/")
+    root = next((drive / name for name in ROOTS if not (drive / name / "ip_line").exists()), None)
+    if root is None:
+        raise RuntimeError(f"{drive / ROOTS[0] / 'ip_line'} exists already: move it away first")
     made = not root.exists()
     tmp = root / "ip_line"
-    if tmp.exists():
-        raise RuntimeError(f"{tmp} exists already: move it away first")
     tmp.mkdir(parents=True)
     try:
         render(tmp, out_dir)
@@ -150,9 +153,14 @@ def main() -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     finally:
+        import gc
+        gc.collect()                            # lets go of the project file's handles
         shutil.rmtree(tmp, ignore_errors=True)
         if made:
             shutil.rmtree(root, ignore_errors=True)
+        left = root if made and root.exists() else tmp if tmp.exists() else None
+        if left is not None:                    # a file in it was still open
+            print(f"warning: {left} could not be removed: delete it by hand", file=sys.stderr)
 
 
 if __name__ == "__main__":

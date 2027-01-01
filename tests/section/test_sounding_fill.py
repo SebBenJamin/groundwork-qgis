@@ -929,3 +929,57 @@ def test_the_question_names_how_many_profiles_and_its_three_answers(qgis_app, do
     assert dock.ask_fill_all(12) is False
     seen["click"] = 2
     assert dock.ask_fill_all(12) is None
+
+
+def test_a_burst_of_view_changes_works_the_line_out_once_and_as_before(qgis_app, dock,
+                                                                         monkeypatch):
+    pts = [_sounding(10.0 + 0.01 * i, z_top=101.0) for i in range(300)]
+    _use(qgis_app, dock, _Source(pts))
+    _view(qgis_app, dock)
+    calls = []
+    real = type(dock)._show_info
+    monkeypatch.setattr(type(dock), "_show_info",
+                        lambda self, *a: (calls.append(1), real(self, *a))[1])
+    dock._info_timer.timeout.disconnect()
+    dock._info_timer.timeout.connect(dock._show_info)
+    for s1 in (40.0, 45.0, 50.0):                        # three view changes, one turn
+        dock.canvas.setVisiblePlotRange(0.0, s1, 80.0, 105.0)
+    assert calls == []                                   # nothing worked out yet
+    _settle(qgis_app, dock)
+    assert len(calls) == 1
+    queued = dock.info.text()
+    dock._ctx = None
+    real(dock)                                           # worked out directly: the same line
+    assert dock.info.text() == queued and "of 300 soundings share a pixel" in queued
+
+
+def test_the_note_asks_the_canvas_nothing_without_soundings(qgis_app, dock, monkeypatch):
+    from groundwork_geophysics.section.dock_context import undrawn_note
+    _use(qgis_app, dock, _Source([]))
+    _view(qgis_app, dock)
+    assert undrawn_note(dock) == ""                      # fills the cached context
+    asked = []
+    monkeypatch.setattr(dock.canvas, "plotArea", lambda: asked.append(1))
+    assert undrawn_note(dock) == ""
+    assert asked == []
+
+
+def test_the_fill_offer_is_answered_from_the_soundings_alone_where_not_gathered(qgis_app, dock):
+    # profiles whose context is not gathered are asked of the soundings in one go; one
+    # hidden in a profile is not counted there, as on the drawn section
+    prov, _a = _three_profiles(dock)
+    want = prov.profiles_without_fill("pts")
+    prov.notify_changed()                       # nothing gathered any more
+    asked = []
+
+    def shown(profiles, layer_id):
+        asked.append(sorted(p.id for p in profiles))
+        return {p.id: (["S10", "S30"] if p.id == "p2" else []) for p in profiles}
+    prov.shown_soundings_source = shown
+    gathered = []
+    real = prov.context_source
+    prov.context_source = lambda profile: gathered.append(profile.id) or real(profile)
+    assert prov.profiles_without_fill("pts") == want == ["p2"]
+    assert asked == [["p2", "p3"]] and gathered == []
+    prov.store.set_boreholes_hidden("p2", [("pts", "S30")], True)
+    assert prov.profiles_without_fill("pts") == []

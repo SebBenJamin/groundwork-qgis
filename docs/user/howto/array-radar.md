@@ -54,7 +54,11 @@ channel gets its own time zero.
 3. Check the **Profile** and **Beside the line (m, + left)** columns, and the **Status** of each
    row.
 4. Press **Add**. With five files or more a progress window counts them (*Adding file 37 of
-   98…*); **Cancel** stops before the next file, and the files added so far stay.
+   98…*). All files are saved together at the end: **Cancel** adds none of them, and the
+   dialog stays open with your choices, so you can press **Add** again.
+
+With many SEG-Y files, already looking at them after **Browse…** counts them in a progress
+window (*Looking at file 12 of 320…*); **Cancel** there keeps the files chosen before.
 
 What the columns say:
 
@@ -82,7 +86,7 @@ What the columns say:
 A pulseEKKO array records every pair of transmitter and receiver, and two pairs can lie at the
 same place across the swath. They are different records: each stays a radargram of its own,
 and the table adds the antennas' separation to the names (*antennas 1.8 m apart*), so you can
-untick the ones you do not want.
+leave out the ones you do not want: set their **Profile** to *Choose a profile…*.
 
 ### With coordinate files
 
