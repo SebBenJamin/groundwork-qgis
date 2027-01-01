@@ -128,7 +128,7 @@ belong to it.
 - **Selected line feature**: make a line layer active and select one line first;
 - **Start and end points**: **Pick on Map**, then click the start and the end;
 - **Positions file** or **Point layer**: the surveyed electrode or geophone positions; the line
-  runs through them, and a **Method** row asks for ERT or seismic refraction (see
+  runs through them, and a **Method** row asks for the method they belong to (see
   [Placement on the electrodes](placement.md)).
 
 Press **OK**: the profile shows on the map.

@@ -75,6 +75,9 @@ first and leaves them out; the message bar says which. With five files or more a
 window counts them (*Adding file 12 of 40…*). All files are saved together at the end:
 **Cancel** adds none of them.
 
+Readings and models of a resistivity line, with or without IP values, are walked through in
+[Resistivity and IP](ert-ip.md).
+
 ### (d) A seismic reflection section (SEG-Y)
 
 Choose the `.sgy` or `.segy` file. Instead of ① and ②, a **SEG-Y Section** part asks whether
@@ -139,7 +142,7 @@ The dialog remembers the last table settings and column roles and offers them ag
 
 Two rows at the top of the dialog belong here:
 
-- **Method**: ERT, IP, ERT + IP, Seismic refraction, Seismic reflection or GPR. It is preselected from the file (a velocity file proposes Seismic refraction, a SEG-Y file Seismic reflection, a radar file GPR) and gives the dataset its type, for example *Seismic refraction Vp model*, which the plate's title block, colour bar and layer tooltip show. Stations made by the import are electrodes or geophones. Measured ERT data are always ERT, unless the file also holds IP values: then **IP** reads those in place of the resistivity, and **ERT + IP** adds both as two datasets ([IP values](../formats/overview.md#ip-values)).
+- **Method**: ERT, IP, ERT + IP, Seismic refraction, Seismic reflection or GPR. It is preselected from the file (a velocity file proposes Seismic refraction, a SEG-Y file Seismic reflection, a radar file GPR) and gives the dataset its type, for example *Seismic refraction Vp model*, which the plate's title block, colour bar and layer tooltip show. Stations made by the import are electrodes or geophones. Measured ERT data are always ERT, unless the file also holds IP values: then **IP** reads those in place of the resistivity, and **ERT + IP** adds both as two datasets (see [Resistivity and IP](ert-ip.md)).
 - **Station set** appears when the profile has several sets.
 
 The new line and its points are drawn on the map while the dialog is open.

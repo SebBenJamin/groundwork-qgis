@@ -68,6 +68,9 @@ A file with IP values gives two datasets on the same profile: its resistivity an
 - The IP response file is looked for by its name: one with `ip` in it, such as `line_ip_response.vector`. A resistivity response is never taken for it; without an IP response the measured IP values come in alone.
 - A file without IP values is refused under IP, with the reason.
 
+How resistivity and IP are added, compared and shown is in
+[Resistivity and IP](../howto/ert-ip.md).
+
 ### R2 / ResIPy model
 
 - One row per cell centre: `x  z  resistivity  log10(resistivity)`, no header, z as elevation.

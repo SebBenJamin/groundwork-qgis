@@ -61,6 +61,7 @@ nav:
       - Projects and profiles: user/howto/projects-and-profiles.md
       - Add data: user/howto/add-data.md
       - The section panel: user/howto/section-panel.md
+      - Resistivity and IP: user/howto/ert-ip.md
       - Seismic refraction: user/howto/seismic-refraction.md
       - Reflection sections: user/howto/reflection-sections.md
       - Ground-penetrating radar: user/howto/gpr.md

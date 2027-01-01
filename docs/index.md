@@ -6,7 +6,7 @@ Groundwork shows your geophysical profiles where they are: on the map, next to t
 and the geology. Sections open as a panel under the map, with your boreholes, geology and
 crossing lines on them; your interpretation is kept as ordinary QGIS layers, and report plates
 come from the QGIS layout; all of it can stand in QGIS's 3D view. Today it works with
-resistivity (ERT), seismic refraction (P-wave velocity models), processed seismic reflection
+resistivity and induced polarization (ERT, IP), seismic refraction (P-wave velocity models), processed seismic reflection
 sections, ground-penetrating radar (GPR, array radars with time slices included) and TEM and
 VES soundings.
 
@@ -50,13 +50,13 @@ Your work is kept in one GeoPackage next to the QGIS project (`<project>_groundw
   [interpretation](user/howto/interpretation.md), [report plates](user/howto/plates.md),
   [the 3D view](user/howto/3d-view.md) and
   [export for other programs](user/howto/export.md).
-- **By method**: [seismic refraction](user/howto/seismic-refraction.md),
+- **By method**: [resistivity and IP](user/howto/ert-ip.md),
+  [seismic refraction](user/howto/seismic-refraction.md),
   [reflection sections](user/howto/reflection-sections.md),
   [ground-penetrating radar](user/howto/gpr.md), [array radar](user/howto/array-radar.md),
   [time slices](user/howto/gpr.md#time-slices),
   [soundings (TEM and VES)](user/howto/soundings.md) and
-  [boreholes and logs](user/howto/boreholes.md). Resistivity models come in as in
-  [Add data](user/howto/add-data.md).
+  [boreholes and logs](user/howto/boreholes.md).
 - **Data formats**: [which methods and files](user/formats/overview.md) the plugin reads and
   writes, what [borehole tables](user/formats/borehole-tables.md) and
   [plate templates](user/formats/plate-templates.md) must look like.
