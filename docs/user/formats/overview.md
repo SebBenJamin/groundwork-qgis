@@ -383,6 +383,10 @@ Borehole curves come as a table of depth and values, or from LAS well-log files 
 | Profiles, datasets, interpretation, field notes, imported soundings | GeoPackage | `<project>_groundwork.gpkg` next to the QGIS project |
 | Report plates | vector PDF, one per plate or one combined | a folder you choose ([Report plates](../howto/plates.md)) |
 | Interpretation in 3D | GeoPackage or DXF | **Interpretation → Export…** in the section panel |
+| Profiles, models, soundings, boreholes and interpretation for other programs | OMF, DXF, VTK and CSV | a folder you choose ([Export for other programs](../howto/export.md)) |
+| Time slices of radargrams | GeoTIFF | the folder `<project>_groundwork_slices` ([Time slices](../howto/gpr.md#time-slices)) |
+| A copy of the whole project to pass on | a folder, also as a zip file | a folder you choose ([Pass a project on](../howto/projects-and-profiles.md#pass-a-project-on)) |
+| Files kept so that the project opens fast | the plugin's own | the folder `<project>_groundwork_cache` ([The cache](../howto/projects-and-profiles.md#the-cache)) |
 | Curtains for the 3D view | LAS point clouds and pictures | the folder `<project>_groundwork_3d` ([The 3D view](../howto/3d-view.md)) |
 | Borehole styles | QGIS style file (`.qml`) | [Styling](../howto/boreholes.md#styling) |
 | Plate templates | QGIS layout template (`.qpt`) | [Plate templates](plate-templates.md) |

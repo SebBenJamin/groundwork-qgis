@@ -7,7 +7,8 @@ All of it comes from ordinary QGIS layers in your project. You choose them once 
 **Groundwork → Context Layers…**; every section uses them. Press **Apply** to see a change
 on the open section, **OK** to keep it and close.
 
-Boreholes have their own page: [Boreholes and logs](boreholes.md).
+Boreholes and soundings have their own pages: [Boreholes and logs](boreholes.md) and
+[Soundings (TEM and VES)](soundings.md).
 
 ## Geology strips
 
